@@ -17,6 +17,7 @@ tools/package/build_importer_apk.sh
 ```
 
 - 寻找原版代码和其他关键参考内容时，请从全局配置里读取信息： .env 和 local.properties
+- Vulkan 描述符池源码修复位于 `tools/android/godot-patches/`，仅供匹配的定制 Godot 4.5.1 源码显式应用；正常 runtime 同步/兼容包/APK 构建不应用它。保持单次 fresh-pool 重试、成功集合生命周期与线性 reset 边界，失败不吞错；不得把宿主回归或官方源码参考文件当成定制引擎重建/真机视觉验证。应用和测试见 `doc/runtime/vulkan-descriptor-pool-recovery.md`。
 
 ## 1. 项目定位
 
