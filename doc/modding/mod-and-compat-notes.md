@@ -133,7 +133,7 @@ MOD 卡片默认折叠，只显示左侧拖拽手柄、名称、版本/作者和
 “创意工坊 → 设置”新增 **使用尖塔补给站下载**，说明为“使用apricityx的尖塔补给站实现不登录匿名下载”，默认关闭。开关左侧的“关于”图标可查看服务说明、鸣谢、版权声明，并跳转 [尖塔补给站](https://workshop.apricityx.top)、[关于页面](https://workshop.apricityx.top/about)、[版权声明](https://workshop.apricityx.top/legal/copyright) 和 [用户协议](https://workshop.apricityx.top/legal/terms)。
 
 - 开启后，`SpireSupplyStationClient` 直接从站点获取下载描述和短期 CDN 授权，不读取 Steam 登录令牌，也不通过 Steam CM 解析下载分支。UGC 文件仍经现有 Kotlin manifest/chunk 解密、解压、校验和 staging 导入流程；不安装或执行站点的浏览器脚本。关闭时使用原 Steam 下载路径，下载失败不会自动切源。
-- **下载分支**设置两种下载源共用。自动模式仍优先使用本体记录的 Steam 分支，其次使用当前兼容包的分支；无法推断或设为“每次询问”时，补给站只列出 `/api/workshop/versions` 返回的 `MATCH` 候选。固定分支（含自定义）和用户选中的分支用 `gameBranch` 请求下载描述；站点无法匹配时会报错或提示没有候选，不会退回默认内容。选择候选后也会核对返回的 manifest。分支匹配不代表 MOD 可在 Android 上正常运行。
+- **下载分支**设置两种下载源共用。自动模式仍优先使用本体记录的 Steam 分支，其次使用当前兼容包的分支；无法推断或设为“每次询问”时，补给站对 `/api/workshop/versions` 返回 `enabled=true` 的条目只列出 `MATCH` 候选，对未启用多分支快照（`enabled=false`）的单版本条目则回退提供 `public` 与 `public-beta` 两个默认分支选项并标注回退原因。固定分支（含自定义）和用户选中的分支用 `gameBranch` 请求下载描述；站点无法匹配时会报错或提示没有候选，不会退回未验证默认内容。选择候选后也会核对返回的 manifest。分支匹配不代表 MOD 可在 Android 上正常运行。
 - 补给站新下载按实际请求的分支安装，仍记录 `resolution_source=spire_supply_station` 和实际 manifest，已下载卡片显示分支与来源。旧 `supply-station-default` 记录保留原路径和来源，不冒充任何 Steam 分支。更新沿用已安装记录的分支；Steam 源记录改由站点下载时仍需同 ID 冲突确认。关闭站点开关不会自动用 Steam 更新站点记录。
 - 浏览、截图、前置 MOD 检查和常规更新检查仍沿用现有 Steam 公开元数据路径，此开关不是浏览目录换源。前置列表读取失败时，只有站点模式提供明确的“检查未完成”提示，用户确认后可只下载当前条目；不能把检查失败解释为无依赖。
 - Steam 下载的 401/403、`NoLicense`、`AccessDenied` 等授权错误会提示可在设置中开启该功能；普通网络或本地文件权限错误不添加该引导。站点自身授权失败不误报为用户需要登录 Steam。

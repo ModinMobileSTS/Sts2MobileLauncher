@@ -36,7 +36,18 @@ class SpireSupplyStationClient(private val client: OkHttpClient) {
         } catch (_: kotlinx.serialization.SerializationException) {
             throw IOException("Invalid supply station version list")
         }
-        if (!versions.enabled) return emptyList()
+        if (!versions.enabled) {
+            return DEFAULT_FALLBACK_BRANCHES.map { branch ->
+                WorkshopVariantCandidate(
+                    branch = branch,
+                    manifestId = null,
+                    depotId = null,
+                    title = "",
+                    source = SOURCE,
+                    fallbackReason = "no_branch_specific_snapshot_for_branch=$branch; using_station_default_content",
+                )
+            }
+        }
         return versions.choices.mapNotNull { choice ->
             if (choice.status != "MATCH" || choice.gameBranch.isBlank() || choice.gameBranch == LEGACY_DEFAULT_BRANCH) {
                 return@mapNotNull null
@@ -90,7 +101,7 @@ class SpireSupplyStationClient(private val client: OkHttpClient) {
                     source = SOURCE,
                     fallbackReason = if (request.branch == LEGACY_DEFAULT_BRANCH) {
                         "site_default_content; game_branch_not_verified"
-                    } else "",
+                    } else selected?.fallbackReason.orEmpty(),
                 )
             // Persist identity only, never the key, request code, signed URLs or CDN tokens.
             val metadata =
@@ -418,6 +429,7 @@ class SpireSupplyStationClient(private val client: OkHttpClient) {
         const val SOURCE = "spire_supply_station"
         // Installed records made before branch matching retain their original namespace.
         const val LEGACY_DEFAULT_BRANCH = "supply-station-default"
+        private val DEFAULT_FALLBACK_BRANCHES = listOf("public", "public-beta")
         private const val MAX_JSON_BYTES = 1024L * 1024L
     }
 }
