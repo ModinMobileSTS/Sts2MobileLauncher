@@ -204,7 +204,7 @@ Java 附加设置页通过 `ExtraSettingsRepository` 写入当前 launch profile
 | `v0.114.0` public beta（保留） | `v0.114.0` | `.env`: `STS2_ORIGINAL_V1140_REFERENCE_DIR` 或 `STS2_ORIGINAL_V1140_ROOT` | `original-v0.114.0` |
 | `v0.115.0` public beta（当前） | `v0.115.0` | `.env`: `STS2_ORIGINAL_V1150_REFERENCE_DIR` 或 `STS2_ORIGINAL_V1150_ROOT` | `original-v0.115.0` |
 
-当前本地 matrix 有 12 个 active target，默认发行 APK 仍内置 11 个 target 的官方 `v0.8.0` 签名包。v0.111.1 stable / `public` 与 v0.111.0 beta / `public-beta` 仍分开记录，复用 `original-v0.111.0`、现有 V1110 引用及 `STS2_TARGET_1110`，不新增 flavor 或 V1111 变量。Workshop `auto` 优先使用 payload 的 Steam 来源分支，归档没有该字段时才回落到 target 的 `steam_branch`；不能只给旧 beta variant 追加 .1 的版本/SHA。
+本地 matrix 和默认内置的官方 `v0.8.1` 签名包都包含 12 个 target。v0.111.1 stable / `public` 与 v0.111.0 beta / `public-beta` 仍分开记录，复用 `original-v0.111.0`、现有 V1110 引用及 `STS2_TARGET_1110`，不新增 flavor 或 V1111 变量。Workshop `auto` 优先使用 payload 的 Steam 来源分支，归档没有该字段时才回落到 target 的 `steam_branch`；不能只给旧 beta variant 追加 .1 的版本/SHA。
 
 开发步骤建议：
 

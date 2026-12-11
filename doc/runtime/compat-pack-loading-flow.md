@@ -2,7 +2,7 @@
 
 本文记录 Android 兼容包、`STS2Mobile.dll`、`port_compat.pck`、原版 payload 和普通用户 MOD 的加载顺序。各正式版和 beta target 见[版本矩阵](../architecture/project-structure.md#4-版本矩阵)；当前 stable 为 `v0.111.1`，当前 public-beta 为 `v0.115.0`，保留 `v0.114.0` 与共享 `v0.113.x`。
 
-默认内置官方 full family `v0.8.0`（revision 800）包含 11 个 target。本地 matrix 新增 `v0.115.0`，使用独立 DLL SHA、版本及 `original-v0.115.0` compile gate。v0.111.1 stable / `public` 与 v0.111.0 beta / `public-beta` 保留独立记录，仍共享 `original-v0.111.0`、V1110 引用与 `STS2_TARGET_1110`；共享实现不保证跨版本联机。
+默认内置官方 full family `v0.8.1`（revision 801）包含 12 个 target。`v0.115.0` 使用独立 DLL SHA、版本及 `original-v0.115.0` compile gate。v0.111.1 stable / `public` 与 v0.111.0 beta / `public-beta` 保留独立记录，仍共享 `original-v0.111.0`、V1110 引用与 `STS2_TARGET_1110`；共享实现不保证跨版本联机。
 
 ## 1. 术语
 

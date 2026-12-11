@@ -16,6 +16,8 @@
 tools/package/build_importer_apk.sh
 ```
 
+- 启动器“按 release 流程”默认只执行[网盘内测阶段](doc/build/building-and-packaging.md#0-启动器发布先内测再公开)：构建导入版和直装版，将两包上传到两个网盘各自的版本文件夹，每盘只私发一个无提取码的文件夹链接。夸克分享永久，钛盘文件按 `model=2` 保留。等用户明确确认内测通过后，再用同一导入版发 GitHub Release；网盘目录和 CLI 命令见本地 `.agent/agent-docs/release-process.md`。
+
 - 寻找原版代码和其他关键参考内容时，请从全局配置里读取信息： .env 和 local.properties
 
 ## 1. 项目定位
@@ -61,7 +63,7 @@ Android 侧拆成三层维护：
 | Beta 旧测试 | `v0.114.0` | `public-beta` | `.env`: `STS2_ORIGINAL_V1140_REFERENCE_DIR` 或 `STS2_ORIGINAL_V1140_ROOT` | — | `original-v0.114.0` | `v0.114.0` | — |
 | Beta 当前测试 | `v0.115.0` | `public-beta` | `.env`: `STS2_ORIGINAL_V1150_REFERENCE_DIR` 或 `STS2_ORIGINAL_V1150_ROOT` | — | `original-v0.115.0` | `v0.115.0` | — |
 
-当前默认官方内置 full family 为 `v0.8.0`（revision 800，11 个 target），本地 `matrix` 使用 `0.8.1-dev.1`（不声明 revision）构建 12 个 active target。`v0.111.1` stable / `public` 与 `v0.111.0` beta / `public-beta` 仍是独立记录，复用 `original-v0.111.0`、现有 V1110 引用与 `STS2_TARGET_1110`，不新增 V1111 环境变量。两版托管 API、运行时 IL 与依赖等价；归档未记录 Steam 来源时，Workshop `auto` 仍回落到各自 target 的 `steam_branch`。已有 Steam 来源分支优先。共享实现不保证跨版本联机或普通 MOD 兼容。
+当前默认官方内置 full family 为 `v0.8.1`（revision 801，12 个 target），本地 `matrix` 使用 `0.8.1-dev.1`（不声明 revision）构建 12 个 active target。`v0.111.1` stable / `public` 与 `v0.111.0` beta / `public-beta` 仍是独立记录，复用 `original-v0.111.0`、现有 V1110 引用与 `STS2_TARGET_1110`，不新增 V1111 环境变量。两版托管 API、运行时 IL 与依赖等价；归档未记录 Steam 来源时，Workshop `auto` 仍回落到各自 target 的 `steam_branch`。已有 Steam 来源分支优先。共享实现不保证跨版本联机或普通 MOD 兼容。
 
 v0.113.x 共享 target 保留 `v0.113.0` id、`original-v0.113.0` flavor 和 `STS2_TARGET_1130`；v0.113.0 / v0.113.1 原版 DLL SHA-256 分别为 `a6cc282c52b96ad2e01d5692b1144b33aa8e3ba4e969582f648ecb13b2f751d7` / `62ecbe91093e1fa862de4329aac865209dcb297804caf0f0520d92d8c0b4a9c3`，V1130 引用使用最新 v0.113.1。两版并非 API/IL 全等：v0.113.1 删除 `HoverTipAlignment.Center`、新增 `NHoverTipSet.SetAlignmentBelow` 并修改药水、玩法及存档逻辑，但 compat 所用合约和所有 scene/material/shader 条目不变，因此共用 variant，不改运行时补丁；不承诺普通 MOD API 等价或跨版本 LAN。仍不能追加到 v0.111.0 variant：v113 新模式与独立 `isCustom`、商店 `OnSelected()` 任务、宝箱 holder 布局及 atlas-aware blur 均需独立适配。LAN 直接复用原版 `NJoinFriendScreen.JoinGameAsync`，host/读档保留模式语义及 `IsCustomGame`，不重建 JoinFlow、握手或消息表。v113 所有 resolver/节点/缓存边界保留原版 `uv_region/radius_scale` blur，不注册旧 `NCard.Reload` / `NEpochSlot._blurShader` 修复；其他 target 维持原替换。商店通过单次 allowance 回放原版 `OnSelected()` 并等待实际购买 Task，不得恢复反射调用已删除的 slot `OnTryPurchase`。宝箱保留 1–6 预置布局和 Large reveal，只为更大容量补布局。
 
@@ -72,7 +74,7 @@ Steam `public-beta` build `27301894`（Windows manifest `2411481751389687372`）
 关键文件：
 
 - `.gitmodules`：`port-mod` submodule GitHub URL 与默认 branch（`main`）。
-- `tools/android/bundled-compat-release.json`：默认发行 APK 的固定官方 tag，当前 `v0.8.0`。
+- `tools/android/bundled-compat-release.json`：默认发行 APK 的固定官方 tag，当前 `v0.8.1`。
 - `tools/android/bundled-compat-packs.json`：legacy 内置兼容包列表，当前包含 `compat/v0.103.2`、`compat/v0.106.1-beta` 与 `compat/v0.107.0-beta`。
 - `port-mod/targets/active/*/target.json`：flat matrix target 描述，记录 target id、支持版本、Steam 分支 `steam_branch`、`ReferenceFlavor`、compile constants、原版引用来源与一个或多个 dll sha；`v0.109.0` target id 为兼容既有 profile 保持不变，但同一 variant 支持 v0.109.0/v0.109.1 并显示为 v0.109.x；v0.110.0 因输入、联机协议、存档与玩法 API 变化使用独立 `v0.110.0` target，v0.110.1 与其托管 API/compat IL 等价，因此共享该 target；v0.111.0 因 transport-level handshake、service 构造参数和动画状态图变化使用新的独立 target。
 - `port-mod/tools/build-compat-matrix.sh`：从当前 checkout 构建 schema 2 family full compat 包；`stage-bundled-compat-packs.sh` 的 `matrix` 模式会调用它。
@@ -99,7 +101,7 @@ Steam `public-beta` build `27301894`（Windows manifest `2411481751389687372`）
 
 官方兼容包 OTA：`CompatPackReleaseTrust` 固定索引与 ZIP 的官方仓库 URL，OkHttp 仅允许 HTTPS 及精确 host `github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com`（最多 5 跳）；不走 GitHub REST，不添加镜像代理、不改写 URL，遵循 Android 系统网络设置（HTTP 代理使用 HTTPS `CONNECT` 隧道）。`CompatPackReleaseVerifier` 使用已有 bcprov 的轻量级 Ed25519，不注册 JCA provider；空公钥表、未知 key id、坏签名 fail-closed。缓存索引每次读盘重验，静默冷却 6 小时，ETag 304 仅复用已验签索引；404 是暂无发布。整包 SHA-256、包内清单、所有 variant 与 launcher code/schema 通过后才替换目标目录。`github_release` 来源记录 tag/revision/URL/key id/ZIP hash。缺包 Sheet、离线确认/失败 Dialog、“版本 → 兼容包”均复用现有滚动容器；无本地 full 命中时允许显式下载并继续，后台检查不安装、不弹窗。
 
-首个公开兼容包 [v0.8.0](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.0)（revision 800，11 个 target）用于 OTA 联调。新的 importer 构建默认带这份官方 ZIP；首次离线启动以 `bundled_asset` 安装，联网时签名索引的相同 SHA 显示已安装。该包的最低启动器 versionCode 为 115；未内置 `sts2-compat-release-v1` 公钥的旧 APK 即使满足版本门槛也不能信任首发索引。签名私钥留在仓库外，后续发版沿用同一密钥，轮换见构建文档 §6.1。
+首个公开兼容包 [v0.8.0](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.0)（revision 800，11 个 target）用于 OTA 联调。默认内置的 [v0.8.1](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.1) 新增 v0.115.0；首次离线启动以 `bundled_asset` 安装，联网时签名索引的相同 SHA 显示已安装。官方包最低启动器 versionCode 为 115；未内置 `sts2-compat-release-v1` 公钥的旧 APK 即使满足门槛也不能信任索引。签名私钥留在仓库外，后续发版沿用同一密钥，轮换见构建文档 §6.1。
 
 缺包或离线兜底弹窗的在线区可用时，在没有进行中的检查、未报告信任公钥未配置且缓存无当前 payload 的可安装推荐时，打开弹窗主动强刷索引。启动时临时断网或旧缓存未命中都可重查；同一 Activity 用 `elapsedRealtime()` 对弹窗强查做 45 秒防抖，不改静默冷却或管理页手动刷新。回归：`CompatPackOnlineUiTest`，系统 HTTP 代理的 HTTPS `CONNECT` 回归见 `CompatPackReleaseSecurityTest`。
 
@@ -567,7 +569,7 @@ REFERENCE_FLAVOR=original-v0.107.0 tools/android/build-port-mod.sh
 - 默认 build type：`release`（脚本执行 `assembleMonoRelease`）
 - ABI：`arm64-v8a`
 - applicationId：`com.megacrit.sts2re`
-- versionName/versionCode：`v0.1.14` / `116`
+- versionName/versionCode：`v0.1.15` / `117`
 - 默认测试签名：由 `.env` 的 `RELEASE_KEYSTORE_*` 或 `local.properties` 的 `android.release_keystore_*` 提供；示例使用 `${HOME}/.android/debug.keystore`。
 
 注意：`release` build type 当前仍保留 `debuggable true`，便于 sideload 后使用 `run-as` 验证；正式发布前必须重新审视签名、debuggable、混淆、资源优化、FileProvider 暴露范围。
@@ -609,7 +611,7 @@ MonoMod 原生布局修复默认启用：`sync-runtime-from-references.sh` 调�
 tools/package/build_importer_apk.sh
 ```
 
-正式 APK 默认声明 Android 游戏分类标记。`GodotApp` 按当前 profile 的 `android_display_refresh_rate_mode=high/60hz/system` 请求默认最高兼容刷新率、同尺寸近似 60Hz 或跟随系统，设置页“系统”分区预加载下方及游戏内 Android 设置提供三挡单选。旧高刷开关迁移为 high/system，新字段优先并移除旧字段。无兼容 60Hz 目标时撤销旧请求并交回系统，不改游戏 FPS/VSync。Activity 级 generation + surface epoch 控制器只在前台、有焦点且渲染 Surface 有效时 apply，暂停/销毁/Surface 销毁或切换模式取消旧任务；Android 12+ 使用 `CHANGE_FRAME_RATE_ALWAYS`，同 Surface 未变的请求不重复投票，切换模式允许更新/撤销，精确 mode 设置 ID，alternative-only 清空 ID 并使用刷新率偏好，随后有界验证实际 mode/Hz，不使用 `SurfaceControl`。性能面板四档下次启动生效：关闭、极简（仅 Godot FPS 数字）、简洁（数字与 FPS 曲线）、完整（原面板及 F3）。两种轻量档不走 CPU/GPU 帧时间采集与硬件查询；正式包需随新版 full compat 才能显示轻量档，旧 `v0.8.0` 会显示完整，offline bootstrap 不含面板。回归：`PerformanceOverlaySettingsTest`。该 overlay 源自 `godot-extended-libraries/godot-debug-menu`，MIT license，实际打包文件位于 `port-mod/overlay/addons/debug_menu/`。
+正式 APK 默认声明 Android 游戏分类标记。`GodotApp` 按当前 profile 的 `android_display_refresh_rate_mode=high/60hz/system` 请求默认最高兼容刷新率、同尺寸近似 60Hz 或跟随系统，设置页“系统”分区预加载下方及游戏内 Android 设置提供三挡单选。旧高刷开关迁移为 high/system，新字段优先并移除旧字段。无兼容 60Hz 目标时撤销旧请求并交回系统，不改游戏 FPS/VSync。Activity 级 generation + surface epoch 控制器只在前台、有焦点且渲染 Surface 有效时 apply，暂停/销毁/Surface 销毁或切换模式取消旧任务；Android 12+ 使用 `CHANGE_FRAME_RATE_ALWAYS`，同 Surface 未变的请求不重复投票，切换模式允许更新/撤销，精确 mode 设置 ID，alternative-only 清空 ID 并使用刷新率偏好，随后有界验证实际 mode/Hz，不使用 `SurfaceControl`。性能面板四档下次启动生效：关闭、极简（仅 Godot FPS 数字）、简洁（数字与 FPS 曲线）、完整（原面板及 F3）。两种轻量档不走 CPU/GPU 帧时间采集与硬件查询，内置 `v0.8.1` 已支持；旧 `v0.8.0` 会显示完整，offline bootstrap 不含面板。回归：`PerformanceOverlaySettingsTest`。该 overlay 源自 `godot-extended-libraries/godot-debug-menu`，MIT license，实际打包文件位于 `port-mod/overlay/addons/debug_menu/`。
 
 脚本流程：
 
@@ -777,7 +779,7 @@ adb shell run-as com.megacrit.sts2re ls files/.godot/mono/publish/arm64
 重点 smoke test：
 
 1. 首次打开进入欢迎向导/附加设置，而不是直接进游戏。
-2. 断网新装时，“版本”页显示内置官方 full family `v0.8.0` 的 11 个 target；`matrix` 测试 APK 则显示含 v0.115.0 的 12 个。核对 `installed_source.kind=bundled_asset` 与 ZIP SHA。联网时官方 ZIP 对应在线条目显示已安装；显式安装更新后核对 `installed_source.kind=github_release`、tag 与 ZIP SHA，并确认冷启动及默认“安装内置”不降级。
+2. 断网新装时，“版本”页显示内置官方 full family `v0.8.1` 的 12 个 target（含 v0.115.0）。核对 `installed_source.kind=bundled_asset` 与 ZIP SHA。联网时官方 ZIP 对应在线条目显示已安装；显式安装更新后核对 `installed_source.kind=github_release`、tag 与 ZIP SHA，并确认冷启动及默认“安装内置”不降级。
 3. 导入版选择 PC zip 或 Steam 下载后，`files/payloads/<payload_id>/game/.payload_manifest.json` 存在，`files/payloads/<payload_id>/game/SlayTheSpire2.pck` 存在，并创建/选择 `files/instances/<profile_id>/instance.json`；切换版本不应复制回 `files/game/`。Steam 下载来源应在 manifest 中记录 `source.kind=steam_depot`。
 4. 新建启动配置时按 payload 版本填入匹配兼容包；之后不再有全局选中包。删除 payload 或 compat pack 后，相关启动配置仍保留并在列表中显示缺失。缺包 Bottom Sheet 优先推荐内置/已安装 full target，无 full 命中才推荐离线包。用带公钥的 APK 额外验证：移除本地 full 包后，手动绑定 offline 的 profile 在启动风险弹窗上看到在线匹配；点“下载、切换并启动”后才改变同一 profile 的 pack/target，并核对两份 selected JSON 及实际 staging 文件。
 5. 点击启动后 logcat / 当前 profile 的 `files/instances/<profile_id>/logs/android-launch.log` 能看到 selected compatibility pack 和 `Loading imported game PCK`；全局 `files/logs/sts2.log` 应包含应用内采集到的 Android logcat（如 `Sts2Re` / `GODOT` / `[STS2Mobile]`）。

@@ -1,5 +1,10 @@
 # 构建与打包流程
 
+## 0. 启动器发布：先内测，再公开
+
+1. **网盘内测。** 递增启动器末位版本号和 versionCode，按 [§9](#9-构建导入版-apk) 与 [§10](#10-构建直装版-apk) 依次打包。核对版本、签名和游戏本体是否随包，留存两个 APK、简洁的中英发布说明及 SHA-256。在指定的两个个人网盘分别准备当前版本文件夹，放入重命名后的 `导入版.apk` 和 `直装版.apk`。核对后每盘只分享该文件夹，不设提取码：夸克分享永久，钛盘文件按 `model=2` 保留 7 天。两个链接只在私聊交付。此阶段不打 tag、不推送、不创建 GitHub Release（含草稿）。具体目录和 CLI 命令见本地 `.agent/agent-docs/release-process.md`。
+2. **GitHub 正式发布。** 用户明确确认内测通过后，提交对应源码、推送发布 tag，使用原样归档的内测导入版创建草稿并核对附件 SHA-256，再公开发布。唯一 APK 附件命名为 `sts2-re-<版本>-importer.apk`；不上传直装版、本体或网盘链接。候选 APK 有变化时，重新走网盘内测。
+
 ## 1. 本地配置入口
 
 构建脚本通过仓库根目录的两个本地文件读取机器相关配置：
@@ -88,7 +93,7 @@ v0.111.1 与 v0.111.0 复用现有 V1110 引用、`ReferenceFlavor=original-v0.1
 - 默认 build type：`release`，脚本执行 `assembleMonoRelease`
 - ABI：`arm64-v8a`
 - applicationId：`com.megacrit.sts2re`
-- versionName/versionCode：`v0.1.14` / `116`
+- versionName/versionCode：`v0.1.15` / `117`
 
 `release` build type 当前保留 `debuggable true`，便于本地 sideload 和 `run-as` 验证。package 脚本使用 `RELEASE_KEYSTORE_*` 或 `local.properties` 中的签名配置；本地测试默认可使用 Android debug keystore。**已发布过 APK 后，更新必须保留原 keystore 中的同一私钥和证书**；即使原来使用 debug 证书，也不能直接换成新 release key 或重新生成同名 debug keystore，否则旧用户不能正常覆盖安装。正式发布的安全策略需单独规划，不能把更换签名 key 当作补齐签名方案。
 
@@ -309,7 +314,7 @@ android/assets/compat_packs/sts2-android-compat.zip
 android/assets/compat_packs/sts2-android-offline-bootstrap.zip
 ```
 
-默认 `COMPAT_PACK_BUILD_MODE=release`。`sts2-android-compat.zip` 是从 [官方 Release](https://github.com/ModinMobileSTS/sts2-android-compat/releases) 验签后原样内置的 schema 2 full family，当前固定 `v0.8.0`（revision 800，11 个 target）。`matrix` 本地模式生成相同结构的开发包：
+默认 `COMPAT_PACK_BUILD_MODE=release`。`sts2-android-compat.zip` 是从 [官方 Release](https://github.com/ModinMobileSTS/sts2-android-compat/releases) 验签后原样内置的 schema 2 full family，当前固定 `v0.8.1`（revision 801，12 个 target）。`matrix` 本地模式生成相同结构的开发包：
 
 ```text
 android/assets/compat_packs/sts2-android-compat.zip
@@ -532,7 +537,7 @@ tools/package/build_importer_apk.sh
 4. 执行 `local.properties` 中的 `android.gradle.task`（默认 `assembleMonoRelease`）。
 5. 验证 APK 的 v1/v2/v3 签名；稳定输出位置已有旧 APK 时比较证书，成功后复制到 `android.importer.dist`（默认 `dist/sts2-re-importer.apk`），移除输出位置残留的 `.idsig` 并输出 APK SHA-256。
 
-正式 APK 默认声明 `android:appCategory="game"` / `android:isGame="true"`，让 OEM 游戏/GPU 调度识别 `GodotApp`。设置页“系统”分区预加载下方及游戏内 Android 设置提供三挡刷新率：默认高刷、请求 60Hz、跟随系统，对应 `android_display_refresh_rate_mode=high/60hz/system`。旧高刷开关 true/false 迁移为 high/system；新字段优先，迁移后移除旧字段。60Hz 只接受当前尺寸下的近似 60Hz（含 59.94Hz）目标，设备不暴露目标时撤销旧请求并交回系统，不保证 OEM 采纳，也不改变游戏 FPS 上限或 VSync。`HighRefreshRateController` 只在 resumed + focused + render Surface 有效时应用，失焦、pause、destroy 或 Surface 销毁时取消延迟任务，以 100/500/1500ms 有限重试等待 Surface。Android 12+ 使用 `CHANGE_FRAME_RATE_ALWAYS`，同一 Surface 未变的请求不重复投票，三挡切换允许更新/撤销 vote；精确 mode 使用 `preferredDisplayModeId`，alternative-only 清空 mode ID 并使用 `preferredRefreshRate`，随后有界验证实际 mode/Hz。不使用 `SurfaceControl` 或改 Surface 尺寸。“系统 → 性能面板”支持关闭、极简、简洁、完整，下次启动生效。极简和简洁需要更新后的 full compat 包；旧版 `v0.8.0` 只判断启动标记是否存在，三个开启档都会显示完整面板。开发测试请用 `COMPAT_PACK_BUILD_MODE=matrix` 打包；正式 APK 随下一次兼容包发布更新签名包 pin。
+正式 APK 默认声明 `android:appCategory="game"` / `android:isGame="true"`，让 OEM 游戏/GPU 调度识别 `GodotApp`。设置页“系统”分区预加载下方及游戏内 Android 设置提供三挡刷新率：默认高刷、请求 60Hz、跟随系统，对应 `android_display_refresh_rate_mode=high/60hz/system`。旧高刷开关 true/false 迁移为 high/system；新字段优先，迁移后移除旧字段。60Hz 只接受当前尺寸下的近似 60Hz（含 59.94Hz）目标，设备不暴露目标时撤销旧请求并交回系统，不保证 OEM 采纳，也不改变游戏 FPS 上限或 VSync。`HighRefreshRateController` 只在 resumed + focused + render Surface 有效时应用，失焦、pause、destroy 或 Surface 销毁时取消延迟任务，以 100/500/1500ms 有限重试等待 Surface。Android 12+ 使用 `CHANGE_FRAME_RATE_ALWAYS`，同一 Surface 未变的请求不重复投票，三挡切换允许更新/撤销 vote，精确 mode 设置 ID，alternative-only 清空 ID 并使用刷新率偏好，随后有界验证实际 mode/Hz。不使用 `SurfaceControl` 或改 Surface 尺寸。“系统 → 性能面板”支持关闭、极简、简洁、完整，下次启动生效。内置 `v0.8.1` 支持轻量档；旧版 `v0.8.0` 只判断启动标记是否存在，三个开启档都会显示完整面板。
 
 Java 不再把 `fullscreen_render_size` 转换为 Godot `--resolution`。根窗口始终使用 `CanvasItems`：Auto 比例取 UI scale target，固定比例取对应 fixed target，`global_scale` 独立作为 `ContentScaleFactor`。游戏内切换 `fullscreen_render_size` 后，compat 会先完成高层 `ContentScale*` setter，再只用 `RenderingServer.ViewportSetRenderDirectToScreen(false)`、`ViewportSetSize()` 与 `ViewportSetGlobalCanvasTransform()` 即时调整根 renderer RT；scene Window、输入变换与 Android Surface 均不改变，也不使用 `SurfaceHolder.setFixedSize()` 或 `ViewportAttachToScreen()`。`0x0` 恢复 native attachment 尺寸与原始 canvas transform；非零预设按当前 native attachment 比例以 Expand 语义覆盖请求矩形，例如 `2400x1080` 设备选择 `1280x720` 时实际 target 为 `1600x720`。自定义目标长边上限为 `max(4096, native 长边)`。根 Window `SizeChanged`、resume 与 ContentScale repair 后会重投 renderer 状态，因此动态切换前后内容相对大小与触控坐标保持不变，高刷 Surface 生命周期也不受分辨率切换影响。
 

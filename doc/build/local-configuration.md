@@ -62,7 +62,7 @@ cp local.properties.example local.properties
 | `runtime.fmod_android_libs_dir` | AAR 同级的 `arm64/` | 当 native 库与 AAR 分开放置时指定目录；环境变量 `STS2_FMOD_ANDROID_LIBS_DIR` 优先，要求经过校验的 2.03.06 三件套。 |
 | `compat.default_reference_flavor` | `original-v0.115.0` | 当前 public-beta fallback 使用 v0.115.0 原版引用；保留的 v0.114.0 与 v0.113.x flavor 可显式选择。 |
 | `compat.pack_build_mode` | `release` | 验签并原样内置官方 schema 2 ZIP；`matrix` 从当前 `port-mod` checkout 编译 active targets；`legacy` 为多分支 schema 1 回退诊断。环境变量：`COMPAT_PACK_BUILD_MODE`。 |
-| `compat.bundled_release_tag` | `tools/android/bundled-compat-release.json`（当前 `v0.8.0`） | `release` 模式选择固定已发布 tag；显式 `latest` 用 GitHub 稳定 Release 的签名索引解析。环境变量：`COMPAT_BUNDLED_RELEASE_TAG`。 |
+| `compat.bundled_release_tag` | `tools/android/bundled-compat-release.json`（当前 `v0.8.1`） | `release` 模式选择固定已发布 tag；显式 `latest` 用 GitHub 稳定 Release 的签名索引解析。环境变量：`COMPAT_BUNDLED_RELEASE_TAG`。 |
 | `compat.bundled_release_dir` | 空 | 可选离线输入目录，必须含 ZIP、索引及签名，和在线输入走相同校验。指定后失败不回退。环境变量：`COMPAT_BUNDLED_RELEASE_DIR`。 |
 | `compat.bundled_packs_config` | `tools/android/bundled-compat-packs.json` | legacy 模式的内置包分支列表。 |
 | `compat.asset_dir` | `android/assets/compat_packs` | 内置兼容包输出到 APK assets 的目录；生成 zip 已 gitignore，不提交。 |
