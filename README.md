@@ -229,7 +229,10 @@ Unchanged requests do not re-vote on the same Surface; mode changes update or
 clear the vote. Delayed verification checks the actual mode and Hz, without
 `SurfaceControl`. The profile setting is `android_display_refresh_rate_mode`
 (`high` / `60hz` / `system`); old high-refresh booleans migrate to `high` or
-`system`. A disabled-by-default performance overlay is also available here.
+`system`. The in-game performance overlay offers Off (default), Minimal (FPS
+only), Compact (FPS and graph), and Full (frame times, CPU/GPU graphs and renderer
+details). Changes take effect on the next launch. The two lightweight layouts
+require an updated full compatibility pack.
 
 Combat VFX reuse remains an explicit, room-local whitelist: damage numbers,
 hit sparks, shivs, big slashes, and fire bursts, with idle limits of

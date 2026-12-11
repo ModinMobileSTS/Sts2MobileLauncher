@@ -75,6 +75,12 @@ public final class SettingsPage {
 	private static final GlesShaderCache.Mode[] GLES_CACHE_MODES = GlesShaderCache.Mode.values();
 	private static final String[] LOG_LEVEL_VALUES = new String[] { ExtraSettingsRepository.LOG_LEVEL_OFF, ExtraSettingsRepository.LOG_LEVEL_INFO, ExtraSettingsRepository.LOG_LEVEL_DEBUG, ExtraSettingsRepository.LOG_LEVEL_VERY_DEBUG };
 	private static final String[] LAUNCHER_STARTUP_VALUES = new String[] { ExtraSettingsPreferences.LAUNCHER_STARTUP_SETTINGS, ExtraSettingsPreferences.LAUNCHER_STARTUP_GAME };
+	private static final String[] PERFORMANCE_OVERLAY_VALUES = new String[] {
+		ExtraSettingsRepository.PERFORMANCE_OVERLAY_OFF,
+		ExtraSettingsRepository.PERFORMANCE_OVERLAY_MINIMAL,
+		ExtraSettingsRepository.PERFORMANCE_OVERLAY_COMPACT,
+		ExtraSettingsRepository.PERFORMANCE_OVERLAY_FULL
+	};
 	private static final String[] DISPLAY_REFRESH_RATE_VALUES = new String[] {
 		ExtraSettingsRepository.DISPLAY_REFRESH_RATE_HIGH,
 		ExtraSettingsRepository.DISPLAY_REFRESH_RATE_60HZ,
@@ -659,7 +665,13 @@ public final class SettingsPage {
 		LinearLayout content = ExtraSettingsUi.cardContent(context, card);
 		content.addView(ExtraSettingsUi.iconTitleRow(context, R.drawable.ic_dashboard_24, R.string.settings_system_title, R.string.settings_system_subtitle, null));
 		addSpinnerRow(content, R.drawable.ic_rocket_launch_24, R.string.launcher_startup_behavior_title, buildLauncherStartupBehaviorLabels(), findStringIndex(LAUNCHER_STARTUP_VALUES, ExtraSettingsPreferences.getLauncherStartupBehavior(context)), position -> ExtraSettingsPreferences.setLauncherStartupBehavior(context, LAUNCHER_STARTUP_VALUES[position]));
-		addSwitchRow(content, R.drawable.ic_speed_24, R.string.performance_overlay_switch, R.string.performance_overlay_hint, repository.isPerformanceOverlayEnabled(settings), checked -> repository.savePerformanceOverlayEnabled(checked));
+		addSpinnerRow(content, R.drawable.ic_speed_24, R.string.performance_overlay_title, Arrays.asList(
+			context.getString(R.string.performance_overlay_off),
+			context.getString(R.string.performance_overlay_minimal),
+			context.getString(R.string.performance_overlay_compact),
+			context.getString(R.string.performance_overlay_full)),
+			findStringIndex(PERFORMANCE_OVERLAY_VALUES, repository.getPerformanceOverlayMode(settings)),
+			position -> repository.savePerformanceOverlayMode(PERFORMANCE_OVERLAY_VALUES[position]));
 		addSwitchDetailsRow(content, R.drawable.ic_bolt_24, R.string.preload_switch, R.string.preload_hint, settings.optBoolean("preload_enabled", true), checked -> repository.saveSetting(root -> root.put("preload_enabled", checked)), this::showPreloadAdvancedBottomSheet);
 		addSpinnerRow(content, R.drawable.ic_high_quality_24, R.string.display_refresh_rate_title, buildDisplayRefreshRateLabels(), findStringIndex(DISPLAY_REFRESH_RATE_VALUES, repository.getDisplayRefreshRateMode(settings)), position -> repository.saveDisplayRefreshRateMode(DISPLAY_REFRESH_RATE_VALUES[position]));
 		addSwitchRow(content, R.drawable.ic_ms_tune_24, R.string.in_game_overlay_switch, R.string.in_game_overlay_hint, settings.optBoolean(ExtraSettingsRepository.KEY_IN_GAME_OVERLAY_ENABLED, false), checked -> repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_IN_GAME_OVERLAY_ENABLED, checked)));
@@ -789,6 +801,14 @@ public final class SettingsPage {
 				new ChoiceOption(labels.get(1), context.getString(R.string.choice_sheet_launcher_game_desc), R.drawable.ic_rocket_launch_24)
 			);
 		}
+		if (labelRes == R.string.performance_overlay_title) {
+			return Arrays.asList(
+				new ChoiceOption(labels.get(0), null, R.drawable.ic_close_24),
+				new ChoiceOption(labels.get(1), context.getString(R.string.performance_overlay_minimal_desc), R.drawable.ic_text_fields_24),
+				new ChoiceOption(labels.get(2), context.getString(R.string.performance_overlay_compact_desc), R.drawable.ic_speed_24),
+				new ChoiceOption(labels.get(3), context.getString(R.string.performance_overlay_full_desc), R.drawable.ic_layers_24)
+			);
+		}
 		if (labelRes == R.string.display_refresh_rate_title && labels.size() >= 3) {
 			return Arrays.asList(
 				new ChoiceOption(labels.get(0), context.getString(R.string.display_refresh_rate_high_desc), R.drawable.ic_speed_24),
@@ -861,6 +881,12 @@ public final class SettingsPage {
 		LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
 		titleParams.setMargins(ExtraSettingsUi.dp(context, 12), 0, ExtraSettingsUi.dp(context, 12), ExtraSettingsUi.dp(context, 8));
 		content.addView(title, titleParams);
+		if (titleRes == R.string.performance_overlay_title) {
+			TextView hint = ExtraSettingsUi.text(context, R.string.performance_overlay_hint, 13, ExtraSettingsUi.COLOR_ON_SURFACE_VARIANT, Typeface.NORMAL);
+			LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+			hintParams.setMargins(ExtraSettingsUi.dp(context, 12), 0, ExtraSettingsUi.dp(context, 12), ExtraSettingsUi.dp(context, 8));
+			content.addView(hint, hintParams);
+		}
 		for (int i = 0; i < options.size(); i++) {
 			ChoiceOption option = options.get(i);
 			View row = choiceSheetRow(option, i == selectedIndex, () -> {

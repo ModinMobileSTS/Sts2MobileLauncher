@@ -89,7 +89,8 @@ Scenario options:
                             and enables the full VFX tree attempt.
   --renderer opengl_es3|vulkan
   --log-level off|info|debug|very_debug
-  --performance-overlay true|false
+  --performance-overlay-mode off|minimal|compact|full
+  --performance-overlay true|false  Legacy alias for full/off.
   --graphics-preset recommended|quality|compatibility|custom
   --display-preset original|mobile|custom
   --operation-preset touch|original
@@ -323,6 +324,7 @@ parse_scenario_args() {
       --preload) append_extra preload "${2:?}"; shift 2 ;;
       --renderer) append_extra renderer "${2:?}"; shift 2 ;;
       --log-level) append_extra log_level "${2:?}"; shift 2 ;;
+      --performance-overlay-mode) append_extra performance_overlay_mode "${2:?}"; shift 2 ;;
       --performance-overlay) append_extra performance_overlay "${2:?}"; shift 2 ;;
       --graphics-preset) append_extra graphics_preset "${2:?}"; shift 2 ;;
       --display-preset) append_extra display_preset "${2:?}"; shift 2 ;;

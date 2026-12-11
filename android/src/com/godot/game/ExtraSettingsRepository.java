@@ -47,7 +47,12 @@ public final class ExtraSettingsRepository {
 	public static final int SETTINGS_SCHEMA_VERSION = 6;
 	public static final String KEY_ANDROID_COMPAT_PACK_ENABLED = "android_compat_pack_enabled";
 	public static final String KEY_LOG_LEVEL = "log_level";
-	public static final String KEY_PERFORMANCE_OVERLAY_ENABLED = "android_performance_overlay_enabled";
+	public static final String KEY_PERFORMANCE_OVERLAY_MODE = "android_performance_overlay_mode";
+	static final String LEGACY_KEY_PERFORMANCE_OVERLAY_ENABLED = "android_performance_overlay_enabled";
+	public static final String PERFORMANCE_OVERLAY_OFF = "off";
+	public static final String PERFORMANCE_OVERLAY_MINIMAL = "minimal";
+	public static final String PERFORMANCE_OVERLAY_COMPACT = "compact";
+	public static final String PERFORMANCE_OVERLAY_FULL = "full";
 	public static final String KEY_DISPLAY_REFRESH_RATE_MODE = "android_display_refresh_rate_mode";
 	public static final String DISPLAY_REFRESH_RATE_HIGH = "high";
 	public static final String DISPLAY_REFRESH_RATE_60HZ = "60hz";
@@ -217,7 +222,7 @@ public final class ExtraSettingsRepository {
 		settings.put("lan_compatibility_mod_names", new JSONArray());
 		settings.put("audio_compatibility_mode", false);
 		settings.put(KEY_LOG_LEVEL, getStoredLogLevel());
-		settings.put(KEY_PERFORMANCE_OVERLAY_ENABLED, isStoredPerformanceOverlayEnabled());
+		settings.put(KEY_PERFORMANCE_OVERLAY_MODE, ExtraSettingsPreferences.getPerformanceOverlayMode(context));
 		settings.put(KEY_DISPLAY_REFRESH_RATE_MODE, getStoredDisplayRefreshRateMode());
 		settings.put("android_volume_up_soft_keyboard", false);
 		settings.put("android_flip_screen_180", false);
@@ -285,7 +290,6 @@ public final class ExtraSettingsRepository {
 		changed |= putIfMissing(settings, "audio_compatibility_mode", false);
 		changed |= putIfMissing(settings, KEY_LOG_LEVEL, getStoredLogLevel());
 		changed |= normalizeExistingLogLevel(settings);
-		changed |= putIfMissing(settings, KEY_PERFORMANCE_OVERLAY_ENABLED, isStoredPerformanceOverlayEnabled());
 		changed |= syncExistingPerformanceOverlaySetting(settings);
 		changed |= syncExistingDisplayRefreshRateSetting(settings);
 		changed |= putIfMissing(settings, "android_volume_up_soft_keyboard", false);
@@ -432,29 +436,42 @@ public final class ExtraSettingsRepository {
 		saveSetting(settings -> settings.put(KEY_LOG_LEVEL, normalized));
 	}
 
-	public boolean isPerformanceOverlayEnabled(JSONObject settings) {
-		if (settings != null && settings.has(KEY_PERFORMANCE_OVERLAY_ENABLED)) {
-			boolean enabled = settings.optBoolean(KEY_PERFORMANCE_OVERLAY_ENABLED, false);
-			ExtraSettingsPreferences.setPerformanceOverlayEnabled(context, enabled);
-			return enabled;
+	public String getPerformanceOverlayMode(JSONObject settings) {
+		if (settings != null) {
+			if (settings.has(KEY_PERFORMANCE_OVERLAY_MODE)) {
+				return normalizePerformanceOverlayMode(settings.optString(KEY_PERFORMANCE_OVERLAY_MODE, null));
+			}
+			if (settings.has(LEGACY_KEY_PERFORMANCE_OVERLAY_ENABLED)) {
+				return legacyPerformanceOverlayMode(settings.optBoolean(LEGACY_KEY_PERFORMANCE_OVERLAY_ENABLED, false));
+			}
 		}
-		return isStoredPerformanceOverlayEnabled();
+		return ExtraSettingsPreferences.getPerformanceOverlayMode(context);
 	}
 
-	public boolean isPerformanceOverlayEnabledForLaunch() {
-		boolean enabled = isStoredPerformanceOverlayEnabled();
+	public String getPerformanceOverlayModeForLaunch() {
 		try {
-			JSONObject settings = loadSettingsJson();
-			enabled = settings.optBoolean(KEY_PERFORMANCE_OVERLAY_ENABLED, enabled);
+			return getPerformanceOverlayMode(loadSettingsJson());
 		} catch (Exception ignored) {
+			return ExtraSettingsPreferences.getPerformanceOverlayMode(context);
 		}
-		ExtraSettingsPreferences.setPerformanceOverlayEnabled(context, enabled);
-		return enabled;
 	}
 
-	public void savePerformanceOverlayEnabled(boolean enabled) throws Exception {
-		ExtraSettingsPreferences.setPerformanceOverlayEnabled(context, enabled);
-		saveSetting(settings -> settings.put(KEY_PERFORMANCE_OVERLAY_ENABLED, enabled));
+	public void savePerformanceOverlayMode(String value) throws Exception {
+		String mode = normalizePerformanceOverlayMode(value);
+		saveSetting(settings -> settings.put(KEY_PERFORMANCE_OVERLAY_MODE, mode));
+		ExtraSettingsPreferences.setPerformanceOverlayMode(context, mode);
+	}
+
+	public static String normalizePerformanceOverlayMode(String value) {
+		if (PERFORMANCE_OVERLAY_MINIMAL.equals(value) || PERFORMANCE_OVERLAY_COMPACT.equals(value)
+				|| PERFORMANCE_OVERLAY_FULL.equals(value)) {
+			return value;
+		}
+		return PERFORMANCE_OVERLAY_OFF;
+	}
+
+	static String legacyPerformanceOverlayMode(boolean enabled) {
+		return enabled ? PERFORMANCE_OVERLAY_FULL : PERFORMANCE_OVERLAY_OFF;
 	}
 
 	public String getDisplayRefreshRateMode(JSONObject settings) {
@@ -550,22 +567,18 @@ public final class ExtraSettingsRepository {
 		return normalizeLogLevel(ExtraSettingsPreferences.getLogLevel(context, LOG_LEVEL_INFO));
 	}
 
-	private boolean isStoredPerformanceOverlayEnabled() {
-		return ExtraSettingsPreferences.isPerformanceOverlayEnabled(context);
-	}
-
 	private String getStoredDisplayRefreshRateMode() {
 		return normalizeDisplayRefreshRateMode(ExtraSettingsPreferences.getDisplayRefreshRateMode(context));
 	}
 
 	private boolean syncExistingPerformanceOverlaySetting(JSONObject settings) throws JSONException {
-		boolean enabled = settings.optBoolean(KEY_PERFORMANCE_OVERLAY_ENABLED, isStoredPerformanceOverlayEnabled());
-		ExtraSettingsPreferences.setPerformanceOverlayEnabled(context, enabled);
-		if (settings.has(KEY_PERFORMANCE_OVERLAY_ENABLED)) {
-			return false;
+		String mode = getPerformanceOverlayMode(settings);
+		ExtraSettingsPreferences.setPerformanceOverlayMode(context, mode);
+		boolean changed = !mode.equals(settings.opt(KEY_PERFORMANCE_OVERLAY_MODE));
+		if (changed) {
+			settings.put(KEY_PERFORMANCE_OVERLAY_MODE, mode);
 		}
-		settings.put(KEY_PERFORMANCE_OVERLAY_ENABLED, enabled);
-		return true;
+		return settings.remove(LEGACY_KEY_PERFORMANCE_OVERLAY_ENABLED) != null || changed;
 	}
 
 	private boolean syncExistingDisplayRefreshRateSetting(JSONObject settings) throws JSONException {

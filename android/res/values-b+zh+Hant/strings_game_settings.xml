@@ -953,8 +953,15 @@
     <string name="launcher_startup_behavior_title">點選桌面圖示時</string>
     <string name="launcher_startup_behavior_settings_option">開啟附加設定</string>
     <string name="launcher_startup_behavior_game_option">直接啟動遊戲</string>
-    <string name="performance_overlay_switch">顯示效能面板</string>
-    <string name="performance_overlay_hint">預設關閉。開啟後下次進遊戲會顯示 FPS、影格時間、CPU/GPU 影格圖表和渲染器資訊。</string>
+    <string name="performance_overlay_title">效能面板</string>
+    <string name="performance_overlay_hint">下次啟動生效。舊版相容包可能顯示完整面板。</string>
+    <string name="performance_overlay_off">關閉</string>
+    <string name="performance_overlay_minimal">極簡</string>
+    <string name="performance_overlay_compact">簡潔</string>
+    <string name="performance_overlay_full">完整</string>
+    <string name="performance_overlay_minimal_desc">僅顯示 FPS</string>
+    <string name="performance_overlay_compact_desc">FPS 和曲線</string>
+    <string name="performance_overlay_full_desc">影格時間、CPU/GPU 圖表和渲染器資訊</string>
     <string name="in_game_overlay_switch">遊戲內快捷面板</string>
     <string name="in_game_overlay_hint">僅應用程式內顯示（無需系統懸浮窗權限）。可將遊戲內「快捷」按鈕拖到螢幕邊緣，點選後開啟帶垂直圖示頁籤的左側快捷抽屜；點選右側暗色空白區域即可關閉。</string>
     <string name="dev_tools_switch">開發者工具</string>

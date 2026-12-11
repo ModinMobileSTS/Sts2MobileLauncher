@@ -3,6 +3,11 @@ package com.godot.game;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.util.Map;
+
+import static com.godot.game.ExtraSettingsRepository.KEY_PERFORMANCE_OVERLAY_MODE;
+import static com.godot.game.ExtraSettingsRepository.LEGACY_KEY_PERFORMANCE_OVERLAY_ENABLED;
+
 public final class ExtraSettingsPreferences {
 	private static final String PREFERENCES_NAME = "sts2_extra_settings";
 	private static final String KEY_FIRST_RUN_SETUP_COMPLETED = "first_run_setup_completed";
@@ -13,7 +18,6 @@ public final class ExtraSettingsPreferences {
 	private static final String KEY_UPDATE_CHECK_ENABLED = "update_check_enabled";
 	private static final String KEY_LAUNCHER_STARTUP_BEHAVIOR = "launcher_startup_behavior";
 	private static final String KEY_LOG_LEVEL = "log_level";
-	private static final String KEY_PERFORMANCE_OVERLAY_ENABLED = "android_performance_overlay_enabled";
 	private static final String KEY_DISPLAY_REFRESH_RATE_MODE = "android_display_refresh_rate_mode";
 	private static final String LEGACY_KEY_HIGH_REFRESH_RATE_ENABLED = "android_high_refresh_rate_enabled";
 
@@ -68,12 +72,24 @@ public final class ExtraSettingsPreferences {
 		getPreferences(context).edit().putString(KEY_LOG_LEVEL, logLevel).apply();
 	}
 
-	public static boolean isPerformanceOverlayEnabled(Context context) {
-		return getPreferences(context).getBoolean(KEY_PERFORMANCE_OVERLAY_ENABLED, false);
+	public static String getPerformanceOverlayMode(Context context) {
+		Map<String, ?> values = getPreferences(context).getAll();
+		Object rawMode = values.get(KEY_PERFORMANCE_OVERLAY_MODE);
+		boolean hasLegacy = values.containsKey(LEGACY_KEY_PERFORMANCE_OVERLAY_ENABLED);
+		String mode = values.containsKey(KEY_PERFORMANCE_OVERLAY_MODE)
+			? ExtraSettingsRepository.normalizePerformanceOverlayMode(rawMode instanceof String ? (String) rawMode : null)
+			: ExtraSettingsRepository.legacyPerformanceOverlayMode(Boolean.TRUE.equals(values.get(LEGACY_KEY_PERFORMANCE_OVERLAY_ENABLED)));
+		if (hasLegacy || (rawMode != null && !mode.equals(rawMode))) {
+			setPerformanceOverlayMode(context, mode);
+		}
+		return mode;
 	}
 
-	public static void setPerformanceOverlayEnabled(Context context, boolean enabled) {
-		getPreferences(context).edit().putBoolean(KEY_PERFORMANCE_OVERLAY_ENABLED, enabled).apply();
+	static void setPerformanceOverlayMode(Context context, String mode) {
+		getPreferences(context).edit()
+			.putString(KEY_PERFORMANCE_OVERLAY_MODE, mode)
+			.remove(LEGACY_KEY_PERFORMANCE_OVERLAY_ENABLED)
+			.apply();
 	}
 
 	public static String getDisplayRefreshRateMode(Context context) {

@@ -953,8 +953,15 @@
     <string name="launcher_startup_behavior_title">Launcher startup</string>
     <string name="launcher_startup_behavior_settings_option">Open Extra Settings</string>
     <string name="launcher_startup_behavior_game_option">Launch Game directly</string>
-    <string name="performance_overlay_switch">Show performance overlay</string>
-    <string name="performance_overlay_hint">Disabled by default. Shows FPS, frame time, CPU/GPU frame graphs and renderer details in-game on next launch.</string>
+    <string name="performance_overlay_title">Performance overlay</string>
+    <string name="performance_overlay_hint">Applies next launch. Older compatibility packs may show the full overlay.</string>
+    <string name="performance_overlay_off">Off</string>
+    <string name="performance_overlay_minimal">Minimal</string>
+    <string name="performance_overlay_compact">Compact</string>
+    <string name="performance_overlay_full">Full</string>
+    <string name="performance_overlay_minimal_desc">FPS only</string>
+    <string name="performance_overlay_compact_desc">FPS and graph</string>
+    <string name="performance_overlay_full_desc">Frame times, CPU/GPU graphs and renderer details</string>
     <string name="in_game_overlay_switch">In-game quick panel</string>
     <string name="in_game_overlay_hint">In-app only (no system overlay permission). Drag the in-game Quick button to an edge, then tap it to open the left shortcut drawer with vertical icon tabs. Tap the dim area on the right to close it.</string>
     <string name="dev_tools_switch">Developer tools</string>

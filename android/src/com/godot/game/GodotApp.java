@@ -470,12 +470,13 @@ public class GodotApp extends GodotActivity {
 		File flag = new File(new File(getFilesDir(), "launcher"), "enable_debug_menu.flag");
 		try {
 			ensureDirectory(flag.getParentFile());
-			if (new ExtraSettingsRepository(this).isPerformanceOverlayEnabledForLaunch()) {
+			String mode = new ExtraSettingsRepository(this).getPerformanceOverlayModeForLaunch();
+			if (!ExtraSettingsRepository.PERFORMANCE_OVERLAY_OFF.equals(mode)) {
 				try (OutputStream outputStream = new FileOutputStream(flag, false)) {
-					outputStream.write("1\n".getBytes(StandardCharsets.UTF_8));
+					outputStream.write((mode + "\n").getBytes(StandardCharsets.UTF_8));
 				}
-				Log.i(TAG, "Enabled STS2 performance overlay launch flag: " + flag.getAbsolutePath());
-				appendAndroidLaunchLog("Enabled STS2 performance overlay launch flag: " + flag.getAbsolutePath());
+				Log.i(TAG, "STS2 performance overlay mode: " + mode);
+				appendAndroidLaunchLog("STS2 performance overlay mode: " + mode);
 			} else if (flag.exists() && !flag.delete()) {
 				Log.w(TAG, "Unable to remove STS2 performance overlay launch flag: " + flag.getAbsolutePath());
 			}
