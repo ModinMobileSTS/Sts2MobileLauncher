@@ -60,6 +60,7 @@ STS2_ORIGINAL_V1110_REFERENCE_DIR=/path/to/v0.111.0/bin/Debug
 # Historical V1130 flavor; shared v0.113.x gate uses the latest v0.113.1 reference.
 STS2_ORIGINAL_V1130_REFERENCE_DIR=/path/to/v0.113.1/data_sts2_windows_x86_64
 STS2_ORIGINAL_V1140_REFERENCE_DIR=/path/to/v0.114.0/data_sts2_windows_x86_64
+STS2_ORIGINAL_V1150_REFERENCE_DIR=/path/to/v0.115.0/data_sts2_windows_x86_64
 ```
 
 `STS2_ORIGINAL_*_REFERENCE_DIR` 目录需包含 `sts2.dll`、`GodotSharp.dll`、`0Harmony.dll`。这些是 compile gate 引用，不提交到仓库。
@@ -257,7 +258,7 @@ android/assets/dotnet_bcl/STS2Mobile.dll
 android/assets/port_compat.pck
 ```
 
-默认 `ReferenceFlavor` 来自 `local.properties` 的 `compat.default_reference_flavor`（未配置时使用 `original-v0.114.0`）。可临时覆盖：
+默认 `ReferenceFlavor` 来自 `local.properties` 的 `compat.default_reference_flavor`（未配置时使用 `original-v0.115.0`）。可临时覆盖：
 
 ```bash
 # 保留的旧稳定版 v0.108.0
@@ -334,7 +335,7 @@ offline-bootstrap/tools/test-offline-contract.sh
 tools/android/stage-bundled-compat-packs.sh
 ```
 
-当前 11 个 active metadata target：
+当前 12 个 active metadata target：
 
 - `v0.103.x`（支持 `v0.103.2` / `v0.103.3`，`ReferenceFlavor=original`）
 - `v0.106.1-beta`（旧 beta，`ReferenceFlavor=original-v0.106.1`）
@@ -346,7 +347,8 @@ tools/android/stage-bundled-compat-packs.sh
 - `v0.111.0`（旧 public beta，独立 API/transport-handshake target，`ReferenceFlavor=original-v0.111.0`）
 - `v0.111.1`（当前 stable / `public`，独立 metadata target，复用 `ReferenceFlavor=original-v0.111.0`、现有 V1110 引用与 `STS2_TARGET_1110`）
 - `v0.113.0` / `v0.113.1`（保留的 public beta，共享稳定 target id `v0.113.0`、显示 v0.113.x；历史 `ReferenceFlavor=original-v0.113.0` 与 `STS2_TARGET_1130` 保留，引用使用 v0.113.1）
-- `v0.114.0`（当前 public beta，独立 target 及 `ReferenceFlavor=original-v0.114.0`，使用 V1140 原版引用和现有 `STS2_TARGET_1130`）
+- `v0.114.0`（保留的 public beta，独立 target 及 `ReferenceFlavor=original-v0.114.0`，使用 V1140 原版引用）
+- `v0.115.0`（当前 public beta，独立 target 及 `ReferenceFlavor=original-v0.115.0`，使用 V1150 原版引用）
 
 同一 variant 覆盖多个 API-compatible 原版 DLL 时，target 的 `sts2_dll_sha256` 可声明为字符串数组；构建脚本会原样写入 schema 2 manifest，启动器会遍历全部元素做精确 SHA 匹配。旧单字符串 manifest 继续兼容。
 
@@ -377,6 +379,7 @@ cd port-mod
 ./tools/build-compat-matrix.sh --target v0.111.1
 ./tools/build-compat-matrix.sh --target v0.113.0
 ./tools/build-compat-matrix.sh --target v0.114.0
+./tools/build-compat-matrix.sh --target v0.115.0
 ./tools/build-compat-matrix.sh
 ```
 
@@ -424,7 +427,7 @@ python3 port-mod/tools/test-compat-release-signing.py
 )
 ```
 
-**正式发布（以下命令会上传）：**父仓库与 `port-mod` 均需干净；确保 submodule HEAD 已存在于目标 GitHub 仓库。`--revision` 必须高于历史发布，`--min-launcher-version-code` 按实际可安装的最低启动器设定。直接构建 matrix 可用 `COMPAT_MATRIX_REVISION` / `COMPAT_MIN_LAUNCHER_VERSION_CODE` / `COMPAT_MIN_LAUNCHER_VERSION_NAME` 或对应 CLI flags；本地开发默认 `0.7.3-dev`、revision 703、最低 code 115，不继承官方发布号。
+**正式发布（以下命令会上传）：**父仓库与 `port-mod` 均需干净；确保 submodule HEAD 已存在于目标 GitHub 仓库。`--revision` 必须高于历史发布，`--min-launcher-version-code` 按实际可安装的最低启动器设定。直接构建 matrix 可用 `COMPAT_MATRIX_REVISION` / `COMPAT_MIN_LAUNCHER_VERSION_CODE` / `COMPAT_MIN_LAUNCHER_VERSION_NAME` 或对应 CLI flags；本地开发默认 `0.8.1-dev.1`、最低 code 115、不声明 revision。SemVer 允许以该开发包更新旧 `0.8.0`，也保留将来升级到正式 `0.8.1` 的路径。
 
 ```bash
 port-mod/tools/publish-compat-release.sh \
@@ -606,11 +609,11 @@ tools/package/build_android_body_zip.sh \
   --source-dir "/path/to/s201111" \
   --out "dist/payload/sts2-v0.111.1-android-body.zip"
 
-# v0.114.0 当前 public beta（匹配该版本的 PC ZIP 与恢复工程）
+# v0.115.0 当前 public beta（匹配该版本的 PC ZIP 与恢复工程）
 tools/package/build_android_body_zip.sh \
-  --pc-zip "/path/to/sts2-v0.114.0-pc.zip" \
-  --source-dir "/path/to/s201140" \
-  --out "dist/payload/sts2-v0.114.0-android-body.zip"
+  --pc-zip "/path/to/sts2-v0.115.0-pc.zip" \
+  --source-dir "/path/to/s201150" \
+  --out "dist/payload/sts2-v0.115.0-android-body.zip"
 ```
 
 v0.111.1 的优化本体 ZIP 保留该版本原版 DLL 与 release 身份，并使用匹配的 .1 资源工程导出 PCK；复用 .0 compile gate 不允许混用 .0 ZIP/PCK。导出成功只证明构建/归档流程完成，不是 Android UI、玩法、普通 MOD 或联机实测通过。
@@ -673,8 +676,8 @@ rg 'preferredRefreshRate' \
 # payload zip 校验
 tools/package/validate_payload_zip.py "/path/to/SlayTheSpire2.zip"
 
-# 当前 public-beta v0.114.0 compile gate
-REFERENCE_FLAVOR=original-v0.114.0 tools/android/build-port-mod.sh
+# 当前 public-beta v0.115.0 compile gate
+REFERENCE_FLAVOR=original-v0.115.0 tools/android/build-port-mod.sh
 
 # 旧 v0.110.x compile gate（历史 flavor，引用为 v0.110.1）
 REFERENCE_FLAVOR=original-v0.110.0 tools/android/build-port-mod.sh
@@ -697,9 +700,9 @@ tools/android/generate-material-symbol-vectors.py --check
 
 # standalone dotnet 编译也可显式传入 CompatReferenceDir
 "$DOTNET_BIN" build port-mod/STS2AndroidPortCompat/STS2Mobile.csproj \
-  -p:ReferenceFlavor=original-v0.114.0 \
+  -p:ReferenceFlavor=original-v0.115.0 \
   -p:DefineConstants=STS2_TARGET_1130 \
-  -p:CompatReferenceDir="$STS2_ORIGINAL_V1140_REFERENCE_DIR" -v:q
+  -p:CompatReferenceDir="$STS2_ORIGINAL_V1150_REFERENCE_DIR" -v:q
 ```
 
 ## 13. ADB 自动化调试

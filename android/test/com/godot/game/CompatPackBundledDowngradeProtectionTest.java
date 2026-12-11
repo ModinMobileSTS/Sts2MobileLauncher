@@ -95,7 +95,7 @@ public class CompatPackBundledDowngradeProtectionTest {
 	}
 
 	@Test public void newerBundledPackageUpgradesBothExternalSourcesAndOlderBundledCannotRollBack() throws Exception {
-		File newer = fullZip("0.9.0", 900, "apk-upgrade");
+		File newer = fullZip("0.8.1-dev.1", 0, "apk-upgrade");
 		for (String kind : new String[] { "github_release", "saf_zip" }) {
 			installExternal(kind, "0.8.0", 800, "old-external");
 			assets.zip = newer;
@@ -105,6 +105,9 @@ public class CompatPackBundledDowngradeProtectionTest {
 		assets.zip = fullZip("0.8.0", 800, "old-apk");
 		assertEquals(0, packs.installBundledCompatPacks());
 		assertInstalled("bundled_asset", "apk-upgrade");
+		assets.zip = fullZip("0.8.1", 801, "signed-release-build");
+		assertEquals(1, packs.installBundledCompatPacks());
+		assertInstalled("bundled_asset", "signed-release-build");
 	}
 
 	@Test public void equalVersionDifferentBundledBytesRefreshTheSameSelectedFamily() throws Exception {

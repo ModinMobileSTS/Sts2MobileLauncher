@@ -43,6 +43,7 @@ sts2_load_dotenv
 
 | 游戏引用 | `ReferenceFlavor` | `.env` reference 变量 | compile constant |
 | --- | --- | --- | --- |
+| v0.115.0 public-beta，独立原版引用 | `original-v0.115.0` | `STS2_ORIGINAL_V1150_REFERENCE_DIR` | `STS2_TARGET_1130` |
 | v0.114.0 public-beta，独立原版引用 | `original-v0.114.0` | `STS2_ORIGINAL_V1140_REFERENCE_DIR` | `STS2_TARGET_1130` |
 | v0.113.x，共享 target 使用最新 v0.113.1 引用 | `original-v0.113.0` | `STS2_ORIGINAL_V1130_REFERENCE_DIR` | `STS2_TARGET_1130` |
 | v0.111.1 stable/public，独立 metadata target，构建复用现有 v0.111.0 引用 | `original-v0.111.0` | `STS2_ORIGINAL_V1110_REFERENCE_DIR` | `STS2_TARGET_1110` |

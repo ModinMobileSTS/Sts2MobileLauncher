@@ -201,9 +201,10 @@ Java 附加设置页通过 `ExtraSettingsRepository` 写入当前 launch profile
 | `v0.111.0` public beta（旧测试） | `v0.111.0` | `.env`: `STS2_ORIGINAL_V1110_REFERENCE_DIR` 或 `STS2_ORIGINAL_V1110_ROOT` | `original-v0.111.0` |
 | `v0.111.1` stable / `public`（当前） | `v0.111.1` | `.env`: `STS2_ORIGINAL_V1110_REFERENCE_DIR` 或 `STS2_ORIGINAL_V1110_ROOT`（复用现有 v0.111.0 引用） | `original-v0.111.0` |
 | `v0.113.0` / `v0.113.1` public beta（保留） | `v0.113.0`（稳定 id，显示 v0.113.x） | `.env`: `STS2_ORIGINAL_V1130_REFERENCE_DIR` 或 `STS2_ORIGINAL_V1130_ROOT`（历史名，指向 v0.113.1） | `original-v0.113.0` |
-| `v0.114.0` public beta（当前） | `v0.114.0` | `.env`: `STS2_ORIGINAL_V1140_REFERENCE_DIR` 或 `STS2_ORIGINAL_V1140_ROOT` | `original-v0.114.0` |
+| `v0.114.0` public beta（保留） | `v0.114.0` | `.env`: `STS2_ORIGINAL_V1140_REFERENCE_DIR` 或 `STS2_ORIGINAL_V1140_ROOT` | `original-v0.114.0` |
+| `v0.115.0` public beta（当前） | `v0.115.0` | `.env`: `STS2_ORIGINAL_V1150_REFERENCE_DIR` 或 `STS2_ORIGINAL_V1150_ROOT` | `original-v0.115.0` |
 
-当前本地 matrix 有 11 个 active target，默认发行 APK 内置官方签名包而非本地源码产物。v0.111.1 stable / `public` 与 v0.111.0 beta / `public-beta` 仍分开记录，复用 `original-v0.111.0`、现有 V1110 引用及 `STS2_TARGET_1110`，不新增 flavor 或 V1111 变量。Workshop `auto` 优先使用 payload 的 Steam 来源分支，归档没有该字段时才回落到 target 的 `steam_branch`；不能只给旧 beta variant 追加 .1 的版本/SHA。
+当前本地 matrix 有 12 个 active target，默认发行 APK 仍内置 11 个 target 的官方 `v0.8.0` 签名包。v0.111.1 stable / `public` 与 v0.111.0 beta / `public-beta` 仍分开记录，复用 `original-v0.111.0`、现有 V1110 引用及 `STS2_TARGET_1110`，不新增 flavor 或 V1111 变量。Workshop `auto` 优先使用 payload 的 Steam 来源分支，归档没有该字段时才回落到 target 的 `steam_branch`；不能只给旧 beta variant 追加 .1 的版本/SHA。
 
 开发步骤建议：
 
@@ -215,7 +216,7 @@ git -C port-mod status --short --branch
 (cd port-mod && ./tools/build-compat-matrix.sh)
 
 # 3. 可选：构建当前 fallback 或 legacy schema 1 诊断包
-REFERENCE_FLAVOR=original-v0.114.0 tools/android/build-port-mod.sh
+REFERENCE_FLAVOR=original-v0.115.0 tools/android/build-port-mod.sh
 # 或
 tools/android/build-port-mod.sh
 # 或
@@ -226,7 +227,7 @@ COMPAT_PACK_BUILD_MODE=matrix tools/android/stage-bundled-compat-packs.sh
 COMPAT_PACK_BUILD_MODE=matrix tools/package/build_importer_apk.sh
 ```
 
-只调试当前 beta target 时可运行 `(cd port-mod && ./tools/build-compat-matrix.sh --target v0.114.0)`；保留的 v0.113.x 使用 `--target v0.113.0`。单独构建当前 stable/public v0.111.1 用 `--target v0.111.1`，compile gate 仍为 `original-v0.111.0` / V1110 / `STS2_TARGET_1110`，并保留旧 beta `--target v0.111.0`。共享 v0.109.x / v0.110.x 仍用各自的历史 target id 和 flavor，引用用 v0.109.1 / v0.110.1。legacy schema 1 诊断包用 `REFERENCE_FLAVOR=original` / `original-v0.106.1` / `original-v0.107.0` 指定原版 gate。
+只调试当前 beta target 时运行 `(cd port-mod && ./tools/build-compat-matrix.sh --target v0.115.0)`；保留的 v0.114.0 和 v0.113.x 分别使用 `--target v0.114.0` 和 `--target v0.113.0`。当前 stable/public v0.111.1 用 `--target v0.111.1`，复用 V1110 引用及 `STS2_TARGET_1110`；旧 beta 仍用 `--target v0.111.0`。共享 v0.109.x / v0.110.x 使用历史 target id 和 flavor，引用 v0.109.1 / v0.110.1。legacy schema 1 单独选择对应原版 gate。
 
 v0.110.0 是游戏 MOD API 更新，不只是 Android target 更新；v0.110.1 仅包含不触达 Android compat 的 AutoSlay/lobby 实现修复，继续共用 v0.110.x target。该 API 线移除了 `Scare`、`OutbreakPower`、旧 `LobbyPlayer`、`JoinFlow.MockInfo`、`MegaInput.accept/releaseCard` 与旧 controller/keyboard mapping API。v0.111.0 再次使用独立 target：原版新增 transport-level `HandshakeManager`，`NetClientGameService` / `NetHostGameService` 构造时必须传入 `PeerVersionInfo`，版本、ModelDb hash 与 MOD 校验在消息总线启用前完成；Android LAN 只传入 `PeerVersionInfo.LocalDefault()` 并继续使用原版握手与 wire protocol。`AnimState` 同时把 trigger branch 字段改名并增加条件 next-state graph，compat 动画预热会读取两种字段形状。直接静态引用这些变化成员的普通 MOD 必须发布匹配 v0.111.0 的版本；full compat 不会向 `sts2.dll` 伪造已删除成员。
 
@@ -237,6 +238,10 @@ v0.113.0 是独立 target，使用 `STS2_TARGET_1130`，不与 v0.111.0 共用 v
 v0.113.1 与 v0.113.0 共用上述 variant，保留 target id `v0.113.0`、flavor `original-v0.113.0` 与 `STS2_TARGET_1130`，显示为 v0.113.x，并声明两版完整 DLL SHA。V1130 引用应指向最新 v0.113.1。两版并非所有 API/IL 相同：v0.113.1 删除 `HoverTipAlignment.Center`、新增 `NHoverTipSet.SetAlignmentBelow` 并调整药水、玩法和存档逻辑；compat 没有调用删除项，所用初始化、LAN、商店、宝箱、输入和显示合约不变，scene/material/shader 条目也不变，因此无需新增运行时分支。普通 MOD 仍须匹配实际 payload，不能因共享 Android target 就推断两版 MOD API 或跨版本 LAN 兼容。
 
 v0.114.0 的托管 API 和方法 IL、宝箱投票消息及 PCK 均有变化，因此分开记录 target/版本/DLL SHA，并用实际 v0.114.0 原版引用编译。热键和宝箱轮次由原版负责；沿用 v0.113 的 Android 补丁与 atlas-aware blur，不新增运行时分支或 legacy 包。普通 MOD 必须匹配这一版本的游戏 API。
+
+v0.115.0 独立编译并按自身 DLL SHA 匹配。原版 `UnlockState` 新增带默认值的 `wongoPoints` 参数、联机序列化新增 `WongoPoints` 字段；Android 仍沿用原版默认值修复共享解锁状态，不自行写消息。v0.114.0 的普通 MOD 若静态引用旧构造器，需由 MOD 作者更新。
+
+v0.115.0 的 MOD 启动保留原版 `ModHelper.GetLogText()` 日志路径及一次性初始化保护；附加 DLL/PCK、依赖顺序及模型发现仍由原版处理。商店触屏确认等待原版购买完成，期间关闭重开、切换输入方式都不会重复提交购买。
 
 ## 8. 新增游戏版本 checklist
 
@@ -311,14 +316,14 @@ schema 1 legacy 单目标 manifest：
 }
 ```
 
-schema 2 family manifest（节选；完整包包含上表 11 个 target）：
+schema 2 family manifest（节选；完整包包含上表 12 个 target）：
 
 ```json
 {
   "schema": 2,
   "pack_id": "sts2-android-compat",
   "display_name": "STS2 Android Compatibility",
-  "compat_version": "0.7.3-dev",
+  "compat_version": "0.8.1-dev.1",
   "channel": "mixed",
   "targets": [
     {

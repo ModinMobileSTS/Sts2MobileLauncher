@@ -29,9 +29,9 @@ runtime.mono_memory_stats_fix=0
 # Defaults to arm64/ beside STS2_FMOD_PLUGIN_AAR; env override: STS2_FMOD_ANDROID_LIBS_DIR.
 # runtime.fmod_android_libs_dir=/path/to/fmod/android/arm64
 
-# Default fallback uses the current v0.114.0 public-beta reference. Older flavors
-# remain selectable, including original-v0.113.0 with the v0.113.1 reference.
-compat.default_reference_flavor=original-v0.114.0
+# Default fallback uses the current v0.115.0 public-beta reference. Older flavors
+# remain selectable, including original-v0.114.0 and original-v0.113.0.
+compat.default_reference_flavor=original-v0.115.0
 # "release" verifies and embeds the pinned official ZIP. Use "matrix" to test
 # local port-mod changes, or "legacy" for schema-1 branch diagnostics.
 compat.pack_build_mode=release

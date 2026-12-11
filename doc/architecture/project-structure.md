@@ -94,15 +94,18 @@ s2_re/
 | Beta 旧测试 | `v0.111.0` | `.env` 的 `STS2_ORIGINAL_V1110_REFERENCE_DIR` 或 `STS2_ORIGINAL_V1110_ROOT` | — | `original-v0.111.0` | `v0.111.0` | — |
 | 正式/稳定（当前） | `v0.111.1` | `.env` 的 `STS2_ORIGINAL_V1110_REFERENCE_DIR` 或 `STS2_ORIGINAL_V1110_ROOT`（复用现有 v0.111.0 引用） | — | `original-v0.111.0` | `v0.111.1` | — |
 | Beta 旧测试 | `v0.113.0` / `v0.113.1` | `.env` 的 `STS2_ORIGINAL_V1130_REFERENCE_DIR` 或 `STS2_ORIGINAL_V1130_ROOT`（历史名，指向 v0.113.1） | — | `original-v0.113.0` | `v0.113.0`（稳定 id，显示 v0.113.x） | — |
-| Beta 当前测试 | `v0.114.0` | `.env` 的 `STS2_ORIGINAL_V1140_REFERENCE_DIR` 或 `STS2_ORIGINAL_V1140_ROOT` | — | `original-v0.114.0` | `v0.114.0` | — |
+| Beta 旧测试 | `v0.114.0` | `.env` 的 `STS2_ORIGINAL_V1140_REFERENCE_DIR` 或 `STS2_ORIGINAL_V1140_ROOT` | — | `original-v0.114.0` | `v0.114.0` | — |
+| Beta 当前测试 | `v0.115.0` | `.env` 的 `STS2_ORIGINAL_V1150_REFERENCE_DIR` 或 `STS2_ORIGINAL_V1150_ROOT` | — | `original-v0.115.0` | `v0.115.0` | — |
 
 v0.109.1 与 v0.109.0 的托管 API/方法 IL 相同，资源变化仅为繁体中文本地化，因此共用同一个 variant；保留 target id 与 ReferenceFlavor 历史名称可避免已有 launch profile 失效。v0.110.0 修改了输入、联机版本信息、存档与部分玩法 API，因此使用独立 target；v0.110.1 的 compat 源码 IL 与 v0.110.0 等价，因此复用 `v0.110.0` target id 并显示为 v0.110.x。v0.111.0 再次使用独立 target：它把版本、ModelDb hash 与 MOD 校验移到 transport-level handshake，并要求构造 host/client service 时提供 `PeerVersionInfo`；其原版 DLL SHA-256 为 `0861bfa1df347538d932f22d580e75420f08082792eb914e53b4882764acdbe9`。
 
-官方内置 full family `v0.8.0` 与当前本地 matrix 都有 11 个 target。v0.111.1 stable / `public` 和 v0.111.0 beta / `public-beta` 仍是独立记录，共用 `original-v0.111.0`、现有 V1110 引用、`STS2_TARGET_1110`，无 V1111 变量。两版 API、运行时 IL 与依赖等价，但各有原版 DLL SHA、release 身份及 PCK；归档导入未记录 Steam 分支时，Workshop `auto` 仍分别回落到 `public` / `public-beta`。共享实现不保证 MOD 或跨版本 LAN 兼容。
+官方内置 full family `v0.8.0` 有 11 个 target，本地 matrix 增至 12 个。v0.111.1 stable / `public` 和 v0.111.0 beta / `public-beta` 仍是独立记录，共用 `original-v0.111.0`、现有 V1110 引用、`STS2_TARGET_1110`，无 V1111 变量。两版 API、运行时 IL 与依赖等价，但各有原版 DLL SHA、release 身份及 PCK；归档导入未记录 Steam 分支时，Workshop `auto` 仍分别回落到 `public` / `public-beta`。共享实现不保证 MOD 或跨版本 LAN 兼容。
 
 v0.113.x 使用独立于 v0.111.0 的共享 target（稳定 id `v0.113.0`、`STS2_TARGET_1130`）：v0.113.0 新增 Blitz/Dread 模式与独立自定义标记，改变商店购买入口、宝箱 holder 布局与 atlas-aware blur；v0.113.1 虽修改玩法、存档及 tooltip 对齐 API，但兼容层使用的合约与所有 scene/material/shader 条目不变，因此两版共用 variant，不改运行时补丁。两版 DLL SHA-256 分别为 `a6cc282c52b96ad2e01d5692b1144b33aa8e3ba4e969582f648ecb13b2f751d7` / `62ecbe91093e1fa862de4329aac865209dcb297804caf0f0520d92d8c0b4a9c3`。编译引用使用 v0.113.1，保留历史 V1130 变量/flavor 和既有 profile；LAN 始终使用各自 payload 的原版握手与消息表，共享 target 不代表两版可互联或普通 MOD API 完全相同。
 
 v0.114.0 使用同一 family 包中的独立 target、DLL SHA 与 `original-v0.114.0` 原版引用。它复用 `STS2_TARGET_1130` 的 Android patch 路径，但不合并到 `v0.113.x`：原版热键 API、宝箱投票消息及 PCK 均有变化，继续由实际 payload 实现。
+
+v0.115.0 也保留独立 target、DLL SHA 和原版引用，沿用 `STS2_TARGET_1130` 的宝箱布局、LAN 路由与 atlas-aware blur。原版新增 `WongoPoints` 联机序列化字段，继续由原版处理；不支持以 v0.114.0 联机互测代替同版本验证。
 
 `port-mod` 默认跟踪 `main`。APK 打包统一调用 `stage-bundled-compat-artifacts.sh`，默认验签并原样内置 [`bundled-compat-release.json`](../../tools/android/bundled-compat-release.json) 固定的官方 schema 2 ZIP，另 stage `offline-bootstrap/` 生成的 `sts2-android-offline-bootstrap.zip`。本地调试用 `COMPAT_PACK_BUILD_MODE=matrix`，从当前 checkout 的 `port-mod/targets/active/*/target.json` 编译 full family；compile gate 引用目录由 `.env` 解析后以 `CompatReferenceDir` 传给 MSBuild，不需要提交个人 symlink。legacy 内置兼容包列表仍由 `tools/android/bundled-compat-packs.json` 控制，仅在 `COMPAT_PACK_BUILD_MODE=legacy` 时为各分支构建 schema 1 zip。
 
