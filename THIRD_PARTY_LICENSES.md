@@ -27,6 +27,7 @@
 
 | 组件 | 本仓库位置/用途 | 许可证/注意事项 |
 | --- | --- | --- |
+| Godot Engine Vulkan pool recovery patch | [`tools/android/godot-patches/0001-vulkan-descriptor-pool-retry.patch`](tools/android/godot-patches/0001-vulkan-descriptor-pool-retry.patch)：基于 [Godot 4.5.1-stable](https://github.com/godotengine/godot/tree/4.5.1-stable/drivers/vulkan) 的原生源码差异，仅提供匹配源码的有限换池恢复；不包含完整引擎或运行库。 | MIT；保留上游源码头与随附 [Godot 许可](tools/android/godot-patches/LICENSE.godot.txt)。 |
 | Godot Engine Android template | `android/` Gradle template 结构、`GodotApp.java` 等；构建时同步 Godot Android AAR / GodotSharp / Mono publish runtime 到 gitignored 路径。 | MIT。保留 Godot 文件头；完整 runtime 不入库。 |
 | Godot.NET.Sdk 4.5.1（仅原生回归） | `port-mod/tests/FramePreparation.Tests` 验证真实 ResourceLoader/节点生命周期；`port-mod/tests/BaseLibExtendedSave.Tests` 验证真实 BaseLib 扩展存档跨进程写入/读回；`port-mod/tests/SpineWarmup.Tests` 验证独立 Spine 预览的真实渲染与生命周期；均配合官方桌面 .NET 引擎，不改变发布 APK 的依赖。 | MIT；<https://github.com/godotengine/godot>。测试引擎下载与生成产物仅保留在 ignored 路径，不提交。 |
 | Spine Runtimes / spine-godot 4.2 | 独立 Spine 预览按公开原生 API 构造；`port-mod/tests/SpineWarmup.Tests` 另行使用官方 Godot 4.5.1 Linux GDExtension 与手写 skeleton/atlas、运行时生成纹理做真实渲染回归，不复制商业角色数据，也不新增 APK 依赖。 | [Spine Runtimes License Agreement](https://esotericsoftware.com/spine-runtimes-license)（2025-04-05）；[上游源码及许可](https://github.com/EsotericSoftware/spine-runtimes/tree/4.2)。不是 MIT：集成/分发须符合 Spine Editor License §2，或按 Runtime License 的另一条款由每名产品用户持有 Editor license，并随分发保留许可及版权；不能将可公开下载视为已获再分发授权。本次不提交原生库；已有 APK runtime 的 Spine 组件仍须按实际来源单独审计。 |

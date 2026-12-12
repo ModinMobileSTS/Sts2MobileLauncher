@@ -19,6 +19,7 @@ tools/package/build_importer_apk.sh
 - 启动器“按 release 流程”默认只执行[网盘内测阶段](doc/build/building-and-packaging.md#0-启动器发布先内测再公开)：构建导入版和直装版，将两包上传到两个网盘各自的版本文件夹，每盘只私发一个无提取码的文件夹链接。夸克分享永久，钛盘文件按 `model=2` 保留。等用户明确确认内测通过后，再用同一导入版发 GitHub Release；网盘目录和 CLI 命令见本地 `.agent/agent-docs/release-process.md`。
 
 - 寻找原版代码和其他关键参考内容时，请从全局配置里读取信息： .env 和 local.properties
+- Vulkan 描述符池源码修复位于 `tools/android/godot-patches/`，仅供匹配的定制 Godot 4.5.1 源码显式应用；正常 runtime 同步/兼容包/APK 构建不应用它。保持单次 fresh-pool 重试、成功集合生命周期与线性 reset 边界，失败不吞错；不得把宿主回归或官方源码参考文件当成定制引擎重建/真机视觉验证。应用和测试见 `doc/runtime/vulkan-descriptor-pool-recovery.md`。
 
 ## 1. 项目定位
 
