@@ -1,5 +1,9 @@
 package top.apricityx.workshop.steam.protocol
 
+import java.io.IOException
+import kotlinx.coroutines.withTimeoutOrNull
+import top.apricityx.workshop.steam.proto.CPlayer_GetPlayerLinkDetails_Request
+import top.apricityx.workshop.steam.proto.CPlayer_GetPlayerLinkDetails_Response
 import top.apricityx.workshop.steam.proto.CPublishedFile_GetChangeHistory_Request
 import top.apricityx.workshop.steam.proto.CPublishedFile_GetChangeHistory_Response
 import top.apricityx.workshop.steam.proto.CPublishedFile_GetUserFiles_Request
@@ -9,6 +13,7 @@ import top.apricityx.workshop.steam.proto.CPublishedFile_GetItemInfo_Response
 import top.apricityx.workshop.steam.proto.CPublishedFile_QueryFiles_Request
 import top.apricityx.workshop.steam.proto.CPublishedFile_QueryFiles_Response
 import top.apricityx.workshop.steam.proto.EPublishedFileRevision
+import top.apricityx.workshop.steam.proto.PublishedFileDetails
 
 data class SteamPublishedFileQuery(
     val appId: UInt,
@@ -38,6 +43,10 @@ data class SteamPublishedFileItem(
     val views: Int,
     val timeCreatedEpochSeconds: Long,
     val timeUpdatedEpochSeconds: Long,
+    val authorName: String = "",
+    val tags: List<String> = emptyList(),
+    val metadata: String = "",
+    val keyValueTags: Map<String, String> = emptyMap(),
 )
 
 data class SteamPublishedFileItemInfo(
@@ -85,14 +94,17 @@ class SteamPublishedFileClient(
                         .setSearchText(query.searchText)
                         .setLanguage(query.language)
                         .setReturnDetails(true)
-                        .setReturnShortDescription(true)
+                        .setReturnTags(true)
+                        .setReturnKvTags(true)
+                        .setReturnMetadata(true)
+                        .setReturnShortDescription(false)
                         .setStripDescriptionBbcode(true)
                         .build(),
                     parser = CPublishedFile_QueryFiles_Response.parser(),
                 )
                 SteamPublishedFileQueryResult(
                     total = response.total,
-                    items = response.publishedfiledetailsList.mapNotNull(::toPublishedFileItem),
+                    items = session.publishedItems(response.publishedfiledetailsList),
                     nextCursor = response.nextCursor.takeIf(String::isNotBlank),
                 )
             } catch (error: Throwable) {
@@ -124,14 +136,17 @@ class SteamPublishedFileClient(
                     .setNumperpage(pageSize.coerceIn(1, 50))
                     .setSortmethod("subscriptiondate")
                     .setLanguage(language)
-                    .setReturnShortDescription(true)
+                    .setReturnTags(true)
+                    .setReturnKvTags(true)
+                    .setReturnMetadata(true)
+                    .setReturnShortDescription(false)
                     .setStripDescriptionBbcode(true)
                     .build(),
                 parser = CPublishedFile_GetUserFiles_Response.parser(),
             )
             SteamPublishedFileQueryResult(
                 total = response.total,
-                items = response.publishedfiledetailsList.mapNotNull(::toPublishedFileItem),
+                items = session.publishedItems(response.publishedfiledetailsList),
             )
         }
     }
@@ -259,28 +274,55 @@ class SteamPublishedFileClient(
             )
         }
 
-    private fun toPublishedFileItem(
-        detail: top.apricityx.workshop.steam.proto.PublishedFileDetails,
-    ): SteamPublishedFileItem? =
-        detail.publishedfileid.takeIf { it > 0L }?.toULong()?.let { publishedFileId ->
+    private suspend fun SteamCmSession.publishedItems(details: List<PublishedFileDetails>): List<SteamPublishedFileItem> {
+        val creators = details.mapNotNullTo(linkedSetOf()) { it.creator.takeIf { id -> id > 0L } }
+        val names = if (creators.isEmpty()) emptyMap() else creatorNames(creators)
+        return details.mapNotNull { detail ->
+            if (detail.publishedfileid == 0L || (detail.hasResult() && detail.result != 1)) return@mapNotNull null
             SteamPublishedFileItem(
-                publishedFileId = publishedFileId,
+                publishedFileId = detail.publishedfileid.toULong(),
                 appId = detail.consumerAppid.toUInt(),
                 title = detail.title,
-                description = detail.shortDescription.takeIf(String::isNotBlank)
-                    ?: detail.fileDescription,
+                description = detail.fileDescription.ifBlank { detail.shortDescription },
                 previewUrl = detail.previewUrl,
                 creatorSteamId = detail.creator,
                 fileSizeBytes = detail.fileSize,
                 subscriptions = detail.subscriptions,
                 lifetimeSubscriptions = detail.lifetimeSubscriptions,
                 views = detail.views,
-                timeCreatedEpochSeconds = detail.timeCreated.toLong(),
-                timeUpdatedEpochSeconds = detail.timeUpdated.toLong(),
+                timeCreatedEpochSeconds = detail.timeCreated.toUInt().toLong(),
+                timeUpdatedEpochSeconds = detail.timeUpdated.toUInt().toLong(),
+                authorName = names[detail.creator].orEmpty(),
+                tags = detail.tagsList.mapNotNull { tag ->
+                    tag.tag.ifBlank { tag.displayName }.trim().takeIf(String::isNotEmpty)
+                }.distinct(),
+                metadata = detail.metadata,
+                keyValueTags = if (detail.kvtagsCount == 0) emptyMap() else detail.kvtagsList.associate { it.key to it.value },
             )
         }
+    }
+
+    // PublishedFileDetails has IDs but no persona names. Resolve one page on the same
+    // account session; an unavailable profile service must not hide subscriptions.
+    private suspend fun SteamCmSession.creatorNames(ids: Set<Long>): Map<Long, String> {
+        val response = try {
+            withTimeoutOrNull(3_000L) {
+                callServiceMethod(
+                    methodName = "Player.GetPlayerLinkDetails#1",
+                    request = CPlayer_GetPlayerLinkDetails_Request.newBuilder().addAllSteamids(ids).build(),
+                    parser = CPlayer_GetPlayerLinkDetails_Response.parser(),
+                )
+            }
+        } catch (_: SteamProtocolException) {
+            null
+        } catch (_: IOException) {
+            null
+        } ?: return emptyMap()
+        return response.accountsList.associate { it.publicData.steamid to it.publicData.personaName }
+    }
 }
 
 const val STEAM_LANGUAGE_ENGLISH = 0
 const val STEAM_LANGUAGE_SIMPLIFIED_CHINESE = 6
+const val STEAM_LANGUAGE_TRADITIONAL_CHINESE = 7
 const val STEAM_PUBLISHED_FILE_QUERY_TYPE_RANKED_BY_TEXT_SEARCH = 12

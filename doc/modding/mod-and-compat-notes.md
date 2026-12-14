@@ -59,6 +59,8 @@ mod_manifest.json
 
 `ModsPage` 采用紧凑 Material 3 顶栏：顶部为 MOD 总开关和药丸搜索框，导入、分组、创意工坊、排序、筛选、MOD 方案入口统一放在可横向滚动的 Chip 操作组中。NexusMods 商店 Activity 仍保留在工程内，但主 MOD 页入口暂时隐藏。
 
+本地 MOD、工坊浏览、下载管理分别记住卡片布局。自动模式按可用宽度分栏，也可手动选列表或网格；空间不足时仍使用单列。本地 MOD 页用搜索栏图标切换，网格中分组标题和展开详情占整行。展开卡片可查看本地安装、更新日期：更新保留首次安装时间，重复导入相同内容不算更新；卸载再安装重新计时。旧安装缺少的日期、尚未更新的日期显示为 `—`。能关联到当前 MOD 目录下工坊记录的条目，可点 Steam 图标打开对应的工坊详情。
+
 MOD 卡片默认折叠，只显示左侧拖拽手柄、名称、版本/作者和启用开关；展开后显示完整描述、分类、可点击跳转文件浏览器的清单路径（主题色+下划线）、作者、依赖、最低游戏版本，以及右下角图标按钮：选中、备注、信息、删除；超长描述默认截断到 10 行并提供“显示更多”。可为每个 MOD 设置本地显示备注名（保存在 `sts2_mod_profiles` 的 `mod_notes`，只用于启动器 UI），有备注时卡片主标题显示备注名，原名显示在版本号前的元信息行中。启动器会自动探查清单 `dependencies`、`min_game_version`、`has_pck`/`has_dll` 与对应文件、以及 `settings.save` 中原版 `ModSettings.ModList` 平面手工顺序是否把被依赖 MOD 排在依赖它的 MOD 之后：有问题时该 MOD 卡片以黄色描边高亮，AppBar 标题旁显示黄色警告图标与问题 MOD 数量，点击打开 BottomSheet；问题列表按紧凑 MOD 卡片展示名称、版本/作者和逐条警告，警告正文为白色且缺失依赖等关键对象用红色高亮。若存在顺序问题，BottomSheet 提供“自动修复加载顺序”按钮（按原版 `ModManager.SortModList` 的依赖拓扑规则重写平面 `mod_list`，不改分组顺序）。MOD 列表按“前置库 / 内容模组 / 用户新建分组 / 未分组”分区，分组右侧可收起/展开。长按卡片左侧手柄可跨分组或组内拖拽排序，长按分组 header 可移动整个分组；拖拽开始会触发一次轻微震动反馈，列表中会插入半透明虚线 ghost 占位并用 LayoutTransition 平滑让位。用户新建、重命名、删除分组以及把 MOD 分到某组只会更新本地 `sts2_mod_profiles` SharedPreferences 中的 `mod_groups`、`hidden_mod_groups`、`mod_group_assignments`、`mod_group_order` 与 `mod_order`，不会创建、重命名、删除或移动 MOD 文件/目录。旧版本遗留的 `.sts2_mod_group` 标记目录仍会作为初始 UI 分组兼容读取；删除或重命名这类旧分组时只写隐藏/映射元数据，不改真实路径。游戏进程内读取的是 `settings.save` 的平面 `mod_list`，并仍会按原版 `ModManager` 再做依赖拓扑排序。
 
 为避免大量 MOD 时列表滚动被隐藏内容拖慢，启动器只在用户首次展开卡片时创建描述、依赖、路径和操作按钮等详情 View；默认折叠卡片的 RecyclerView 绑定只更新摘要行。MOD manifest 目录遍历、JSON 解析、备注与启动配置版本读取在低优先级单线程后台执行，搜索、筛选和排序直接复用内存快照并通过差量列表更新提交，不在每次输入或切换时重新扫描磁盘。
@@ -104,6 +106,17 @@ MOD 卡片默认折叠，只显示左侧拖拽手柄、名称、版本/作者和
 
 ## 4. Steam 创意工坊导入与更新记录
 
+**浏览与详情**
+
+- 侧栏记住普通浏览的默认排序和时间范围。这里也能切换卡片布局、设置屏蔽标签和 Steam 内容语言。屏蔽标签按完整标签名匹配，忽略大小写，多个标签用逗号或换行分隔；不屏蔽下载记录、前置检查或通过 ID 打开的条目。语言可跟随应用或选英语、简体中文、繁体中文；列表和详情向 Steam 请求相同语言，作者未提供对应语言时仍可能显示原文，不做机器翻译。
+- 点击有 Steam 身份的作者名查看该作者在本游戏的作品，返回或在侧栏点“全部 MOD”退出。列表与详情显示 Steam 发布时间和更新时间；详情将作者提供的版本和已安装 MOD 的本地清单版本分开显示，缺失的版本不从更新日期或 manifest ID 推测。列表、详情和下载记录里的历史图标可读 Steam 更新说明的第一页，也可打开 Steam 完整记录。从下载管理打开详情时，本地版本、更新和删除操作对应点开的分支，不会改选同一条目的其他分支。
+
+**下载管理**
+
+- 顶栏搜索可输入标题、MOD ID、工坊 ID 或分支。点右上角调节图标弹出带图标的菜单。状态筛选、默认排序、安装时间和卡片布局旁会显示当前值，点开子菜单即可切换；也可直接进入多选或查看待清理的缺失记录数。默认按最近安装显示全部，时间按本机安装记录计算，与工坊浏览设置独立；检查更新仍检查全部记录。点状态查看分支、来源、安装与更新信息，点卡片进入工坊详情。
+- 长按记录进入多选，可全选当前筛选结果中属于当前 MOD 目录的条目，批量下载或删除。下载沿用各记录分支和现有下载源规则，等待项和进行中任务可以单独取消。选好分支后，切到后台或离开工坊，下载及无冲突的导入仍由 Android 前台服务处理。允许通知后可从通知查看进度、停止传输或点回下载管理；拒绝通知不影响下载。需要选择分支或确认覆盖时，请回到工坊处理。强制停止或系统终止进程后不保证恢复。
+- 浏览列表、详情和下载管理中的删除**默认只移除下载记录**，不退订 Steam；勾选同时删除本地文件才移除对应的整个已安装条目目录。批量清理缺失记录覆盖当前 MOD 目录的所有记录（包括筛选隐藏项），仅移除目录确已不存在或已空的记录，不删文件；其他配置、非空但清单异常、路径不明或已重新安装的条目不会被清理。
+
 `SteamWorkshopActivity` 不单独保存 Workshop 账号。MOD 页“创意工坊”按钮会打开塔2创意工坊页面；未登录 Steam 时通过 Steam Community 公开 Workshop 页面匿名展示公开条目，已登录时优先复用 Steam 中心的加密 refresh token 和 SteamID64 走 Steam CM 查询，缺少 SteamID64 时会验证 refresh token 补齐，失败时回落到公开浏览。页面使用列表、详情、已下载、设置四屏结构；侧栏支持热门、最新发布、最近更新、最多订阅排序，以及本周、30 天、3 个月、6 个月、一年、全部时间筛选，侧栏内容可滚动，并显示 Steam 中心登录账号/SteamID64 或匿名状态。列表预览图、详情截图、描述和前置 MOD 均从真实 Steam 公开页面/API 读取；列表靠近底部时自动加载下一页并追加条目，截图优先取详情页原图链接，图片请求会在兼容访问、原始域名和强制兼容访问之间重试，兼容访问也覆盖常见 Steam 图片媒体域。页面支持搜索、通过已知 Workshop ID/URL 直接打开条目、打开 Steam 网页、后台下载并导入条目、查看“下载中 / 已下载”列表、从已下载页 AppBar 手动检查更新，以及设置下载导入分组、创意工坊兼容访问和 UGC 分块并发数；搜索框粘贴纯数字 ID 或 Workshop URL 时也会直接进入应用内详情。创意工坊设置页提供“下载分支”：默认 `auto`，自动优先使用 Steam 下载 payload 时记录的 `source.steam.branch`，其次使用当前启动配置兼容包 manifest target 上的 `steam_branch`，两者都没有时才在下载前询问；也可固定为 `public`、`public-beta`、自定义分支或“每次询问”。下载器通过 `PublishedFile.GetItemInfo#1` 读取 author snapshots；若该接口没有返回 snapshots，则继续用 `PublishedFile.GetChangeHistory#1` 从 saved snapshot 历史中提取 branch min/max 与 manifest。固定分支或 `auto` 已能推断分支时会直接进入后台下载，manifest/depot/request code 在下载任务内部解析，避免一键队列被 UI 级分支解析串行阻塞；设置为“每次询问”或自动无法推断时才弹出分支/manifest 候选 Dialog；候选项展示 branch、manifest、depot、snapshot 时间、branch min/max、解析来源和 fallback 原因；当 Steam 只暴露默认 manifest 而没有分支快照时，Dialog/自动解析会额外派生目标分支的“按分支请求默认 manifest”候选，不把它标成已确认的分支快照；若 CM snapshot、change history 和默认 manifest 都不可用，则保留 WebAPI `hcontent_file` / `file_url` fallback 候选。
 
 公开列表解析兼容传统 `workshopItem` HTML、旧 `window.SSR.renderContext=JSON.parse(...)` 和新版 `<script id="valve-ssr-data" type="application/json">` 数据块。新版数据块优先读取，其 JSON 正文直接解析 `renderContext.queryData`，不先做 HTML 实体或 JavaScript 字符串反转义；作者、条目元数据和分页总数仍来自同一份 Steam 查询数据。新版数据块中的合法空结果不会回落到旧内联数据。直连与“创意工坊兼容访问”共用此解析逻辑，切换访问路径不能解决旧解析器与新版页面格式不匹配导致的空列表。回归：`SteamWorkshopBrowseParsingTest`。
@@ -134,7 +147,7 @@ MOD 卡片默认折叠，只显示左侧拖拽手柄、名称、版本/作者和
 
 - 开启后，`SpireSupplyStationClient` 直接从站点获取下载描述和短期 CDN 授权，不读取 Steam 登录令牌，也不通过 Steam CM 解析下载分支。UGC 文件仍经现有 Kotlin manifest/chunk 解密、解压、校验和 staging 导入流程；不安装或执行站点的浏览器脚本。关闭时使用原 Steam 下载路径，下载失败不会自动切源。
 - **下载分支**设置两种下载源共用。自动模式仍优先使用本体记录的 Steam 分支，其次使用当前兼容包的分支；无法推断或设为“每次询问”时，补给站对 `/api/workshop/versions` 返回 `enabled=true` 的条目只列出 `MATCH` 候选，对未启用多分支快照（`enabled=false`）的单版本条目则回退提供 `public` 与 `public-beta` 两个默认分支选项并标注回退原因。固定分支（含自定义）和用户选中的分支用 `gameBranch` 请求下载描述；站点无法匹配时会报错或提示没有候选，不会退回未验证默认内容。选择候选后也会核对返回的 manifest。分支匹配不代表 MOD 可在 Android 上正常运行。
-- 补给站新下载按实际请求的分支安装，仍记录 `resolution_source=spire_supply_station` 和实际 manifest，已下载卡片显示分支与来源。旧 `supply-station-default` 记录保留原路径和来源，不冒充任何 Steam 分支。更新沿用已安装记录的分支；Steam 源记录改由站点下载时仍需同 ID 冲突确认。关闭站点开关不会自动用 Steam 更新站点记录。
+- 补给站新下载按实际请求的分支安装，仍记录 `resolution_source=spire_supply_station` 和实际 manifest，点下载卡片的状态可查看分支与来源。旧 `supply-station-default` 记录保留原路径和来源，不冒充任何 Steam 分支。更新沿用已安装记录的分支；Steam 源记录改由站点下载时仍需同 ID 冲突确认。关闭站点开关不会自动用 Steam 更新站点记录。
 - 浏览、截图、前置 MOD 检查和常规更新检查仍沿用现有 Steam 公开元数据路径，此开关不是浏览目录换源。前置列表读取失败时，只有站点模式提供明确的“检查未完成”提示，用户确认后可只下载当前条目；不能把检查失败解释为无依赖。
 - Steam 下载的 401/403、`NoLicense`、`AccessDenied` 等授权错误会提示可在设置中开启该功能；普通网络或本地文件权限错误不添加该引导。站点自身授权失败不误报为用户需要登录 Steam。
 - CDN token、depot key、request code 与签名 URL 不写入安装 metadata 或下载日志；授权刷新时校验内容身份，不能在同一任务混用不同 manifest。站点及 CDN 的 TLS 校验保持开启。服务不保证所有条目可匿名下载；使用和分发仍需遵守 Steam、站点及 MOD 作者许可。

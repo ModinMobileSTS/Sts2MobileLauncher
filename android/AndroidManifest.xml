@@ -201,6 +201,12 @@
             android:excludeFromRecents="true" />
 
         <service
+            android:name=".WorkshopDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:stopWithTask="false" />
+
+        <service
             android:name=".steam.auth.SteamAuthForegroundService"
             android:exported="false"
             android:foregroundServiceType="dataSync"

@@ -41,6 +41,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Space;
 import android.widget.TextView;
 
 import android.graphics.drawable.ColorDrawable;
@@ -48,6 +49,7 @@ import android.text.SpannableString;
 
 import androidx.appcompat.widget.PopupMenu;
 import androidx.recyclerview.widget.DiffUtil;
+import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -60,9 +62,11 @@ import com.google.android.material.shape.ShapeAppearanceModel;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.text.DateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -112,6 +116,8 @@ public final class ModsPage {
 	private static final int TYPE_EMPTY = 3;
 	private static final int TYPE_ERROR = 4;
 	private static final int TYPE_GHOST = 5;
+	private static final int TYPE_MOD_TILE = 6;
+	private static final String LAYOUT_SURFACE = "mods";
 
 	private static final Object PAYLOAD_SELECTION = "selection";
 	private static final Object PAYLOAD_EXPAND = "expand";
@@ -134,6 +140,9 @@ public final class ModsPage {
 
 	private final AtomicInteger scanGeneration = new AtomicInteger();
 	private RecyclerView recyclerView;
+	private GridLayoutManager grid;
+	private MaterialButton layoutButton;
+	private DateFormat modDate;
 	private ModsListAdapter adapter;
 	private MaterialCardView bottomPanelCard;
 	private LinearLayout bottomPanelContent;
@@ -175,13 +184,24 @@ public final class ModsPage {
 		FrameLayout frame = new FrameLayout(context);
 		frame.setBackgroundColor(ExtraSettingsUi.COLOR_BACKGROUND);
 
+		grid = new GridLayoutManager(context, WorkshopLayouts.columns(context, 0, LAYOUT_SURFACE));
 		LinearLayout column = ExtraSettingsUi.vertical(context);
 		column.setLayoutParams(new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 		column.addView(buildTopBar());
 		column.addView(buildCompactActions());
 
 		recyclerView = new RecyclerView(context);
-		recyclerView.setLayoutManager(new LinearLayoutManager(context));
+		grid.setSpanSizeLookup(new GridLayoutManager.SpanSizeLookup() {
+			@Override public int getSpanSize(int position) {
+				ListItem item = adapter.items.get(position);
+				return isTile(item) || (item.type == TYPE_GHOST && !item.groupGhost) ? 1 : grid.getSpanCount();
+			}
+		});
+		grid.getSpanSizeLookup().setSpanIndexCacheEnabled(true);
+		recyclerView.setLayoutManager(grid);
+		recyclerView.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+			if (r - l != oldR - oldL) updateColumns();
+		});
 		recyclerView.setClipToPadding(false);
 		int horizontalPadding = ExtraSettingsUi.dp(context, 16);
 		int bottomPad = ExtraSettingsUi.dp(context, ExtraSettingsUi.isWideLayout(context) ? 96 : 122);
@@ -210,6 +230,29 @@ public final class ModsPage {
 		});
 		refreshList();
 		return frame;
+	}
+
+	private boolean isTile(ListItem item) {
+		return item.type == TYPE_MOD && grid != null && grid.getSpanCount() > 1 && !expandedModIds.contains(item.entry.modId);
+	}
+
+	private void updateColumns() {
+		int width = recyclerView.getWidth() - recyclerView.getPaddingLeft() - recyclerView.getPaddingRight();
+		int columns = WorkshopLayouts.columns(context, Math.max(0, width), LAYOUT_SURFACE);
+		if (columns == grid.getSpanCount()) return;
+		int anchor = grid.findFirstVisibleItemPosition();
+		View child = anchor == RecyclerView.NO_POSITION ? null : grid.findViewByPosition(anchor);
+		boolean changeStyle = (columns == 1) != (grid.getSpanCount() == 1);
+		grid.setSpanCount(columns);
+		if (child != null) {
+			int top = grid.getDecoratedTop(child) - ((RecyclerView.LayoutParams) child.getLayoutParams()).topMargin;
+			grid.scrollToPositionWithOffset(anchor, top - recyclerView.getPaddingTop());
+		}
+		if (changeStyle) {
+			adapter.notifyItemRangeChanged(0, adapter.getItemCount());
+			MaterialSymbols.applyButtonIcon(layoutButton, columns > 1 ? R.drawable.ic_ms_grid_view_24 : R.drawable.ic_list_24,
+				ColorStateList.valueOf(ExtraSettingsUi.COLOR_ON_SURFACE_VARIANT), 24);
+		}
 	}
 
 	private View buildTopBar() {
@@ -291,7 +334,7 @@ public final class ModsPage {
 		searchBackground.setColor(ExtraSettingsUi.COLOR_SURFACE_VARIANT);
 		searchBackground.setCornerRadius(ExtraSettingsUi.dp(context, 999));
 		searchBar.setBackground(searchBackground);
-		searchBar.setPadding(ExtraSettingsUi.dp(context, 16), 0, ExtraSettingsUi.dp(context, 12), 0);
+		searchBar.setPadding(ExtraSettingsUi.dp(context, 16), 0, ExtraSettingsUi.dp(context, 2), 0);
 		searchBar.addView(ExtraSettingsUi.icon(context, R.drawable.ic_search_24, ExtraSettingsUi.COLOR_ON_SURFACE_VARIANT, 22));
 
 		searchInput = new EditText(context);
@@ -315,6 +358,11 @@ public final class ModsPage {
 			@Override public void afterTextChanged(Editable s) {}
 		});
 		searchBar.addView(searchInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+		layoutButton = ExtraSettingsUi.iconButton(context, grid.getSpanCount() > 1 ? R.drawable.ic_ms_grid_view_24 : R.drawable.ic_list_24);
+		layoutButton.setContentDescription(context.getString(R.string.workshop_layout));
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) layoutButton.setTooltipText(layoutButton.getContentDescription());
+		layoutButton.setOnClickListener(v -> WorkshopLayouts.choose(context, LAYOUT_SURFACE, this::updateColumns));
+		searchBar.addView(layoutButton);
 		section.addView(searchBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ExtraSettingsUi.dp(context, 48)));
 
 		chipScrollView = new HorizontalScrollView(context);
@@ -725,6 +773,7 @@ public final class ModsPage {
 				String gameVersion = resolveCurrentGameVersion();
 				List<ExtraSettingsRepository.ModEntry> allMods = repository.listInstalledModManifestsForDisplay();
 				LoadedMods loaded = new LoadedMods(settings, notes, gameVersion, allMods);
+				loaded.history = repository.loadModHistoryForDisplay(allMods);
 				loaded.userGroups.addAll(repository.listModGroups());
 				loaded.groupAssignments.putAll(repository.loadModGroupAssignments());
 				loaded.groupOrder.putAll(orderRanks(repository.loadModGroupOrder()));
@@ -735,9 +784,16 @@ public final class ModsPage {
 				Set<String> userGroups = new LinkedHashSet<>(loaded.userGroups);
 				for (ExtraSettingsRepository.ModEntry entry : allMods) {
 					groupIds.add(groupIdForEntry(entry, userGroups, loaded.groupAssignments));
+					ModInstallStore.History history = loaded.history.get(entry);
+					if (history != null) loaded.modifiedAt.put(entry, history.installedAtMs);
 				}
 				for (String group : groupIds) loaded.modOrder.put(group, orderRanks(repository.loadModOrder(group)));
 				mainHandler.post(() -> applyLoadedMods(expectedGeneration, loaded));
+			} catch (ModInstallStore.BusyException busy) {
+				// A background Workshop import may still be finalizing its receipt.
+				mainHandler.postDelayed(() -> {
+					if (!isPageGone(expectedGeneration)) refreshList();
+				}, 250);
 			} catch (Exception exception) {
 				mainHandler.post(() -> applyLoadFailure(expectedGeneration, exception));
 			}
@@ -927,7 +983,7 @@ public final class ModsPage {
 			mods.sort(Comparator.comparing(this::displayNameFor, String::compareToIgnoreCase));
 			return;
 		}
-		mods.sort((first, second) -> Long.compare(loadedSnapshot.modifiedAt.get(second), loadedSnapshot.modifiedAt.get(first)));
+		mods.sort((first, second) -> Long.compare(loadedSnapshot.modifiedAt.getOrDefault(second, 0L), loadedSnapshot.modifiedAt.getOrDefault(first, 0L)));
 	}
 
 	private void sortGroupsBySavedOrder(List<ModGroupBucket> buckets) {
@@ -1160,6 +1216,20 @@ public final class ModsPage {
 
 	private DropTarget resolveModDropTarget(float x, float y) {
 		View child = recyclerView.findChildViewUnder(x, y);
+		if (child == null && grid != null && grid.getSpanCount() > 1) {
+			// A gutter or the unused cells at the end of a row belong to that row, not the last group.
+			float bestY = Float.MAX_VALUE, bestX = Float.MAX_VALUE;
+			for (int i = 0; i < recyclerView.getChildCount(); i++) {
+				View candidate = recyclerView.getChildAt(i);
+				float dy = Math.max(0, Math.max(candidate.getTop() - y, y - candidate.getBottom()));
+				float dx = Math.max(0, Math.max(candidate.getLeft() - x, x - candidate.getRight()));
+				if (dy < bestY || (dy == bestY && dx < bestX)) {
+					bestY = dy;
+					bestX = dx;
+					child = candidate;
+				}
+			}
+		}
 		if (child == null) {
 			// Fallback: last visible group
 			if (currentBuckets.isEmpty()) {
@@ -1185,9 +1255,11 @@ public final class ModsPage {
 			if (indexInGroup < 0) {
 				indexInGroup = 0;
 			}
-			if (y > midY) {
-				indexInGroup++;
+			boolean after = y > midY;
+			if (isTile(item)) {
+				after = (x > child.getLeft() + child.getWidth() / 2f) != (recyclerView.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL);
 			}
+			if (after) indexInGroup++;
 			return new DropTarget(item.groupId, indexInGroup);
 		}
 		if (item.type == TYPE_GHOST) {
@@ -2047,7 +2119,8 @@ public final class ModsPage {
 
 		@Override
 		public int getItemViewType(int position) {
-			return items.get(position).type;
+			ListItem item = items.get(position);
+			return isTile(item) ? TYPE_MOD_TILE : item.type;
 		}
 
 		@Override
@@ -2060,8 +2133,8 @@ public final class ModsPage {
 			if (viewType == TYPE_GROUP) {
 				return new GroupViewHolder(createGroupHeaderView());
 			}
-			if (viewType == TYPE_MOD) {
-				return new ModViewHolder(createModCardShell());
+			if (viewType == TYPE_MOD || viewType == TYPE_MOD_TILE) {
+				return new ModViewHolder(createModCardShell(viewType == TYPE_MOD_TILE));
 			}
 			if (viewType == TYPE_GHOST) {
 				return new GhostViewHolder(createGhostView());
@@ -2131,34 +2204,38 @@ public final class ModsPage {
 		return header;
 	}
 
-	private View createModCardShell() {
+	private View createModCardShell(boolean tile) {
 		MaterialCardView card = ExtraSettingsUi.clickableCard(context);
 		card.setRadius(ExtraSettingsUi.dp(context, 12));
 		card.setUseCompatPadding(false);
 		RecyclerView.LayoutParams lp = new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
 		lp.topMargin = ExtraSettingsUi.dp(context, 8);
-		lp.bottomMargin = 0;
+		if (tile) lp.leftMargin = lp.rightMargin = ExtraSettingsUi.dp(context, 4);
 		card.setLayoutParams(lp);
 
 		LinearLayout content = ExtraSettingsUi.vertical(context);
-		content.setPadding(ExtraSettingsUi.dp(context, 12), 0, ExtraSettingsUi.dp(context, 12), 0);
-		card.addView(content, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+		int inset = ExtraSettingsUi.dp(context, tile ? 10 : 12);
+		content.setPadding(inset, tile ? inset : 0, inset, 0);
+		card.addView(content, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+			tile ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT));
 
 		LinearLayout header = ExtraSettingsUi.horizontal(context);
 		header.setGravity(Gravity.CENTER_VERTICAL);
-		header.setPadding(0, ExtraSettingsUi.dp(context, 12), 0, ExtraSettingsUi.dp(context, 12));
+		if (!tile) header.setPadding(0, inset, 0, inset);
 		header.setTag("header");
 
 		ImageView handle = ExtraSettingsUi.icon(context, R.drawable.ic_drag_indicator_24, ExtraSettingsUi.COLOR_OUTLINE, 24);
 		handle.setTag("handle");
+		handle.setScaleType(ImageView.ScaleType.CENTER);
 		handle.setPadding(ExtraSettingsUi.dp(context, 4), ExtraSettingsUi.dp(context, 4), ExtraSettingsUi.dp(context, 4), ExtraSettingsUi.dp(context, 4));
-		header.addView(handle, new LinearLayout.LayoutParams(ExtraSettingsUi.dp(context, 32), ExtraSettingsUi.dp(context, 40)));
+		handle.setContentDescription(context.getString(R.string.mod_drag_handle));
+		header.addView(handle, new LinearLayout.LayoutParams(ExtraSettingsUi.dp(context, tile ? 40 : 32), ExtraSettingsUi.dp(context, 40)));
 
 		LinearLayout textColumn = ExtraSettingsUi.vertical(context);
 		textColumn.setGravity(Gravity.CENTER_VERTICAL);
 		TextView title = ExtraSettingsUi.text(context, "", 16, ExtraSettingsUi.COLOR_ON_SURFACE, Typeface.BOLD);
 		title.setTag("title");
-		title.setSingleLine(true);
+		title.setMaxLines(tile ? 2 : 1);
 		title.setEllipsize(TextUtils.TruncateAt.END);
 		textColumn.addView(title);
 		TextView meta = ExtraSettingsUi.caption(context, "");
@@ -2168,14 +2245,19 @@ public final class ModsPage {
 		LinearLayout.LayoutParams metaParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
 		metaParams.topMargin = ExtraSettingsUi.dp(context, 2);
 		textColumn.addView(meta, metaParams);
-		LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-		textParams.setMarginStart(ExtraSettingsUi.dp(context, 12));
-		header.addView(textColumn, textParams);
+		if (tile) {
+			content.addView(textColumn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+			header.addView(new Space(context), new LinearLayout.LayoutParams(0, 0, 1f));
+		} else {
+			LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+			textParams.setMarginStart(inset);
+			header.addView(textColumn, textParams);
+		}
 
 		MaterialSwitch switchView = new MaterialSwitch(context);
 		switchView.setTag("switch");
 		LinearLayout.LayoutParams switchParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-		switchParams.setMarginStart(ExtraSettingsUi.dp(context, 10));
+		if (!tile) switchParams.setMarginStart(ExtraSettingsUi.dp(context, 10));
 		header.addView(switchView, switchParams);
 		content.addView(header);
 
@@ -2329,6 +2411,12 @@ public final class ModsPage {
 				expandedModIds.add(entry.modId);
 				expanded = true;
 			}
+			if (grid != null && grid.getSpanCount() > 1) {
+				// Expand across the row, keeping long descriptions and every action at list width.
+				int position = getBindingAdapterPosition();
+				if (position != RecyclerView.NO_POSITION) adapter.notifyItemChanged(position);
+				return;
+			}
 			if (expanded && (!entry.modId.equals(detailsBuiltForModId) || details.getChildCount() == 0)) {
 				// Build while hidden, then animate only the now-materialized detail tree.
 				rebuildDetails(entry, false);
@@ -2351,6 +2439,8 @@ public final class ModsPage {
 			if (expandedModIds.contains(entry.modId)) {
 				detailsBuiltForModId = null;
 				rebuildDetails(entry, true);
+			} else if (details.getVisibility() == View.VISIBLE && !selectedModIds.isEmpty()) {
+				setDetailsExpandedImmediately(details, false);
 			}
 			// Update select button label in details if present.
 			View select = details.findViewWithTag("select_btn");
@@ -2411,6 +2501,9 @@ public final class ModsPage {
 			}
 			addDetailRow(body, R.drawable.ic_code_24, displayCategory(entry));
 			addPathDetailRow(body, entry);
+			ModInstallStore.History history = loadedSnapshot.history.get(entry);
+			addDetailRow(body, R.drawable.ic_ms_history_24, context.getString(R.string.mod_install_dates,
+				formatModDate(history == null ? 0 : history.installedAtMs), formatModDate(history == null ? 0 : history.updatedAtMs)));
 			addDetailRow(body, R.drawable.ic_person_24, context.getString(R.string.mod_detail_author) + ": " + emptyToDash(entry.authors));
 			addDetailRow(body, R.drawable.ic_layers_24, context.getString(R.string.mod_detail_dependencies) + ": " + dependenciesText(entry));
 			if (!TextUtils.isEmpty(entry.minGameVersion)) {
@@ -2423,7 +2516,15 @@ public final class ModsPage {
 				}
 			}
 			LinearLayout actionsRow = ExtraSettingsUi.horizontal(context);
-			actionsRow.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+			actionsRow.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+			if (history != null && SteamWorkshopActivity.isValidWorkshopPublishedFileId(history.workshopId)) {
+				MaterialButton workshop = detailIconButton(R.drawable.ic_steam_24, R.string.workshop_detail_title);
+				if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) workshop.setTooltipText(workshop.getContentDescription());
+				workshop.setOnClickListener(v -> context.startActivity(new Intent(context, SteamWorkshopActivity.class)
+					.putExtra(SteamWorkshopActivity.EXTRA_PUBLISHED_FILE_ID, history.workshopId)));
+				actionsRow.addView(workshop);
+				actionsRow.addView(new Space(context), new LinearLayout.LayoutParams(0, 0, 1f));
+			}
 			MaterialButton select = detailIconButton(R.drawable.ic_check_circle_24, selectedModIds.contains(entry.modId) ? R.string.mod_action_unselect : R.string.mod_action_select);
 			select.setTag("select_btn");
 			MaterialButton note = detailIconButton(R.drawable.ic_edit_24, R.string.mod_note_action);
@@ -2439,8 +2540,8 @@ public final class ModsPage {
 			actionsRow.addView(delete);
 			LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
 			actionParams.topMargin = ExtraSettingsUi.dp(context, 12);
-			body.addView(actionsRow, actionParams);
 			details.addView(body);
+			details.addView(actionsRow, actionParams);
 			detailsBuiltForModId = entry.modId;
 			setDetailsExpandedImmediately(details, expanded);
 		}
@@ -2453,11 +2554,11 @@ public final class ModsPage {
 		}
 
 		void bind(boolean groupGhost) {
-			ViewGroup.LayoutParams params = itemView.getLayoutParams();
-			if (params != null) {
-				params.height = ExtraSettingsUi.dp(context, groupGhost ? 68 : 56);
-				itemView.setLayoutParams(params);
-			}
+			RecyclerView.LayoutParams params = (RecyclerView.LayoutParams) itemView.getLayoutParams();
+			params.height = ExtraSettingsUi.dp(context, groupGhost ? 68 : 56);
+			params.leftMargin = params.rightMargin = !groupGhost && grid != null && grid.getSpanCount() > 1
+				? ExtraSettingsUi.dp(context, 4) : 0;
+			itemView.setLayoutParams(params);
 		}
 	}
 
@@ -2769,6 +2870,12 @@ public final class ModsPage {
 		return probe.contains("lib") || probe.contains("library") || probe.contains("api") || (entry.hasDll && !entry.hasPck);
 	}
 
+	private String formatModDate(long timestamp) {
+		if (timestamp <= 0) return "—";
+		if (modDate == null) modDate = android.text.format.DateFormat.getMediumDateFormat(context);
+		return modDate.format(new Date(timestamp));
+	}
+
 	private void showModDetails(ExtraSettingsRepository.ModEntry entry, boolean enabled) {
 		StringBuilder message = new StringBuilder();
 		String note = noteFor(entry.modId);
@@ -2779,6 +2886,9 @@ public final class ModsPage {
 		appendLine(message, "ID", entry.modId);
 		appendLine(message, context.getString(R.string.mod_detail_category), displayCategory(entry));
 		appendLine(message, context.getString(R.string.mod_detail_version), entry.version);
+		ModInstallStore.History history = loadedSnapshot.history.get(entry);
+		appendLine(message, context.getString(R.string.version_manager_detail_installed_at), formatModDate(history == null ? 0 : history.installedAtMs));
+		appendLine(message, context.getString(R.string.version_manager_detail_updated_at), formatModDate(history == null ? 0 : history.updatedAtMs));
 		appendLine(message, context.getString(R.string.mod_detail_min_game_version), entry.minGameVersion);
 		appendLine(message, context.getString(R.string.mod_detail_author), entry.authors);
 		appendLine(message, context.getString(R.string.mod_detail_files), context.getString(R.string.mod_detail_files_format,
@@ -3663,6 +3773,7 @@ public final class ModsPage {
 		final List<ExtraSettingsRepository.ModEntry> mods;
 		final Map<ExtraSettingsRepository.ModEntry, String> searchText = new HashMap<>();
 		final Map<ExtraSettingsRepository.ModEntry, Long> modifiedAt = new HashMap<>();
+		Map<ExtraSettingsRepository.ModEntry, ModInstallStore.History> history = Collections.emptyMap();
 		final List<String> userGroups = new ArrayList<>();
 		final Map<String, String> groupAssignments = new HashMap<>();
 		final Map<String, Integer> groupOrder = new HashMap<>();
@@ -3678,7 +3789,6 @@ public final class ModsPage {
 				searchText.put(entry, (entry.displayName + " " + note + " " + entry.modId + " " + entry.pckName
 					+ " " + entry.version + " " + entry.authors + " " + entry.description + " " + entry.category
 					+ " " + entry.relativePath + " " + TextUtils.join(" ", entry.dependencyLabels)).toLowerCase(Locale.ROOT));
-				modifiedAt.put(entry, entry.manifestFile.lastModified());
 			}
 		}
 	}

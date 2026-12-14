@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mod_drag_handle">长按移动 MOD</string>
+    <string name="mod_install_dates">安装日期：%1$s · 更新日期：%2$s</string>
+</resources>

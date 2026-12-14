@@ -893,11 +893,13 @@ public final class ExtraSettingsRepository {
 			maintainMods(preparedImport.modsRoot, false);
 			File installRoot = getWorkshopItemInstallDir(rawGroupName, publishedFileId, workshopBranch);
 			String prefix = requireModRelativePath(preparedImport.modsRoot, installRoot);
-			List<ModImportConflict> idConflicts = replaceExistingConflicts ? findCurrentWorkshopImportConflicts(preparedImport, rawGroupName, publishedFileId, workshopBranch) : Collections.emptyList();
+			// Unlike the confirmation dialog, history needs the old manifests inside the item too.
+			List<ModEntry> replaced = replaceExistingConflicts ? conflictEntries(findCurrentImportConflicts(preparedImport))
+				: listInstalledModManifestsUnder(installRoot);
 			transaction = new ModInstallStore(context.getFilesDir(), preparedImport.modsRoot).beginInstall(
 				preparedImport.stagingRoot, prefix,
 				toInstallModules(preparedImport.stagingRoot, preparedImport.incomingEntries, prefix),
-				toInstallModules(preparedImport.modsRoot, conflictEntries(idConflicts), ""), true, false, true);
+				toInstallModules(preparedImport.modsRoot, replaced, ""), true, false, true);
 			JSONObject settings = loadSettingsJson();
 			ensureModSettings(settings).put("mods_enabled", true);
 			saveSettingsJson(settings);
@@ -1781,6 +1783,51 @@ public final class ExtraSettingsRepository {
 		} catch (IOException e) {
 			throw new UncheckedIOException(e);
 		}
+	}
+
+	/** Worker-only metadata snapshot. Old Workshop records identify the source, not the first install. */
+	Map<ModEntry, ModInstallStore.History> loadModHistoryForDisplay(List<ModEntry> entries) throws IOException {
+		if (entries.isEmpty()) return Collections.emptyMap();
+		File root = getModsRootDir();
+		String prefix = root.getAbsolutePath() + File.separator;
+		Map<String, ModInstallStore.History> receipts = new ModInstallStore(context.getFilesDir(), root).readHistory();
+		Map<String, SteamWorkshopLibrary.Entry> legacy = null;
+		Map<ModEntry, ModInstallStore.History> result = new LinkedHashMap<>();
+		for (ModEntry entry : entries) {
+			if (!entry.manifestFile.getAbsolutePath().startsWith(prefix)) continue;
+			ModInstallStore.History history = receipts.get(ModInstallStore.Module.key(entry.modId, entry.relativePath));
+			String path = entry.relativePath;
+			int parent = path.lastIndexOf('/');
+			if (parent > 0 && (history == null || history.workshopId == null)) {
+				if (legacy == null) legacy = workshopRootsForDisplay(root);
+				for (int end = parent; end > 0 && !legacy.isEmpty(); end = path.lastIndexOf('/', end - 1)) {
+					String directory = path.substring(0, end);
+					if (!legacy.containsKey(directory)) continue;
+					SteamWorkshopLibrary.Entry item = legacy.get(directory);
+					if (item != null && (item.importedModIds.isEmpty() || item.importedModIds.contains(entry.modId))) {
+						history = new ModInstallStore.History(0, history == null ? 0 : history.updatedAtMs, item.publishedFileId);
+					}
+					break;
+				}
+			}
+			if (history != null) result.put(entry, history);
+		}
+		return result;
+	}
+
+	private Map<String, SteamWorkshopLibrary.Entry> workshopRootsForDisplay(File root) {
+		SteamWorkshopLibrary library = new SteamWorkshopLibrary(context);
+		SteamWorkshopLibrary.Scope scope = library.getCurrentScope();
+		if (!root.equals(scope.rootDir)) return Collections.emptyMap();
+		Map<String, SteamWorkshopLibrary.Entry> roots = new LinkedHashMap<>();
+		for (SteamWorkshopLibrary.Entry item : library.listEntries()) {
+			if (!scope.key.equals(item.scopeKey) || item.installedRelativePath.isEmpty()) continue;
+			String path = item.installedRelativePath;
+			// Never guess between two different items claiming the same directory.
+			if (!roots.containsKey(path)) roots.put(path, item);
+			else if (roots.get(path) != null && !roots.get(path).publishedFileId.equals(item.publishedFileId)) roots.put(path, null);
+		}
+		return roots;
 	}
 
 	private List<ModEntry> scanInstalledManifests(File root, File directory) {

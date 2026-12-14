@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workshop_transfer_channel">Workshop downloads</string>
+    <string name="workshop_transfer_counts">%1$d active · %2$d queued</string>
+    <string name="workshop_transfer_stop">Stop transfers</string>
+    <string name="workshop_transfer_review">Waiting for your decision</string>
+    <string name="workshop_transfer_return">Open Downloads to review %1$d item(s).</string>
+    <string name="workshop_transfer_interrupted">Android stopped the background downloads. Open Downloads and try again.</string>
+</resources>

@@ -130,7 +130,7 @@ class SteamWorkshopDownloader(private val context: Context) {
             publishedFileResolver = PublishedFileResolver(
                 client = client,
                 json = Json { ignoreUnknownKeys = true },
-                language = "schinese",
+                language = SteamWorkshopPreferences.getLanguage(appContext),
             ),
             itemInfoProvider = PublishedFileItemInfoProvider { providerAppId, providerPublishedFileId ->
                 publishedFileClient.getItemInfo(account, providerAppId, listOf(providerPublishedFileId))
@@ -170,7 +170,7 @@ class SteamWorkshopDownloader(private val context: Context) {
             },
             maxConcurrentChunks = SteamWorkshopPreferences.getConcurrentChunks(appContext),
             allowPublicCdnFallbackOnSessionFailure = true,
-            publishedFileLanguage = "schinese",
+            publishedFileLanguage = SteamWorkshopPreferences.getLanguage(appContext),
         )
         val selectedVariant = selectedOption.toResolvedVariant()
         val branch = selectedVariant.branch
@@ -437,7 +437,7 @@ class SteamWorkshopDownloader(private val context: Context) {
 
     private fun prepareOutputDir(context: Context, publishedFileId: String): File {
         val root = File(File(context.filesDir, "workshop"), "downloads")
-        if (!root.isDirectory && !root.mkdirs()) {
+        if (!root.isDirectory && !root.mkdirs() && !root.isDirectory) {
             throw IOException("Unable to create workshop downloads directory: ${root.absolutePath}")
         }
         return File(root, "$publishedFileId-${UUID.randomUUID()}").also { dir ->

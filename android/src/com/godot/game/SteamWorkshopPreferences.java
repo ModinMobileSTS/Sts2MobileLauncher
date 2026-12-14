@@ -3,6 +3,11 @@ package com.godot.game;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.Locale;
+import java.util.Set;
+
 public final class SteamWorkshopPreferences {
 	public static final int DEFAULT_APP_ID = 2868840;
 	public static final String BRANCH_MODE_AUTO = "auto";
@@ -84,6 +89,45 @@ public final class SteamWorkshopPreferences {
 
 	public static void setSupplyStationEnabled(Context context, boolean enabled) {
 		preferences(context).edit().putBoolean(KEY_SUPPLY_STATION_ENABLED, enabled).apply();
+	}
+
+	static <T extends Enum<T>> T choice(Context context, String key, T fallback) {
+		String name = preferences(context).getString(key, null);
+		if (name == null) return fallback;
+		try {
+			return Enum.valueOf(fallback.getDeclaringClass(), name);
+		} catch (IllegalArgumentException unknown) {
+			return fallback;
+		}
+	}
+
+	static void setChoice(Context context, String key, Enum<?> choice) {
+		preferences(context).edit().putString(key, choice.name()).apply();
+	}
+
+	enum Language { AUTO, ENGLISH, SCHINESE, TCHINESE }
+
+	static String getLanguage(Context context) {
+		Language language = choice(context, "language", Language.AUTO);
+		if (language != Language.AUTO) return language.name().toLowerCase(Locale.ROOT);
+		Locale locale = context.getResources().getConfiguration().getLocales().get(0);
+		if (!"zh".equals(locale.getLanguage())) return "english";
+		if (!locale.getScript().isEmpty()) return "Hant".equals(locale.getScript()) ? "tchinese" : "schinese";
+		String country = locale.getCountry();
+		return "TW".equals(country) || "HK".equals(country) || "MO".equals(country) ? "tchinese" : "schinese";
+	}
+
+	static Set<String> blockedTags(Context context) {
+		return preferences(context).getStringSet("blocked_tags", Collections.emptySet());
+	}
+
+	static void setBlockedTags(Context context, String value) {
+		Set<String> tags = new LinkedHashSet<>();
+		for (String part : value.split("[,，;；\\n]")) {
+			String tag = part.trim().toLowerCase(Locale.ROOT);
+			if (!tag.isEmpty()) tags.add(tag);
+		}
+		preferences(context).edit().putStringSet("blocked_tags", tags).apply();
 	}
 
 	private static SharedPreferences preferences(Context context) {

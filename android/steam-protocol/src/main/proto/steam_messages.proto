@@ -265,7 +265,34 @@ message CAuthentication_AccessToken_GenerateForApp_Response {
   optional string refresh_token = 2;
 }
 
+message CPlayer_GetPlayerLinkDetails_Request {
+  repeated uint64 steamids = 1;
+}
+
+message CPlayer_GetPlayerLinkDetails_Response {
+  message PlayerLinkDetails {
+    message AccountPublicData {
+      required fixed64 steamid = 1;
+      optional string persona_name = 10;
+    }
+
+    optional AccountPublicData public_data = 1;
+  }
+
+  repeated PlayerLinkDetails accounts = 1;
+}
+
 message PublishedFileDetails {
+  message Tag {
+    optional string tag = 1;
+    optional string display_name = 3;
+  }
+
+  message KVTag {
+    optional string key = 1;
+    optional string value = 2;
+  }
+
   message VoteData {
     optional float score = 1;
     optional uint32 votes_up = 2;
@@ -292,7 +319,10 @@ message PublishedFileDetails {
   optional uint32 subscriptions = 36;
   optional uint32 lifetime_subscriptions = 39;
   optional uint32 views = 42;
+  repeated Tag tags = 52;
+  repeated KVTag kvtags = 54;
   optional VoteData vote_data = 55;
+  optional string metadata = 58;
   optional bool maybe_inappropriate_sex = 65;
   optional bool maybe_inappropriate_violence = 66;
 }

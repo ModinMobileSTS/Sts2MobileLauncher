@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workshop_transfer_channel">创意工坊下载</string>
+    <string name="workshop_transfer_counts">进行中 %1$d 项 · 排队中 %2$d 项</string>
+    <string name="workshop_transfer_stop">停止传输</string>
+    <string name="workshop_transfer_review">等待你确认</string>
+    <string name="workshop_transfer_return">打开下载页面，查看 %1$d 个待处理项目。</string>
+    <string name="workshop_transfer_interrupted">Android 已停止后台下载。请打开下载页面重试。</string>
+</resources>
