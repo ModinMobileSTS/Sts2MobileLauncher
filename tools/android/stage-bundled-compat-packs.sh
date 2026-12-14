@@ -108,6 +108,8 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/CombatBackgroundPatches.cs" \
     "STS2AndroidPortCompat/Patches/EventLayoutPatches.cs" \
     "STS2AndroidPortCompat/Patches/MobileLayoutPatches.cs" \
+    "STS2AndroidPortCompat/Patches/BackdropLayoutPatches.cs" \
+    "STS2AndroidPortCompat/Patches/CardViewLayoutPatches.cs" \
     "STS2AndroidPortCompat/Patches/MerchantLayoutPatches.cs" \
     "STS2AndroidPortCompat/Patches/CombatAnimationWarmupPatches.cs" \
     "STS2AndroidPortCompat/Patches/SpineWarmupPreview.cs" \
