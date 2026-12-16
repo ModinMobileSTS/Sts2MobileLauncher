@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/editor_search_panel"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@color/sts2_crash_surface_container"
+    android:orientation="vertical"
+    android:paddingStart="4dp"
+    android:paddingEnd="4dp"
+    android:visibility="gone">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:baselineAligned="false"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/editor_search_count"
+            android:layout_width="72dp"
+            android:layout_height="match_parent"
+            android:accessibilityLiveRegion="polite"
+            android:gravity="center"
+            android:maxLines="1"
+            android:text="@string/log_file_viewer_search_count_empty"
+            android:textColor="@color/sts2_crash_on_surface_variant"
+            android:textSize="13sp"
+            app:autoSizeMaxTextSize="13sp"
+            app:autoSizeMinTextSize="8sp"
+            app:autoSizeStepGranularity="1sp"
+            app:autoSizeTextType="uniform" />
+
+        <EditText
+            android:id="@+id/editor_search_query"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:hint="@string/editor_search_find"
+            android:imeOptions="actionSearch|flagNoExtractUi"
+            android:inputType="text|textNoSuggestions"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp"
+            android:singleLine="true"
+            android:textColor="@color/sts2_crash_on_surface"
+            android:textColorHint="@color/sts2_crash_on_surface_variant"
+            android:textSize="15sp" />
+
+        <ImageButton
+            android:id="@+id/editor_search_previous"
+            android:layout_width="48dp"
+            android:layout_height="match_parent"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/log_file_viewer_search_previous"
+            android:src="@drawable/ic_ms_keyboard_arrow_up_24"
+            app:tint="@color/sts2_tools_action" />
+
+        <ImageButton
+            android:id="@+id/editor_search_next"
+            android:layout_width="48dp"
+            android:layout_height="match_parent"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/log_file_viewer_search_next"
+            android:src="@drawable/ic_ms_keyboard_arrow_down_24"
+            app:tint="@color/sts2_tools_action" />
+
+        <ImageButton
+            android:id="@+id/editor_search_close"
+            android:layout_width="48dp"
+            android:layout_height="match_parent"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/log_file_viewer_search_close"
+            android:src="@drawable/ic_ms_close_24"
+            app:tint="@color/sts2_tools_action" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:baselineAligned="false"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/editor_search_match_case"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="72dp"
+            android:layout_height="match_parent"
+            android:contentDescription="@string/editor_search_match_case"
+            android:insetLeft="8dp"
+            android:insetRight="8dp"
+            android:minWidth="0dp"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
+            android:text="@string/editor_search_case_label"
+            android:textAllCaps="false"
+            android:textColor="@color/sts2_crash_primary"
+            android:textSize="16sp" />
+
+        <EditText
+            android:id="@+id/editor_search_replacement"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:hint="@string/editor_search_replacement"
+            android:imeOptions="actionDone|flagNoExtractUi"
+            android:inputType="text|textNoSuggestions"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp"
+            android:singleLine="true"
+            android:textColor="@color/sts2_crash_on_surface"
+            android:textColorHint="@color/sts2_crash_on_surface_variant"
+            android:textSize="15sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/editor_search_replace"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="64dp"
+            android:layout_height="match_parent"
+            android:maxLines="1"
+            android:minWidth="0dp"
+            android:paddingStart="2dp"
+            android:paddingEnd="2dp"
+            android:text="@string/editor_search_replace"
+            android:textAllCaps="false"
+            android:textSize="13sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/editor_search_replace_all"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="80dp"
+            android:layout_height="match_parent"
+            android:maxLines="1"
+            android:minWidth="0dp"
+            android:paddingStart="2dp"
+            android:paddingEnd="2dp"
+            android:text="@string/editor_search_replace_all"
+            android:textAllCaps="false"
+            android:textSize="13sp" />
+    </LinearLayout>
+</LinearLayout>

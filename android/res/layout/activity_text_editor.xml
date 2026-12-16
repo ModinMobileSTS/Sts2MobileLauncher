@@ -3,77 +3,143 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/sts2_crash_background"
+    android:background="@color/sts2_crash_surface"
     android:orientation="vertical">
 
     <com.google.android.material.appbar.MaterialToolbar
         android:id="@+id/toolbar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:backgroundTint="@color/sts2_crash_surface"
-        app:titleTextColor="@color/sts2_crash_on_surface"
-        app:subtitleTextColor="@color/sts2_crash_on_surface_variant"
-        app:navigationIconTint="@color/sts2_crash_on_surface" />
+        android:minHeight="52dp"
+        app:contentInsetEnd="0dp"
+        app:contentInsetStartWithNavigation="0dp"
+        app:menu="@menu/menu_text_editor"
+        app:navigationContentDescription="@string/file_browser_title" />
 
     <LinearLayout
         android:id="@+id/content_container"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:orientation="vertical"
-        android:padding="16dp">
+        android:orientation="vertical">
 
-        <com.google.android.material.card.MaterialCardView
-            style="@style/Widget.Sts2Crash.Card"
+        <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="wrap_content">
+            android:layout_height="wrap_content"
+            android:minHeight="36dp"
+            android:background="@color/sts2_crash_surface_container"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp">
 
-            <LinearLayout
-                android:layout_width="match_parent"
+            <ImageView
+                android:id="@+id/editor_file_icon"
+                android:layout_width="18dp"
+                android:layout_height="18dp" />
+
+            <TextView
+                android:id="@+id/text_editor_title"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:gravity="center_vertical"
+                android:background="?attr/selectableItemBackground"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:ellipsize="middle"
+                android:maxLines="1"
+                android:textColor="@color/sts2_crash_on_surface"
+                android:textSize="13sp"
+                android:fontFamily="sans-serif-medium" />
+
+            <TextView
+                android:id="@+id/editor_dirty"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="16dp">
+                android:layout_marginStart="4dp"
+                android:contentDescription="@string/text_editor_status_unsaved"
+                android:text="●"
+                android:textColor="@color/sts2_crash_primary"
+                android:textSize="10sp"
+                android:visibility="gone" />
 
-                <TextView
-                    android:id="@+id/text_editor_title"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:textColor="@color/sts2_crash_on_surface"
-                    android:textSize="18sp"
-                    android:textStyle="bold" />
+            <TextView
+                android:id="@+id/editor_syntax"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:layout_marginStart="4dp"
+                android:minWidth="48dp"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:background="?attr/selectableItemBackground"
+                android:gravity="center"
+                android:textColor="@color/sts2_crash_primary"
+                android:textSize="12sp"
+                android:fontFamily="sans-serif-medium" />
 
-                <TextView
-                    android:id="@+id/text_editor_meta"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:textColor="@color/sts2_crash_on_surface_variant"
-                    android:textSize="12sp" />
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
+            <TextView
+                android:id="@+id/editor_position"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:minWidth="48dp"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:background="?attr/selectableItemBackground"
+                android:gravity="center"
+                android:fontFamily="monospace"
+                android:textSize="12sp"
+                android:textColor="@color/sts2_crash_on_surface_variant" />
 
-        <com.google.android.material.card.MaterialCardView
-            style="@style/Widget.Sts2Crash.Card"
+            <TextView
+                android:id="@+id/text_editor_meta"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:textColor="@color/sts2_crash_on_surface_variant"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginTop="12dp"
-            android:layout_weight="1">
+            android:layout_weight="1"
+            android:background="@color/sts2_crash_background">
 
-            <EditText
+            <io.github.rosemoe.sora.widget.CodeEditor
                 android:id="@+id/input_editor_content"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:background="@android:color/transparent"
-                android:fontFamily="monospace"
-                android:gravity="start|top"
-                android:imeOptions="flagNoEnterAction"
-                android:inputType="textMultiLine|textNoSuggestions"
-                android:lineSpacingExtra="2dp"
-                android:padding="16dp"
-                android:scrollbars="vertical"
-                android:textColor="@color/sts2_crash_on_surface"
-                android:textColorHint="@color/sts2_crash_on_surface_variant"
-                android:textSize="13sp" />
-        </com.google.android.material.card.MaterialCardView>
+                android:saveEnabled="false"
+                android:visibility="invisible" />
+
+            <TextView
+                android:id="@+id/editor_message"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:gravity="center"
+                android:padding="24dp"
+                android:text="@string/text_editor_status_loading"
+                android:textColor="@color/sts2_crash_on_surface_variant"
+                android:textSize="15sp" />
+        </FrameLayout>
+
+        <HorizontalScrollView
+            android:id="@+id/editor_symbol_scroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@color/sts2_crash_surface_container"
+            android:layoutDirection="ltr"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/editor_symbols"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
+
+        <include layout="@layout/editor_search_panel" />
     </LinearLayout>
 </LinearLayout>

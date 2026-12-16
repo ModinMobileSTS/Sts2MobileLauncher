@@ -11,6 +11,9 @@ import android.webkit.MimeTypeMap;
 
 import androidx.core.content.FileProvider;
 
+import io.github.rosemoe.sora.text.Content;
+import io.github.rosemoe.sora.text.ContentIO;
+
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
@@ -20,6 +23,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
@@ -60,12 +64,20 @@ final class FileBrowserSupport {
 		}
 	}
 
-	static void saveEditedText(File file, String content) throws IOException {
+	static void saveEditedText(File file, Content snapshot, boolean bom) throws IOException {
+		// Encode and close before replacing the original: a failed write must not truncate a save.
+		File pending = File.createTempFile(".editor-", ".tmp", file.getParentFile());
 		try {
-			writeTextFile(file, content);
-		} finally {
-			// Opening a destination can truncate it even if the write or close fails.
+			try (OutputStreamWriter writer = new OutputStreamWriter(new FileOutputStream(pending), StandardCharsets.UTF_8.newEncoder())) {
+				if (bom) writer.write('\ufeff');
+				ContentIO.writeTo(snapshot, writer, false);
+			}
+			if (!file.isFile() || !pending.renameTo(file)) {
+				throw new IOException("Cannot replace " + file.getName());
+			}
 			ModManifestCache.invalidatePath(file);
+		} finally {
+			pending.delete();
 		}
 	}
 

@@ -1,47 +1,65 @@
 package com.godot.game;
 
-import android.app.AlertDialog;
+import android.content.res.ColorStateList;
 import android.os.Bundle;
-import android.text.Editable;
+import android.text.InputType;
 import android.text.TextUtils;
-import android.text.TextWatcher;
 import android.text.format.Formatter;
+import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.Menu;
 import android.view.MenuItem;
+import android.view.View;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.TextView;
 
 import androidx.activity.OnBackPressedCallback;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.PopupMenu;
+import androidx.appcompat.widget.TooltipCompat;
+import androidx.lifecycle.ViewModelProvider;
 
 import com.google.android.material.appbar.MaterialToolbar;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.snackbar.Snackbar;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.text.SimpleDateFormat;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.text.DateFormat;
 import java.util.Date;
-import java.util.Locale;
+
+import io.github.rosemoe.sora.event.ContentChangeEvent;
+import io.github.rosemoe.sora.event.SelectionChangeEvent;
+import io.github.rosemoe.sora.text.Cursor;
+import io.github.rosemoe.sora.text.LineSeparator;
+import io.github.rosemoe.sora.widget.CodeEditor;
 
 public class TextEditorActivity extends AppCompatActivity {
 	public static final String EXTRA_FILE_PATH = "com.godot.game.extra.FILE_PATH";
 	public static final String EXTRA_ROOT_PATH = "com.godot.game.extra.ROOT_PATH";
 
-	private static final String DATE_TIME_PATTERN = "yyyy-MM-dd HH:mm:ss";
 	private static final String STATE_EXTERNAL_EDIT = "pendingExternalEdit";
+	private static final String SORA_LICENSE = "Sora Editor · LGPL 2.1+";
 
-	private TextView titleText;
-	private TextView metaText;
-	private EditText contentInput;
-
+	private MaterialToolbar toolbar;
+	private TextView title, meta, position, syntax;
+	private View dirtyIndicator, symbols;
+	private CodeEditor editor;
+	private EditorSearchPanel search;
+	private EditorDocument document;
+	private MenuItem undo, redo, save, find, external;
 	private File targetFile;
-	private File rootDirectory;
-	private String originalContent = "";
-	private boolean suppressTextChanges;
-	private boolean loading;
-	private boolean working;
-	private boolean editorReady;
-	private boolean dirty;
 	private boolean pendingReloadAfterExternalEdit;
+	private boolean updatePosted;
+	private final Runnable updateAfterEdit = () -> {
+		updatePosted = false;
+		updateActions();
+	};
 
 	@Override
 	protected void onCreate(Bundle savedInstanceState) {
@@ -49,309 +67,321 @@ public class TextEditorActivity extends AppCompatActivity {
 		ExtraSettingsUi.applyPhonePortraitTabletFreeOrientation(this);
 		SystemBarInsetsHelper.enableEdgeToEdge(this);
 		setContentView(R.layout.activity_text_editor);
-
-		MaterialToolbar toolbar = findViewById(R.id.toolbar);
-		setSupportActionBar(toolbar);
-		if (getSupportActionBar() != null) {
-			getSupportActionBar().setDisplayHomeAsUpEnabled(true);
-			getSupportActionBar().setTitle(R.string.text_editor_title);
-		}
+		String path = getIntent().getStringExtra(EXTRA_FILE_PATH);
+		targetFile = TextUtils.isEmpty(path) ? null : new File(path);
+		pendingReloadAfterExternalEdit = savedInstanceState != null && savedInstanceState.getBoolean(STATE_EXTERNAL_EDIT);
+		document = new ViewModelProvider(this).get(EditorDocument.class);
+		toolbar = findViewById(R.id.toolbar);
 		SystemBarInsetsHelper.applySystemBarPadding(toolbar, true, true, false, true);
 		SystemBarInsetsHelper.applySystemBarPaddingWithIme(findViewById(R.id.content_container), false, true, true, true);
-
-		bindViews();
-
-		String filePath = getIntent().getStringExtra(EXTRA_FILE_PATH);
-		String rootPath = getIntent().getStringExtra(EXTRA_ROOT_PATH);
-		targetFile = TextUtils.isEmpty(filePath) ? null : new File(filePath);
-		rootDirectory = TextUtils.isEmpty(rootPath) ? null : new File(rootPath);
-		if (rootDirectory == null && targetFile != null) {
-			rootDirectory = targetFile.getParentFile();
-		}
-
-		contentInput.setEnabled(false);
-		contentInput.addTextChangedListener(new TextWatcher() {
-			@Override
-			public void beforeTextChanged(CharSequence s, int start, int count, int after) {
-			}
-
-			@Override
-			public void onTextChanged(CharSequence s, int start, int before, int count) {
-			}
-
-			@Override
-			public void afterTextChanged(Editable editable) {
-				if (suppressTextChanges) {
-					return;
-				}
-				dirty = editorReady && !working && !TextUtils.equals(originalContent, editable == null ? "" : editable.toString());
-				updateUiState();
-			}
-		});
-
+		bindToolbar();
+		bindEditor();
 		getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
-			@Override
-			public void handleOnBackPressed() {
-				handleBackNavigation();
+			@Override public void handleOnBackPressed() { handleBackNavigation(); }
+		});
+		if (document.state.getValue() == null) document.load(targetFile);
+		document.state.observe(this, this::onDocumentState);
+	}
+
+	private void bindToolbar() {
+		toolbar.setNavigationIcon(MaterialSymbols.drawable(this, "arrow_back", getColor(R.color.sts2_crash_on_surface), 24));
+		toolbar.setNavigationOnClickListener(v -> handleBackNavigation());
+		undo = action(R.id.action_editor_undo, "undo", () -> { if (editor.isEditable()) editor.undo(); });
+		redo = action(R.id.action_editor_redo, "redo", () -> { if (editor.isEditable()) editor.redo(); });
+		find = action(R.id.action_editor_search, "search", () -> {
+			if (search.isOpen()) search.close(); else search.open();
+		});
+		save = action(R.id.action_save_text, "save", () -> document.save(targetFile, false));
+		external = action(R.id.action_open_external_editor, "open_in_new", this::openExternalEditor);
+		action(R.id.action_editor_more, "more_vert", this::showMore);
+		// Reserve a full touch target per action. On narrow windows external edit moves to More.
+		toolbar.addOnLayoutChangeListener((v, left, top, right, bottom, ol, ot, or, ob) -> {
+			int width = right - left - v.getPaddingLeft() - v.getPaddingRight();
+			external.setVisible(width >= ExtraSettingsUi.dp(this, 352));
+		});
+	}
+
+	private MenuItem action(int id, String glyph, Runnable run) {
+		MenuItem item = toolbar.getMenu().findItem(id);
+		ColorStateList tint = getColorStateList(R.color.sts2_tools_action);
+		item.setIcon(MaterialSymbols.drawable(this, glyph, tint, 24));
+		item.setOnMenuItemClickListener(clicked -> {
+			run.run();
+			return true;
+		});
+		return item;
+	}
+
+	private void bindEditor() {
+		title = findViewById(R.id.text_editor_title);
+		meta = findViewById(R.id.text_editor_meta);
+		dirtyIndicator = findViewById(R.id.editor_dirty);
+		position = findViewById(R.id.editor_position);
+		syntax = findViewById(R.id.editor_syntax);
+		symbols = findViewById(R.id.editor_symbol_scroll);
+		title.setText(targetFile == null ? getString(R.string.text_editor_title) : targetFile.getName());
+		title.setOnClickListener(v -> showFileDetails());
+		TooltipCompat.setTooltipText(title, getString(R.string.text_editor_file_info));
+		position.setOnClickListener(v -> goToLine());
+		TooltipCompat.setTooltipText(position, getString(R.string.text_editor_position));
+		syntax.setOnClickListener(v -> chooseSyntax());
+		editor = findViewById(R.id.input_editor_content);
+		EditorSurface.configure(editor);
+		search = new EditorSearchPanel(this, editor);
+		EditorSurface.bindSymbols(findViewById(R.id.editor_symbols), editor, search);
+		editor.subscribeEvent(SelectionChangeEvent.class, (event, unsubscribe) -> updatePosition());
+		editor.subscribeEvent(ContentChangeEvent.class, (event, unsubscribe) -> {
+			if (event.getAction() == ContentChangeEvent.ACTION_SET_NEW_TEXT) return;
+			document.onEdit(event);
+			// Undo/redo notify before advancing the stack pointer; replacements can send two events.
+			if (!updatePosted) {
+				updatePosted = true;
+				editor.post(updateAfterEdit);
 			}
 		});
-
-		pendingReloadAfterExternalEdit = savedInstanceState != null && savedInstanceState.getBoolean(STATE_EXTERNAL_EDIT);
-		loadFile();
 	}
 
-	@Override
-	protected void onSaveInstanceState(Bundle outState) {
-		super.onSaveInstanceState(outState);
-		outState.putBoolean(STATE_EXTERNAL_EDIT, pendingReloadAfterExternalEdit);
-	}
-
-	@Override
-	protected void onResume() {
-		super.onResume();
-		if (pendingReloadAfterExternalEdit && targetFile != null) {
-			pendingReloadAfterExternalEdit = false;
-			ModManifestCache.invalidatePath(targetFile);
-			if (!loading && !working && !dirty) loadFile();
+	private void onDocumentState(EditorDocument.State state) {
+		if (document.hasSaved) setResult(RESULT_OK);
+		boolean ready = document.text != null;
+		TextView message = findViewById(R.id.editor_message);
+		message.setVisibility(ready ? View.GONE : View.VISIBLE);
+		editor.setVisibility(ready ? View.VISIBLE : View.INVISIBLE);
+		position.setVisibility(ready ? View.VISIBLE : View.GONE);
+		syntax.setVisibility(ready ? View.VISIBLE : View.GONE);
+		if (ready && editor.getText() != document.text) {
+			editor.setWordwrap(document.wrap);
+			editor.setText(document.text, true, null);
+			LineSeparator newline = document.text.getLine(0).getLineSeparator();
+			editor.setLineSeparator(newline == LineSeparator.NONE ? LineSeparator.LF : newline);
+			applySyntax();
+			updatePosition();
 		}
-	}
-
-	@Override
-	public boolean onSupportNavigateUp() {
-		handleBackNavigation();
-		return true;
-	}
-
-	@Override
-	public boolean onCreateOptionsMenu(Menu menu) {
-		getMenuInflater().inflate(R.menu.menu_text_editor, menu);
-		return true;
-	}
-
-	@Override
-	public boolean onPrepareOptionsMenu(Menu menu) {
-		MenuItem saveItem = menu.findItem(R.id.action_save_text);
-		MenuItem externalItem = menu.findItem(R.id.action_open_external_editor);
-		if (saveItem != null) {
-			saveItem.setEnabled(editorReady && dirty && !loading && !working);
+		if (state == EditorDocument.State.LOADING) {
+			if (search.isOpen()) search.close();
+			message.setText(R.string.text_editor_status_loading);
+		} else if (state == EditorDocument.State.ERROR) {
+			if (ready) showError(document.failure);
+			else if (document.error == R.string.text_editor_too_large) {
+				message.setText(getString(document.error, Formatter.formatFileSize(this, FileBrowserSupport.MAX_EDITABLE_TEXT_BYTES)));
+			} else if (document.failure != null) message.setText(errorMessage(document.failure));
+			else message.setText(document.error);
+		} else if (state == EditorDocument.State.SAVED) {
+			if (document.exitAfterSave && !document.isDirty()) finish();
+			else notifyUser(getString(R.string.text_editor_saved), Snackbar.LENGTH_SHORT);
 		}
-		if (externalItem != null) {
-			externalItem.setEnabled(targetFile != null && targetFile.isFile());
-		}
-		return super.onPrepareOptionsMenu(menu);
-	}
-
-	@Override
-	public boolean onOptionsItemSelected(MenuItem item) {
-		int itemId = item.getItemId();
-		if (itemId == R.id.action_save_text) {
-			saveFile();
-			return true;
-		}
-		if (itemId == R.id.action_open_external_editor) {
-			openExternalEditor();
-			return true;
-		}
-		return super.onOptionsItemSelected(item);
-	}
-
-	private void bindViews() {
-		titleText = findViewById(R.id.text_editor_title);
-		metaText = findViewById(R.id.text_editor_meta);
-		contentInput = findViewById(R.id.input_editor_content);
-	}
-
-	private void loadFile() {
-		loading = true;
-		editorReady = false;
-		dirty = false;
-		updateUiState();
-		new Thread(() -> {
-			LoadedFileResult result = new LoadedFileResult();
-			try {
-				if (targetFile == null || !targetFile.isFile()) {
-					throw new IllegalStateException(getString(R.string.file_browser_missing_file));
-				}
-				if (!FileBrowserSupport.isProbablyText(targetFile)) {
-					result.previewText = getString(R.string.text_editor_binary_unsupported);
-					result.editable = false;
-				} else if (targetFile.length() > FileBrowserSupport.MAX_EDITABLE_TEXT_BYTES) {
-					result.previewText = getString(R.string.text_editor_too_large, Formatter.formatFileSize(this, FileBrowserSupport.MAX_EDITABLE_TEXT_BYTES));
-					result.editable = false;
-				} else {
-					result.previewText = FileBrowserSupport.readTextFile(targetFile);
-					result.editable = true;
-				}
-			} catch (Exception exception) {
-				result.previewText = getString(R.string.error_operation_failed) + ": " + buildErrorDetail(exception);
-				result.editable = false;
-			}
-			runOnUiThread(() -> applyLoadedResult(result));
-		}).start();
-	}
-
-	private void applyLoadedResult(LoadedFileResult result) {
-		loading = false;
-		suppressTextChanges = true;
-		contentInput.setText(result.previewText == null ? "" : result.previewText);
-		suppressTextChanges = false;
-		contentInput.setEnabled(result.editable);
-		editorReady = result.editable;
-		originalContent = result.editable ? (result.previewText == null ? "" : result.previewText) : "";
-		dirty = false;
-		updateUiState();
-	}
-
-	private void saveFile() {
-		if (!editorReady || loading || working || targetFile == null) {
+		if (ready && (state == EditorDocument.State.SAVED || state == EditorDocument.State.ERROR)) {
+			document.state.setValue(EditorDocument.State.READY);
 			return;
 		}
-		String content = contentInput.getText() == null ? "" : contentInput.getText().toString();
-		working = true;
-		updateUiState();
-		new Thread(() -> {
-			try {
-				FileBrowserSupport.saveEditedText(targetFile, content);
-				runOnUiThread(() -> {
-					working = false;
-					originalContent = content;
-					dirty = false;
-					setResult(RESULT_OK);
-					updateUiState();
-					toast(getString(R.string.text_editor_saved));
-				});
-			} catch (Exception exception) {
-				runOnUiThread(() -> {
-					working = false;
-					updateUiState();
-					showError(exception);
-				});
+		meta.setText(state == EditorDocument.State.SAVING ? getString(R.string.text_editor_status_saving) : ready ? "UTF-8" : "");
+		external.setEnabled(targetFile != null && state != EditorDocument.State.LOADING && state != EditorDocument.State.SAVING
+			&& (ready || document.error != R.string.file_browser_missing_file));
+		find.setEnabled(ready);
+		updateReadOnly();
+	}
+
+	private void updateReadOnly() {
+		boolean editable = document.text != null && !document.readOnly;
+		if (editor.getEditable() != editable) {
+			editor.hideEditorWindows();
+			editor.setEditable(editable);
+		}
+		ImageView icon = findViewById(R.id.editor_file_icon);
+		icon.setImageDrawable(MaterialSymbols.drawable(this, document.readOnly ? "visibility" : "code", getColor(R.color.sts2_crash_primary), 18));
+		icon.setContentDescription(document.readOnly ? getString(R.string.text_editor_read_only) : null);
+		symbols.setVisibility(editable ? View.VISIBLE : View.GONE);
+		search.refresh();
+		updateActions();
+	}
+
+	private void updateActions() {
+		boolean dirty = document.isDirty();
+		dirtyIndicator.setVisibility(dirty ? View.VISIBLE : View.GONE);
+		undo.setEnabled(editor.getEditable() && editor.canUndo());
+		redo.setEnabled(editor.getEditable() && editor.canRedo());
+		save.setEnabled(dirty && document.state.getValue() != EditorDocument.State.SAVING);
+	}
+
+	private void updatePosition() {
+		Cursor cursor = editor.getCursor();
+		position.setText((cursor.getRightLine() + 1) + ":" + (cursor.getRightColumn() + 1));
+	}
+
+	private void showMore() {
+		View anchor = toolbar.findViewById(R.id.action_editor_more);
+		PopupMenu popup = new PopupMenu(this, anchor == null ? toolbar : anchor, Gravity.END);
+		popup.setForceShowIcon(true);
+		Menu menu = popup.getMenu();
+		if (document.text != null) {
+			option(menu, R.string.text_editor_syntax, "code", this::chooseSyntax);
+			option(menu, R.string.text_editor_position, "list", this::goToLine);
+			option(menu, R.string.log_file_viewer_wrap_text, "wrap_text", () -> {
+				document.wrap = !document.wrap;
+				editor.setWordwrap(document.wrap);
+			}).setCheckable(true).setChecked(document.wrap);
+			option(menu, R.string.text_editor_read_only, "visibility", () -> {
+				document.readOnly = !document.readOnly;
+				updateReadOnly();
+			}).setCheckable(true).setChecked(document.readOnly);
+		}
+		if (!external.isVisible()) {
+			option(menu, R.string.file_browser_open_external_edit, "open_in_new", this::openExternalEditor).setEnabled(external.isEnabled());
+		}
+		option(menu, R.string.text_editor_file_info, "info", this::showFileDetails).setEnabled(targetFile != null);
+		popup.show();
+	}
+
+	private MenuItem option(Menu menu, int label, String glyph, Runnable run) {
+		return menu.add(label).setIcon(MaterialSymbols.drawable(this, glyph, getColor(R.color.sts2_crash_on_surface_variant), 22))
+			.setOnMenuItemClickListener(item -> { run.run(); return true; });
+	}
+
+	private void chooseSyntax() {
+		EditorSyntax[] modes = EditorSyntax.values();
+		String[] labels = new String[modes.length];
+		for (int i = 0; i < modes.length; i++) labels[i] = modes[i].label();
+		new MaterialAlertDialogBuilder(this)
+			.setTitle(R.string.text_editor_syntax)
+			.setSingleChoiceItems(labels, document.syntax.ordinal(), (dialog, which) -> {
+				if (document.syntax != modes[which]) {
+					document.syntax = modes[which];
+					applySyntax();
+				}
+				dialog.dismiss();
+			})
+			.setNegativeButton(android.R.string.cancel, null).show();
+	}
+
+	private void applySyntax() {
+		syntax.setText(document.syntax.label());
+		syntax.setContentDescription(getString(R.string.text_editor_syntax) + ": " + document.syntax.label());
+		editor.setTabWidth(document.syntax == EditorSyntax.JSON || document.syntax == EditorSyntax.YAML ? 2 : 4);
+		editor.setEditorLanguage(document.syntax.language());
+	}
+
+	private void goToLine() {
+		EditText input = new EditText(this);
+		input.setInputType(InputType.TYPE_CLASS_NUMBER);
+		input.setSingleLine(true);
+		String range = getString(R.string.text_editor_line_range, editor.getLineCount());
+		input.setHint(range);
+		AlertDialog dialog = ExtraSettingsUi.scrollableDialog(this, input)
+			.setTitle(R.string.text_editor_position)
+			.setNegativeButton(android.R.string.cancel, null)
+			.setPositiveButton(android.R.string.ok, null).show();
+		dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+			int line;
+			try { line = Integer.parseInt(input.getText().toString()); }
+			catch (NumberFormatException e) { line = 0; }
+			if (line < 1 || line > editor.getLineCount()) {
+				input.setError(range);
+				return;
 			}
-		}).start();
+			dialog.dismiss();
+			editor.requestFocus();
+			editor.setSelection(line - 1, 0);
+		});
+	}
+
+	private void showFileDetails() {
+		if (targetFile == null) return;
+		String root = getIntent().getStringExtra(EXTRA_ROOT_PATH);
+		String path = TextUtils.isEmpty(root) ? targetFile.getName() : FileBrowserSupport.buildRelativePath(new File(root), targetFile);
+		String info = getString(R.string.text_editor_meta_format, path,
+			DateFormat.getDateTimeInstance().format(new Date(targetFile.lastModified())), Formatter.formatFileSize(this, targetFile.length()));
+		new MaterialAlertDialogBuilder(this).setTitle(R.string.text_editor_file_info).setMessage(info)
+			.setNeutralButton(SORA_LICENSE, (dialog, which) -> showLicense())
+			.setPositiveButton(android.R.string.ok, null).show();
+	}
+
+	private void showLicense() {
+		try (InputStream in = getResources().openRawResource(R.raw.sora_license)) {
+			ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+			FileBrowserSupport.copyStream(in, bytes);
+			new MaterialAlertDialogBuilder(this).setTitle(SORA_LICENSE).setMessage(bytes.toString(StandardCharsets.UTF_8.name()))
+				.setPositiveButton(android.R.string.ok, null).show();
+		} catch (IOException e) {
+			showError(e);
+		}
 	}
 
 	private void openExternalEditor() {
-		if (targetFile == null || !targetFile.isFile() || loading || working) {
-			return;
-		}
-		if (dirty) {
-			toast(getString(R.string.text_editor_save_before_external));
+		if (!external.isEnabled()) return;
+		if (document.isDirty()) {
+			notifyUser(getString(R.string.text_editor_save_before_external), Snackbar.LENGTH_SHORT);
 			return;
 		}
 		try {
 			pendingReloadAfterExternalEdit = FileBrowserSupport.openFileInExternalApp(this, targetFile, true, getString(R.string.file_browser_external_edit_chooser));
-		} catch (Exception exception) {
-			pendingReloadAfterExternalEdit = false;
-			showError(exception);
+		} catch (Exception e) {
+			showError(e);
 		}
+	}
+
+	@Override protected void onSaveInstanceState(Bundle outState) {
+		super.onSaveInstanceState(outState);
+		outState.putBoolean(STATE_EXTERNAL_EDIT, pendingReloadAfterExternalEdit);
+	}
+
+	@Override protected void onResume() {
+		super.onResume();
+		if (pendingReloadAfterExternalEdit && targetFile != null) {
+			pendingReloadAfterExternalEdit = false;
+			ModManifestCache.invalidatePath(targetFile);
+			if (external.isEnabled() && !document.isDirty()) document.load(targetFile);
+		}
+	}
+
+	@Override public boolean onKeyShortcut(int keyCode, KeyEvent event) {
+		if (event.hasModifiers(KeyEvent.META_CTRL_ON) && document.text != null) {
+			switch (keyCode) {
+				case KeyEvent.KEYCODE_S: document.save(targetFile, false); return true;
+				case KeyEvent.KEYCODE_F: search.open(); return true;
+				case KeyEvent.KEYCODE_G: goToLine(); return true;
+			}
+		}
+		return super.onKeyShortcut(keyCode, event);
 	}
 
 	private void handleBackNavigation() {
-		if (working) {
+		if (search.isOpen()) {
+			search.close();
 			return;
 		}
-		if (!dirty) {
+		if (document.state.getValue() == EditorDocument.State.SAVING) return;
+		if (!document.isDirty()) {
 			finish();
 			return;
 		}
-		new AlertDialog.Builder(this)
+		new MaterialAlertDialogBuilder(this)
 			.setTitle(R.string.text_editor_unsaved_title)
 			.setMessage(R.string.text_editor_unsaved_message)
 			.setNegativeButton(android.R.string.cancel, null)
-			.setPositiveButton(R.string.text_editor_discard, (dialog, which) -> finish())
+			.setNeutralButton(R.string.text_editor_discard, (dialog, which) -> finish())
+			.setPositiveButton(R.string.text_editor_save, (dialog, which) -> document.save(targetFile, true))
 			.show();
 	}
 
-	private void updateUiState() {
-		if (targetFile != null) {
-			titleText.setText(targetFile.getName());
-			if (getSupportActionBar() != null) {
-				getSupportActionBar().setTitle(R.string.text_editor_title);
-				getSupportActionBar().setSubtitle(buildRelativePathLabel());
-			}
-		} else {
-			titleText.setText(R.string.text_editor_title);
-			if (getSupportActionBar() != null) {
-				getSupportActionBar().setTitle(R.string.text_editor_title);
-				getSupportActionBar().setSubtitle(getString(R.string.text_editor_subtitle));
-			}
-		}
-		metaText.setText(buildMetaText());
-		supportInvalidateOptionsMenu();
+	@Override protected void onDestroy() {
+		editor.removeCallbacks(updateAfterEdit);
+		search.release();
+		editor.release();
+		super.onDestroy();
 	}
 
-	private CharSequence buildRelativePathLabel() {
-		if (targetFile == null) {
-			return getString(R.string.text_editor_subtitle);
-		}
-		if (rootDirectory == null) {
-			return targetFile.getAbsolutePath();
-		}
-		String relativePath = FileBrowserSupport.buildRelativePath(rootDirectory, targetFile);
-		if (TextUtils.isEmpty(relativePath)) {
-			return targetFile.getName();
-		}
-		return relativePath;
+	private String errorMessage(Exception error) {
+		String detail = error.getMessage();
+		return getString(R.string.error_operation_failed) + ": " + (TextUtils.isEmpty(detail) ? error.getClass().getSimpleName() : detail);
 	}
 
-	private CharSequence buildMetaText() {
-		if (targetFile == null) {
-			return getString(R.string.text_editor_status_loading);
-		}
-		String relativePath = rootDirectory == null ? targetFile.getName() : FileBrowserSupport.buildRelativePath(rootDirectory, targetFile);
-		if (TextUtils.isEmpty(relativePath)) {
-			relativePath = targetFile.getName();
-		}
-		String baseMeta = getString(
-			R.string.text_editor_meta_format,
-			relativePath,
-			formatDate(targetFile.lastModified()),
-			Formatter.formatFileSize(this, targetFile.isFile() ? targetFile.length() : 0L)
-		);
-		if (loading) {
-			return baseMeta + " · " + getString(R.string.text_editor_status_loading);
-		}
-		if (working) {
-			return baseMeta + " · " + getString(R.string.text_editor_status_saving);
-		}
-		if (dirty) {
-			return baseMeta + " · " + getString(R.string.text_editor_status_unsaved);
-		}
-		return baseMeta;
+	private void showError(Exception error) {
+		notifyUser(errorMessage(error), Snackbar.LENGTH_LONG);
 	}
 
-	private String formatDate(long timeMillis) {
-		if (timeMillis <= 0L) {
-			return getString(R.string.log_file_viewer_unknown_time);
-		}
-		return new SimpleDateFormat(DATE_TIME_PATTERN, Locale.getDefault()).format(new Date(timeMillis));
-	}
-
-	private String buildErrorDetail(Exception exception) {
-		String detail = exception.getMessage();
-		if (detail == null || detail.trim().isEmpty()) {
-			return exception.getClass().getSimpleName();
-		}
-		return detail;
-	}
-
-	private void toast(String message) {
-		showSnackbar(message, Snackbar.LENGTH_SHORT);
-	}
-
-	private void showError(Exception exception) {
-		showSnackbar(getString(R.string.error_operation_failed) + ": " + buildErrorDetail(exception), Snackbar.LENGTH_LONG);
-	}
-
-	private void showSnackbar(String message, int duration) {
-		android.view.View anchor = findViewById(android.R.id.content);
-		if (anchor != null && message != null && !message.trim().isEmpty()) {
-			Snackbar.make(anchor, message, duration).show();
-		}
-	}
-
-	private static final class LoadedFileResult {
-		String previewText;
-		boolean editable;
+	private void notifyUser(String message, int duration) {
+		Snackbar snackbar = Snackbar.make(editor, message, duration);
+		if (symbols.isShown()) snackbar.setAnchorView(symbols);
+		snackbar.show();
 	}
 }

@@ -187,7 +187,7 @@
         <activity
             android:name=".TextEditorActivity"
             android:label="@string/text_editor_title"
-            android:theme="@style/Theme.Sts2Crash"
+            android:theme="@style/Theme.Sts2Tools"
             android:exported="false"
             android:screenOrientation="unspecified"
             android:windowSoftInputMode="adjustResize"

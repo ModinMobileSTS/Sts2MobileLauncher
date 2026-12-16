@@ -49,6 +49,8 @@ The log list scan runs off the UI thread with an iterative traversal that avoids
 2. **Android Compatibility Pack (`port-mod/` submodule):** Acts as a low-level hook (based on Harmony), loaded at the very beginning of the game boot process. It intercepts and fixes various PC-to-Android incompatibilities (e.g., input adaptation, path redirection, PC-specific shader replacement, Mod loader bridging).
 3. **Base Game (Provided by User):** Supplied by the user either by importing the PC version's `SlayTheSpire2.zip` or another supported archive (including RAR/RAR5, 7z, tar/tgz/tbz/txz, gzip, bzip2, xz, zstd, lz4, cab, cpio, ar, and lha), or by legally downloading it via the SteamPipe API after logging into their Steam account within the app.
 
+**File Browser → Text Editor:** Tap a UTF-8 file (up to 4 MiB) to edit it locally with [Sora Editor](https://github.com/Rosemoe/sora-editor/tree/0.23.7). The editor highlights saves, JSON, YAML, configuration files, markup and common scripts. Tap the syntax label to switch modes or the line/column indicator to jump. Use the scrollable symbol row, undo/redo and find/replace without leaving the file. Wrap and read-only controls are under **More**. Save before opening the file in another app.
+
 **Password-protected ZIPs:** When you pick a game, MOD, compatibility pack, save or full backup locally, the launcher prompts only if the ZIP is encrypted (ZipCrypto or AES). You can retry without picking the file again or cancel without replacing your saves. Passwords are not saved.
 
 Open **Log Assistant** from the log list toolbar or **LLM analysis** in a file’s menu. Configure an OpenAI-compatible Chat Completions provider with tool calling, then ask “Why did the game crash on its last launch?” The assistant can find current and rotated app logs, search for a literal keyword and read the surrounding lines while the game keeps writing. There is no file picker or per-question approval. Only your question, conversation and requested evidence go to the provider; connection settings are encrypted locally. Answers stream into the chat and are rendered with [Markwon](https://github.com/noties/Markwon). See [tool behavior and scope](doc/architecture/project-structure.md#31-日志分析模块).
@@ -93,6 +95,8 @@ The creation of this project relies heavily on the explorations of the open-sour
 - **[STS2-RitsuLib](https://github.com/BAKAOLC/STS2-RitsuLib) / [BaseLib-StS2](https://github.com/Alchyr/BaseLib-StS2)**
   Served as vital test baseline reference libraries for troubleshooting Android MOD compatibility.
   The native [BaseLib save regression](doc/modding/offline-mod-validation.md#33-baselib-扩展存档原生回归) uses a locally supplied BaseLib DLL and original game references; neither is redistributed by the test project.
+- **[Sora Editor](https://github.com/Rosemoe/sora-editor/tree/0.23.7)**
+  The Android editor core provides the text buffer, line numbers, editing, undo and search. Its LGPL notice is available in **File details → Sora Editor**.
 - **[Google Material Symbols](https://fonts.google.com/icons)**
   Provides the official rounded icon outlines used by the launcher UI, generated into Android vector drawables from the bundled font.
 - **[Android desugar_jdk_libs](https://github.com/google/desugar_jdk_libs)**

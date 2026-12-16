@@ -209,6 +209,7 @@ public final class MaterialSymbols {
         if ("keyboard".equals(glyph)) return R.drawable.ic_ms_keyboard_24;
         if ("keyboard_arrow_down".equals(glyph)) return R.drawable.ic_ms_keyboard_arrow_down_24;
         if ("keyboard_arrow_up".equals(glyph)) return R.drawable.ic_ms_keyboard_arrow_up_24;
+        if ("keyboard_tab".equals(glyph)) return R.drawable.ic_ms_keyboard_tab_24;
         if ("layers".equals(glyph)) return R.drawable.ic_ms_layers_24;
         if ("list".equals(glyph)) return R.drawable.ic_ms_list_24;
         if ("lock_open".equals(glyph)) return R.drawable.ic_ms_lock_open_24;
@@ -223,6 +224,7 @@ public final class MaterialSymbols {
         if ("photo_camera".equals(glyph)) return R.drawable.ic_ms_photo_camera_24;
         if ("play_arrow".equals(glyph)) return R.drawable.ic_ms_play_arrow_24;
         if ("receipt_long".equals(glyph)) return R.drawable.ic_ms_receipt_long_24;
+        if ("redo".equals(glyph)) return R.drawable.ic_ms_redo_24;
         if ("refresh".equals(glyph)) return R.drawable.ic_ms_refresh_24;
         if ("remove_circle".equals(glyph)) return R.drawable.ic_ms_remove_circle_24;
         if ("restart_alt".equals(glyph)) return R.drawable.ic_ms_restart_alt_24;
@@ -242,6 +244,7 @@ public final class MaterialSymbols {
         if ("touch_app".equals(glyph)) return R.drawable.ic_ms_touch_app_24;
         if ("tune".equals(glyph)) return R.drawable.ic_ms_tune_24;
         if ("unarchive".equals(glyph)) return R.drawable.ic_ms_unarchive_24;
+        if ("undo".equals(glyph)) return R.drawable.ic_ms_undo_24;
         if ("unfold_more".equals(glyph)) return R.drawable.ic_ms_unfold_more_24;
         if ("upload_file".equals(glyph)) return R.drawable.ic_ms_upload_file_24;
         if ("vertical_align_bottom".equals(glyph)) return R.drawable.ic_ms_vertical_align_bottom_24;
