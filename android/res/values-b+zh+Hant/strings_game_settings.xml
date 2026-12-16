@@ -1183,6 +1183,12 @@
     <string name="clear_game_payload">清除遊戲本體</string>
     <string name="status_busy_import_game_payload">正在匯入遊戲壓縮包…</string>
     <string name="import_game_payload_dialog_title">匯入中</string>
+    <string name="zip_password_title">輸入 ZIP 解壓密碼</string>
+    <string name="zip_password_hint">密碼</string>
+    <string name="zip_password_required">請輸入解壓密碼。</string>
+    <string name="zip_password_wrong">密碼不正確，請重試。</string>
+    <string name="zip_import_cancelled">已取消匯入。</string>
+    <string name="save_zip_empty">ZIP 中沒有存檔檔案，原存檔未變更。</string>
     <string name="status_import_game_payload_cancelled">已取消匯入遊戲本體。</string>
     <string name="status_busy_extract_bundled_payload">正在解壓內建遊戲…</string>
     <string name="status_busy_clear_game_payload">正在清除遊戲本體…</string>

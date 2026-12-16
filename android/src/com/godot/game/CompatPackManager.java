@@ -486,7 +486,7 @@ public final class CompatPackManager {
 					try (InputStream input = bundledAssets == null ? context.getAssets().open(COMPAT_ASSET_DIR + "/" + name) : bundledAssets.open(name)) {
 						copyStreamToFile(input, tempZip);
 					}
-					InstallResult result = installFromZipFile(tempZip, "bundled_asset", name, policy);
+					InstallResult result = installFromZipFile(tempZip, "bundled_asset", name, policy, null);
 					if (result.changed) {
 						installed++;
 					}
@@ -523,6 +523,10 @@ public final class CompatPackManager {
 	}
 
 	public CompatPack importCompatPack(Uri uri) throws Exception {
+		return importCompatPack(uri, null);
+	}
+
+	CompatPack importCompatPack(Uri uri, ZipImport.PasswordPrompt passwords) throws Exception {
 		String displayName = queryDisplayName(uri);
 		if (TextUtils.isEmpty(displayName)) {
 			displayName = "compat-pack.zip";
@@ -537,7 +541,7 @@ public final class CompatPackManager {
 				}
 				copyStreamToFile(inputStream, tempZip);
 			}
-			CompatPack installed = installFromZipFile(tempZip, "saf_zip", displayName, InstallPolicy.DEFAULT).pack;
+			CompatPack installed = installFromZipFile(tempZip, "saf_zip", displayName, InstallPolicy.DEFAULT, passwords).pack;
 			new LaunchProfileManager(context).refreshAutomaticOfflineCompatSelection();
 			return installed;
 		} finally {
@@ -595,12 +599,13 @@ public final class CompatPackManager {
 				releaseMetadata.minLauncherVersionName, releaseMetadata.manifestSchema);
 		}
 		CompatPack installed = installFromZipFile(zipFile, "github_release", displayName,
-			new InstallPolicy(false, releaseMetadata, cancellation)).pack;
+			new InstallPolicy(false, releaseMetadata, cancellation), null).pack;
 		refreshCompatSelections(true);
 		return installed;
 	}
 
-	private InstallResult installFromZipFile(File zipFile, String sourceKind, String sourceName, InstallPolicy policy) throws Exception {
+	private InstallResult installFromZipFile(File zipFile, String sourceKind, String sourceName, InstallPolicy policy,
+			ZipImport.PasswordPrompt passwords) throws Exception {
 		CompatPackRelease release = policy.release;
 		CancellationSignal cancellation = policy.cancellation;
 		throwIfCancelled(cancellation);
@@ -615,7 +620,7 @@ public final class CompatPackManager {
 		File stagingRoot = new File(importRoot, "compat-staging-" + UUID.randomUUID());
 		FileBrowserSupport.ensureDirectory(stagingRoot);
 		try {
-			extractZipSafely(zipFile, stagingRoot, policy);
+			extractZipSafely(zipFile, stagingRoot, policy, sourceName, passwords);
 			File packRoot = release == null ? locatePackRoot(stagingRoot) : locateReleasePackRoot(stagingRoot, release.packId);
 			JSONObject manifest = new JSONObject(readTextFile(new File(packRoot, MANIFEST_FILE_NAME)));
 			String packId = sanitizeId(manifest.optString("pack_id", packRoot.getName()));
@@ -1151,9 +1156,12 @@ public final class CompatPackManager {
 		return root;
 	}
 
-	private void extractZipSafely(File zipFile, File targetRoot, InstallPolicy policy) throws IOException {
+	private void extractZipSafely(File zipFile, File targetRoot, InstallPolicy policy, String sourceName,
+			ZipImport.PasswordPrompt passwords) throws IOException {
 		boolean remote = policy.release != null;
 		Set<String> seen = new HashSet<>();
+		if (!remote && ZipImport.extractIfEncrypted(zipFile, sourceName, passwords,
+				(name, directory) -> resolveZipEntry(targetRoot, seen, false, name, directory), null, null)) return;
 		long total = 0;
 		byte[] buffer = new byte[64 * 1024];
 		try (ZipFile archive = new ZipFile(zipFile)) {
@@ -1164,22 +1172,8 @@ public final class CompatPackManager {
 			while (entries.hasMoreElements()) {
 				throwIfCancelled(policy.cancellation);
 				ZipEntry entry = entries.nextElement();
-				String name = remote ? entry.getName() : normalizeEntryName(entry.getName());
-				if (!remote && (name.isEmpty() || name.startsWith("__MACOSX/") || name.contains(":"))) {
-					continue;
-				}
-				if (entry.isDirectory() && name.endsWith("/")) {
-					name = name.substring(0, name.length() - 1);
-				}
-				File out = resolvePackPath(targetRoot, name);
-				if (!seen.add(name)) {
-					throw new IOException("Duplicate compatibility pack archive entry: " + name);
-				}
-				if (entry.isDirectory()) {
-					FileBrowserSupport.ensureDirectory(out);
-					continue;
-				}
-				FileBrowserSupport.ensureDirectory(out.getParentFile());
+				File out = resolveZipEntry(targetRoot, seen, remote, entry.getName(), entry.isDirectory());
+				if (out == null) continue;
 				boolean metadata = MANIFEST_FILE_NAME.equals(out.getName()) || CHECKSUM_FILE_NAME.equals(out.getName());
 				try (InputStream input = archive.getInputStream(entry); OutputStream output = new BufferedOutputStream(new FileOutputStream(out))) {
 					long entrySize = 0;
@@ -1196,6 +1190,20 @@ public final class CompatPackManager {
 				}
 			}
 		}
+	}
+
+	private File resolveZipEntry(File root, Set<String> seen, boolean remote, String rawName, boolean directory) throws IOException {
+		String name = remote ? rawName : normalizeEntryName(rawName);
+		if (!remote && (name.isEmpty() || name.startsWith("__MACOSX/") || name.contains(":"))) return null;
+		if (directory && name.endsWith("/")) name = name.substring(0, name.length() - 1);
+		File out = resolvePackPath(root, name);
+		if (!seen.add(name)) throw new IOException("Duplicate compatibility pack archive entry: " + name);
+		if (directory) {
+			FileBrowserSupport.ensureDirectory(out);
+			return null;
+		}
+		FileBrowserSupport.ensureDirectory(out.getParentFile());
+		return out;
 	}
 
 	private static File resolvePackPath(File root, String name) throws IOException {

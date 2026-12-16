@@ -49,6 +49,8 @@ The log list scan runs off the UI thread with an iterative traversal that avoids
 2. **Android Compatibility Pack (`port-mod/` submodule):** Acts as a low-level hook (based on Harmony), loaded at the very beginning of the game boot process. It intercepts and fixes various PC-to-Android incompatibilities (e.g., input adaptation, path redirection, PC-specific shader replacement, Mod loader bridging).
 3. **Base Game (Provided by User):** Supplied by the user either by importing the PC version's `SlayTheSpire2.zip` or another supported archive (including RAR/RAR5, 7z, tar/tgz/tbz/txz, gzip, bzip2, xz, zstd, lz4, cab, cpio, ar, and lha), or by legally downloading it via the SteamPipe API after logging into their Steam account within the app.
 
+**Password-protected ZIPs:** When you pick a game, MOD, compatibility pack, save or full backup locally, the launcher prompts only if the ZIP is encrypted (ZipCrypto or AES). You can retry without picking the file again or cancel without replacing your saves. Passwords are not saved.
+
 Open **Log Assistant** from the log list toolbar or **LLM analysis** in a file’s menu. Configure an OpenAI-compatible Chat Completions provider with tool calling, then ask “Why did the game crash on its last launch?” The assistant can find current and rotated app logs, search for a literal keyword and read the surrounding lines while the game keeps writing. There is no file picker or per-question approval. Only your question, conversation and requested evidence go to the provider; connection settings are encrypted locally. Answers stream into the chat and are rendered with [Markwon](https://github.com/noties/Markwon). See [tool behavior and scope](doc/architecture/project-structure.md#31-日志分析模块).
 
 The Steam game-download page's **Custom** card supports either a branch name or an exact **ManifestID**. Manifest mode can read the current manifests of visible Steam branches or accept a manually entered ManifestID for the Windows depot (`2868841`); the list is not a historical catalog. Downloads still require an account that owns the game and Steam authorization. Unavailable snapshots do not fall back to another version, and downloading an older build does not guarantee Android compatibility. Use an isolated launch profile for old saves/MODs. See the [Steam download flow](doc/plan/steam/steam-login-download-cloud-plan.md#92-ui-入口).
@@ -96,7 +98,9 @@ The creation of this project relies heavily on the explorations of the open-sour
 - **[Android desugar_jdk_libs](https://github.com/google/desugar_jdk_libs)**
   Provides Java 8+ library API compatibility (including `java.time`) for Android 7.x devices.
 - **[libarchive-android / libarchive](https://github.com/zhanghai/libarchive-android)**
-  Provides the non-ZIP archive reader used by local payload and MOD imports. ZIP keeps the existing Java path; encrypted entries, links, and special files are rejected before staging is committed.
+  Reads non-ZIP archives for local game and MOD imports. Encrypted non-ZIP entries, links and special files are rejected.
+- **[Zip4j](https://github.com/srikanth-lingala/zip4j)**
+  Detects encrypted ZIP entries and reads ZipCrypto and AES data for local imports. It does not change background downloads or signed updates.
 - **[Godot Engine / Godot.NET.Sdk](https://github.com/godotengine/godot)**
   Provides the engine and Android template. The test-only Godot.NET.Sdk 4.5.1 harness also exercises native resource preparation and shader lifecycle behavior using synthetic scenes, without commercial game data or additional APK dependencies.
 - **[Spine Runtimes / spine-godot](https://github.com/EsotericSoftware/spine-runtimes/tree/4.2/spine-godot)**

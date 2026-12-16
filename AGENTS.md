@@ -307,6 +307,8 @@ s2_re/
 
 ## 7. Payload / 版本管理
 
+本地 SAF 导入游戏本体、MOD、兼容包、存档、完整备份共用 `ZipImport` / `ZipPasswordDialog`（Zip4j 2.12.0）。只按 ZIP 加密标志询问密码，考虑首项未加密的混合包；仅 WRONG_PASSWORD 允许用户重试，普通包不弹窗。密码仅在单包导入期间使用，不写日志、偏好、Intent 或清单。后台线程等待输入，取消/销毁须解除等待；本体及兼容包重用已复制的源文件，存档先在账号扫描目录外解压成功再替换。不要给内置包、自动化、下载或 OTA 引入交互。回归 `ZipImportTest`、`ZipPasswordDialogTest`、`LocalSaveSnapshotSafetyTest`。
+
 `PayloadManager` 负责本地游戏 zip 导入：
 
 - 支持 SAF 选择 zip 与 assets 内置 `payload/SlayTheSpire2.zip`。

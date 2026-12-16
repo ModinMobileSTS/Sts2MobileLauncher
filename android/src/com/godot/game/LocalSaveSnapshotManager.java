@@ -83,19 +83,19 @@ public final class LocalSaveSnapshotManager {
 		}
 	}
 
-	private static void installRestoredSaves(File stagingRoot, File accountRoot, File rollbackRoot) throws IOException {
-			boolean hadAccount = accountRoot.exists();
-			if (hadAccount && !accountRoot.renameTo(rollbackRoot)) {
-				throw new IOException("Unable to preserve current saves: " + accountRoot);
+	static void installRestoredSaves(File stagingRoot, File accountRoot, File rollbackRoot) throws IOException {
+		boolean hadAccount = accountRoot.exists();
+		if (hadAccount && !accountRoot.renameTo(rollbackRoot)) {
+			throw new IOException("Unable to preserve current saves: " + accountRoot);
+		}
+		if (!stagingRoot.renameTo(accountRoot)) {
+			IOException failure = new IOException("Unable to install restored saves: " + accountRoot);
+			if (hadAccount && !rollbackRoot.renameTo(accountRoot)) {
+				failure.addSuppressed(new IOException("Original saves retained at: " + rollbackRoot));
 			}
-			if (!stagingRoot.renameTo(accountRoot)) {
-				IOException failure = new IOException("Unable to install restored saves: " + accountRoot);
-				if (hadAccount && !rollbackRoot.renameTo(accountRoot)) {
-					failure.addSuppressed(new IOException("Original saves retained at: " + rollbackRoot));
-				}
-				throw failure;
-			}
-			FileBrowserSupport.deleteRecursively(rollbackRoot);
+			throw failure;
+		}
+		ExtraSettingsRepository.deleteTreeNoFollow(rollbackRoot);
 	}
 
 	public List<Snapshot> listSnapshots() {

@@ -711,11 +711,20 @@ public final class ExtraSettingsRepository {
 		}
 	}
 
-	public void importSaveZip(Uri inputUri) throws Exception {
+	void importSaveZip(Uri inputUri, ZipImport.PasswordPrompt passwords) throws Exception {
 		File saveRoot = getAccountRootDir();
-		deleteRecursively(saveRoot);
-		ensureDirectory(saveRoot);
-		unzipIntoDirectory(inputUri, saveRoot);
+		// Neither temporary directory may be discovered as a global save account.
+		File staging = new File(context.getFilesDir(), ".save-import-" + UUID.randomUUID());
+		File rollback = new File(context.getFilesDir(), ".save-rollback-" + UUID.randomUUID());
+		try {
+			if (!unzipIntoDirectory(inputUri, staging, queryDisplayName(inputUri), passwords)) {
+				throw new IOException(context.getString(R.string.save_zip_empty));
+			}
+			ensureDirectory(saveRoot.getParentFile());
+			LocalSaveSnapshotManager.installRestoredSaves(staging, saveRoot, rollback);
+		} finally {
+			deleteRecursively(staging);
+		}
 	}
 
 	public void exportFullDataBackupZip(Uri outputUri) throws Exception {
@@ -730,11 +739,15 @@ public final class ExtraSettingsRepository {
 	}
 
 	public void importFullDataBackupZip(Uri inputUri) throws Exception {
+		importFullDataBackupZip(inputUri, null);
+	}
+
+	void importFullDataBackupZip(Uri inputUri, ZipImport.PasswordPrompt passwords) throws Exception {
 		File tempRoot = createFullDataRestoreTempRoot();
 		deleteRecursively(tempRoot);
 		ensureDirectory(tempRoot);
 		try {
-			unzipIntoDirectory(inputUri, tempRoot);
+			unzipIntoDirectory(inputUri, tempRoot, queryDisplayName(inputUri), passwords);
 			File restoredDataRoot = new File(tempRoot, "data");
 			if (restoredDataRoot.isDirectory()) {
 				File dataRoot = context.getDataDir();
@@ -788,7 +801,7 @@ public final class ExtraSettingsRepository {
 		}
 	}
 
-	public PreparedModImport prepareModImport(Uri inputUri) throws Exception {
+	PreparedModImport prepareModImport(Uri inputUri, ZipImport.PasswordPrompt passwords) throws Exception {
 		File stagingRoot = createModImportTempRoot();
 		deleteRecursively(stagingRoot);
 		ensureDirectory(stagingRoot);
@@ -799,7 +812,7 @@ public final class ExtraSettingsRepository {
 			boolean shouldUnzip = lowerName.endsWith(".zip") || isZipUri(inputUri);
 			boolean fullPackage = shouldUnzip;
 			if (shouldUnzip) {
-				unzipIntoDirectory(inputUri, stagingRoot);
+				unzipIntoDirectory(inputUri, stagingRoot, displayName, passwords);
 			} else {
 				File archiveSource = new File(stagingRoot.getParentFile(), stagingRoot.getName() + "-source-" + normalizedName);
 				try {
@@ -2700,13 +2713,11 @@ public final class ExtraSettingsRepository {
 		ArchiveExtractor.extract(sourceFile, targetDirectory, null, null);
 	}
 
-	private void unzipIntoDirectory(Uri uri, File targetDirectory) throws Exception {
+	private boolean unzipIntoDirectory(Uri uri, File targetDirectory, String displayName, ZipImport.PasswordPrompt passwords) throws IOException {
 		ensureDirectory(targetDirectory);
-		try (InputStream rawStream = context.getContentResolver().openInputStream(uri);
-			 BufferedInputStream bufferedInputStream = new BufferedInputStream(requireNonNull(rawStream));
-			 ZipInputStream zipInputStream = new ZipInputStream(bufferedInputStream)) {
-			unzipStreamIntoDirectory(zipInputStream, targetDirectory);
-		}
+		String root = targetDirectory.getCanonicalPath();
+		return ZipImport.extractStream(() -> requireNonNull(context.getContentResolver().openInputStream(uri)),
+			displayName, passwords, targetDirectory, (name, directory) -> resolveZipEntry(targetDirectory, root, name, directory));
 	}
 
 	private void unzipFileIntoDirectory(File sourceFile, File targetDirectory) throws Exception {
@@ -2714,39 +2725,34 @@ public final class ExtraSettingsRepository {
 		try (InputStream rawStream = new FileInputStream(sourceFile);
 			 BufferedInputStream bufferedInputStream = new BufferedInputStream(rawStream);
 			 ZipInputStream zipInputStream = new ZipInputStream(bufferedInputStream)) {
-			unzipStreamIntoDirectory(zipInputStream, targetDirectory);
+			String root = targetDirectory.getCanonicalPath();
+			ZipEntry entry;
+			while ((entry = zipInputStream.getNextEntry()) != null) {
+				File outputFile = resolveZipEntry(targetDirectory, root, entry.getName(), entry.isDirectory());
+				if (outputFile != null) {
+					try (OutputStream outputStream = new BufferedOutputStream(new FileOutputStream(outputFile))) {
+						copyStream(zipInputStream, outputStream);
+					}
+				}
+				zipInputStream.closeEntry();
+			}
 		}
 	}
 
-	private void unzipStreamIntoDirectory(ZipInputStream zipInputStream, File targetDirectory) throws Exception {
-		ZipEntry entry;
-		while ((entry = zipInputStream.getNextEntry()) != null) {
-			String entryName = entry.getName().replace('\\', '/');
-			if (entryName.startsWith("__MACOSX/") || entryName.contains("../")) {
-				zipInputStream.closeEntry();
-				continue;
-			}
-			File outputFile = new File(targetDirectory, entryName);
-			String targetRootPath = targetDirectory.getCanonicalPath();
-			String outputPath = outputFile.getCanonicalPath();
-			if (!outputPath.equals(targetRootPath) && !outputPath.startsWith(targetRootPath + File.separator)) {
-				zipInputStream.closeEntry();
-				throw new IOException("Blocked invalid zip entry: " + entryName);
-			}
-			if (entry.isDirectory()) {
-				ensureDirectory(outputFile);
-				zipInputStream.closeEntry();
-				continue;
-			}
-			File parent = outputFile.getParentFile();
-			if (parent != null) {
-				ensureDirectory(parent);
-			}
-			try (OutputStream outputStream = new BufferedOutputStream(new FileOutputStream(outputFile))) {
-				copyStream(zipInputStream, outputStream);
-			}
-			zipInputStream.closeEntry();
+	private File resolveZipEntry(File targetDirectory, String root, String name, boolean directory) throws IOException {
+		String entryName = name.replace('\\', '/');
+		if (entryName.startsWith("__MACOSX/") || "__MACOSX".equals(entryName) || entryName.contains("../")) return null;
+		File outputFile = new File(targetDirectory, entryName);
+		String outputPath = outputFile.getCanonicalPath();
+		if (!outputPath.equals(root) && !outputPath.startsWith(root + File.separator)) {
+			throw new IOException("Blocked invalid zip entry: " + entryName);
 		}
+		if (directory) {
+			ensureDirectory(outputFile);
+			return null;
+		}
+		ensureDirectory(outputFile.getParentFile());
+		return outputFile;
 	}
 
 	private void copyUriToFile(Uri uri, File destinationFile) throws Exception {

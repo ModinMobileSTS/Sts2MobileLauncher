@@ -1183,6 +1183,12 @@
     <string name="clear_game_payload">Clear game</string>
     <string name="status_busy_import_game_payload">Importing game zip…</string>
     <string name="import_game_payload_dialog_title">Importing</string>
+    <string name="zip_password_title">Enter ZIP password</string>
+    <string name="zip_password_hint">Password</string>
+    <string name="zip_password_required">Enter the archive password.</string>
+    <string name="zip_password_wrong">Incorrect password. Try again.</string>
+    <string name="zip_import_cancelled">Import cancelled.</string>
+    <string name="save_zip_empty">The ZIP contains no save files. Your saves were not changed.</string>
     <string name="status_import_game_payload_cancelled">Game import cancelled.</string>
     <string name="status_busy_extract_bundled_payload">Extracting bundled game…</string>
     <string name="status_busy_clear_game_payload">Clearing game payload…</string>

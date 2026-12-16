@@ -116,6 +116,8 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	private List<ExtraSettingsRepository.PreparedModImport> activeModImports = new ArrayList<>();
 	private final List<String> modImportNotices = new ArrayList<>();
 	private AlertDialog modImportDialog;
+	private final ZipPasswordDialog zipPasswords = new ZipPasswordDialog(this);
+	private PayloadImportProgressDialog payloadProgress;
 	private boolean directoriesReady;
 	private int pendingPickerRequest;
 	private Intent pendingPickerResult;
@@ -199,6 +201,8 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	@Override
 	protected void onDestroy() {
 		importDestroyed = true;
+		zipPasswords.dismiss();
+		if (payloadProgress != null) payloadProgress.dismiss();
 		startupHandler.removeCallbacks(continueStartup);
 		if (compatDownloadCancellation != null) compatDownloadCancellation.cancel();
 		if (compatDownloadDialog != null) compatDownloadDialog.dismiss();
@@ -1064,7 +1068,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 		} else if (requestCode == REQUEST_IMPORT_SAVE && data.getData() != null) {
 			Uri uri = data.getData();
 			runAsyncOperation(getString(R.string.status_busy_import_save), () -> {
-				repository.importSaveZip(uri);
+				repository.importSaveZip(uri, zipPasswords);
 				return getString(R.string.status_import_save_done);
 			});
 		} else if (requestCode == REQUEST_IMPORT_GAME_PAYLOAD && data.getData() != null) {
@@ -1072,7 +1076,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 		} else if (requestCode == REQUEST_IMPORT_COMPAT_PACK && data.getData() != null) {
 			Uri uri = data.getData();
 			runAsyncOperation(getString(R.string.status_busy_import_compat_pack), () -> {
-				CompatPackManager.CompatPack pack = compatPackManager.importCompatPack(uri);
+				CompatPackManager.CompatPack pack = compatPackManager.importCompatPack(uri, zipPasswords);
 				return getString(R.string.status_import_compat_pack_done, pack.displayName);
 			});
 		} else if (requestCode == REQUEST_EXPORT_FULL_DATA_BACKUP && data.getData() != null) {
@@ -1084,7 +1088,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 		} else if (requestCode == REQUEST_IMPORT_FULL_DATA_BACKUP && data.getData() != null) {
 			Uri uri = data.getData();
 			runAsyncOperation(getString(R.string.status_busy_import_full_data_backup), () -> {
-				repository.importFullDataBackupZip(uri);
+				repository.importFullDataBackupZip(uri, zipPasswords);
 				return getString(R.string.status_import_full_data_backup_done);
 			});
 		} else if (requestCode == REQUEST_IMPORT_MOD) {
@@ -1105,7 +1109,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 			try {
 				for (Uri uri : uris) {
 					if (importDestroyed) break;
-					preparedImports.add(repository.prepareModImport(uri));
+					preparedImports.add(repository.prepareModImport(uri, zipPasswords));
 				}
 				runOnUiThread(() -> {
 					if (isModImportUiUnavailable()) {
@@ -1333,25 +1337,29 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 				worker.interrupt();
 			}
 		});
+		payloadProgress = progressDialog;
 		progressDialog.show();
 
 		Thread worker = new Thread(() -> {
 			try {
+				PayloadManager.ProgressListener progress = (percent, stage) -> runOnUiThreadIfActive(() -> progressDialog.setProgress(percent));
 				PayloadManager.Status status = bundled
-					? payloadManager.extractBundledPayload((percent, stage) -> runOnUiThread(() -> progressDialog.setProgress(percent)), control)
-					: payloadManager.importPayloadZip(uri, (percent, stage) -> runOnUiThread(() -> progressDialog.setProgress(percent)), control);
-				runOnUiThread(() -> {
+					? payloadManager.extractBundledPayload(progress, control)
+					: payloadManager.importPayloadZip(uri, progress, control, zipPasswords);
+				runOnUiThreadIfActive(() -> {
 					busy = false;
 					progressDialog.dismiss();
+					payloadProgress = null;
 					refreshCurrentScreen();
 					if (!bundled) maybeCheckCompatAfterPayloadImport();
 					showMessage(getString(R.string.status_import_game_payload_done, status.shortVersionLabel()));
 				});
 			} catch (Exception exception) {
-				runOnUiThread(() -> {
+				runOnUiThreadIfActive(() -> {
 					busy = false;
 					progressDialog.dismiss();
-					if (control.isCancelled() || Thread.currentThread().isInterrupted() || isImportCancelledException(exception)) {
+					payloadProgress = null;
+					if (control.isCancelled() || exception instanceof ZipImport.Cancelled || isImportCancelledException(exception)) {
 						showMessage(getString(R.string.status_import_game_payload_cancelled));
 					} else {
 						showError(exception);
@@ -2972,6 +2980,10 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 
 	@Override
 	public void showError(Exception exception) {
+		if (exception instanceof ZipImport.Cancelled) {
+			if (!importDestroyed) showMessage(getString(R.string.zip_import_cancelled));
+			return;
+		}
 		if (exception instanceof ModInstallStore.BusyException) {
 			showMessage(getString(R.string.mod_install_busy));
 			return;
