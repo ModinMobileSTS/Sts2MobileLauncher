@@ -128,6 +128,8 @@ tools/android/sync-runtime-from-references.sh
 ```
 脚本锁定的 FMOD 2.03.06 Android 原生库及 `fmod-release.aar` 来自 Utopia-rise 的 [6.1.0-4.5.0 预编译插件包](https://github.com/utopia-rise/fmod-gdextension/releases/download/6.1.0-4.5.0/addons.zip)。debug/release 输入路径、SHA-256 和 APK 不能替代参考输入的原因见 [FMOD Android 构建输入](doc/build/building-and-packaging.md#44-fmod-android-构建输入)。
 
+**引擎维护者草案（不随构建启用）：** [Vulkan 描述符池恢复提案](doc/runtime/vulkan-descriptor-pool-recovery.md)基于 [Godot 4.5.1-stable](https://github.com/godotengine/godot/tree/4.5.1-stable)（MIT），需要匹配的定制引擎源码、审阅与原生重建；运行库同步和 APK／兼容包构建均不会应用该补丁。
+
 ### 5. 编译兼容包 (Compat Packs)
 将 full compatibility family 包和通用 offline bootstrap 一并构建并放入 Assets：
 ```bash
