@@ -23,5 +23,11 @@ add_library(
 target_link_libraries(
     workshop_zstd
     PRIVATE
-    zstd::libzstd.so
+    zstd::libzstd.a
+)
+
+target_link_options(workshop_zstd PRIVATE
+    "LINKER:--exclude-libs,libzstd.a"
+    "LINKER:-z,max-page-size=16384"
+    "LINKER:-z,common-page-size=16384"
 )

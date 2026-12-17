@@ -250,7 +250,15 @@ Android ARM64 的 FMOD 2.03.06 三件套和原始插件 AAR 来自 Utopia-rise `
 | `addons.zip` 内的构建输入 | `4e5c2529134ed8424a2958e2ed3825a0383ec9b33ffb853778eddd0174ea68fc` |
 | v0.1.13 importer APK 内的打包产物 | `63c1455ca51f25b342bf808e41450e92091038d72560829b57f99a217b6013e9` |
 
-不要用 APK 中已 strip 的桥作为输入，也不需要重编 FMOD 插件。此 ZIP 只提供 FMOD 部分；构建仍需配套 Godot/Mono 参考运行时（含未打补丁的 `MonoMod.Utils.dll`）、crypto native JAR 和 Gradle wrapper JAR。发布 APK 不能直接代替参考目录；第三方二进制的再分发遵循[各自许可](../../THIRD_PARTY_LICENSES.md)。
+不要用 APK 中已 strip 的桥作为输入，默认构建无需重编 FMOD 插件。此 ZIP 只提供 FMOD 部分；构建仍需配套 Godot/Mono 参考运行时（含未打补丁的 `MonoMod.Utils.dll`）、crypto native JAR 和 Gradle wrapper JAR。发布 APK 不能直接代替参考目录；第三方二进制的再分发遵循[各自许可](../../THIRD_PARTY_LICENSES.md)。
+
+#### 4.4.1 Android ARM64 16 KiB 页构建
+
+v0.1.15 导入版中有两个共享库的 ELF LOAD 段仅按 4 KiB 对齐。Workshop JNI 现在静态链接同一 Prefab 中的 `libzstd.a`，由链接器按 16 KiB 对齐，APK 排除独立的 `libzstd.so`。上游 `addons.zip` 的 Godot FMOD 桥仍为 4 KiB。默认保留原始三件套校验，**要生成适配版，还需执行以下步骤**。
+
+1. 递归检出上节固定的 `fmod-gdextension` 提交和子模块，按上游要求准备 SCons、Android NDK 和 FMOD 2.03.06 SDK。在其 `SConstruct` 的 Android 分支内添加 `env.Append(LINKFLAGS=["-Wl,-z,max-page-size=16384", "-Wl,-z,common-page-size=16384"])`。在该仓库根目录执行 `scons platform=android arch=arm64 target=template_release fmod_lib_dir=/path/to/fmod/`，其中 SDK 头文件位于 `android/{core,studio}/inc/`，库位于 `android/{core,studio}/lib/arm64-v8a/`。
+2. 将原始三件套复制到单独目录，仅用 `demo/addons/fmod/libs/android/arm64/libGodotFmod.android.template_release.arm64.so` 替换其中的桥。核对构建来源，用 `sha256sum` 记录未 strip 的桥的摘要。设置 `STS2_FMOD_ANDROID_LIBS_DIR` 指向新目录，并用 `STS2_FMOD_16K_BRIDGE_SHA256`（或 `runtime.fmod_16k_bridge_sha256`）固定该摘要。同步脚本通过 GNU `readelf` 检查架构、LOAD 对齐、入口和 release 依赖。两个引擎库仍须匹配原始摘要。
+3. 重新同步 runtime 并构建 importer。解包检查所有 arm64 库的 `readelf -lW` 输出，确认各 LOAD 的 Align 至少为 `0x4000`，且 `readelf -dW libworkshop_zstd.so` 没有对 `libzstd.so` 的 NEEDED 项。另用 `zipalign -c -P 16 -v 4 app.apk` 检查 APK 布局。在 4 KiB 和 16 KiB 环境分别验证游戏音频和 Steam VZstd 解压。
 
 ## 5. 构建当前 compat fallback
 
