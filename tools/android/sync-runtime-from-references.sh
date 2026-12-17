@@ -47,7 +47,13 @@ declare -A FMOD_20306_SHA256=(
   [libfmodstudio.so]=3b832388b360f29f543652cfa786cd9dde00d1e1960678c999253f7fddfed9f8
   [libGodotFmod.android.template_release.arm64.so]=4e5c2529134ed8424a2958e2ed3825a0383ec9b33ffb853778eddd0174ea68fc
 )
-for name in libfmod.so libfmodstudio.so libGodotFmod.android.template_release.arm64.so; do
+bridge=libGodotFmod.android.template_release.arm64.so
+bridge_sha="$(sts2_config_value STS2_FMOD_16K_BRIDGE_SHA256 runtime.fmod_16k_bridge_sha256)"
+if [[ -n "$bridge_sha" ]]; then
+  # A local rebuild changes only the bridge pin, never either FMOD engine pin.
+  FMOD_20306_SHA256[$bridge]="$bridge_sha"
+fi
+for name in libfmod.so libfmodstudio.so "$bridge"; do
   sts2_require_file "$FMOD_ANDROID_LIBS_DIR/$name" "FMOD 2.03.06 $name"
   actual_sha256="$(sha256sum "$FMOD_ANDROID_LIBS_DIR/$name")"
   actual_sha256="${actual_sha256%% *}"
@@ -57,10 +63,28 @@ for name in libfmod.so libfmodstudio.so libGodotFmod.android.template_release.ar
   fi
 done
 
+if [[ -n "$bridge_sha" ]]; then
+  # Check the release ABI as well as alignment before copying any runtime files.
+  LC_ALL=C readelf -W -h -l -d --dyn-syms "$FMOD_ANDROID_LIBS_DIR/$bridge" | awk '
+    /Machine:.*AArch64/ { arm64 = 1 }
+    $1 == "LOAD" {
+      loads++
+      if ($NF !~ /^0x(4|8|[1248]0+)000$/) bad = 1
+    }
+    /NEEDED.*\[libfmod\.so\]/ { core = 1 }
+    /NEEDED.*\[libfmodstudio\.so\]/ { studio = 1 }
+    $4 == "FUNC" && $5 == "GLOBAL" && $7 != "UND" && $8 == "fmod_library_init" { init = 1 }
+    END { exit !(arm64 && loads && !bad && core && studio && init) }
+  ' || {
+    echo "Expected a 16 KiB-aligned arm64 FMOD release bridge with fmod_library_init (requires readelf)" >&2
+    exit 1
+  }
+fi
+
 mkdir -p "$ANDROID_DST/libs" "$ANDROID_DST/assets" "$ANDROID_DST/gradle/wrapper"
 rsync -a --delete "$ANDROID_SRC/libs/" "$ANDROID_DST/libs/"
 for variant in debug release; do
-  for name in libfmod.so libfmodstudio.so libGodotFmod.android.template_release.arm64.so; do
+  for name in libfmod.so libfmodstudio.so "$bridge"; do
     cp -f "$FMOD_ANDROID_LIBS_DIR/$name" "$ANDROID_DST/libs/$variant/arm64-v8a/$name"
   done
   # Both Godot Android build types use the release bridge and release FMOD.

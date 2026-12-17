@@ -187,10 +187,8 @@ android {
             useLegacyPackaging shouldUseLegacyPackaging()
         }
 
-        pickFirst 'lib/armeabi-v7a/libzstd.so'
-        pickFirst 'lib/arm64-v8a/libzstd.so'
-        pickFirst 'lib/x86/libzstd.so'
-        pickFirst 'lib/x86_64/libzstd.so'
+        // Prefab also ships a 4 KiB-aligned shared library. The JNI wrapper links libzstd.a.
+        exclude 'lib/*/libzstd.so'
 
         // Always select Godot's version of libc++_shared.so in case deps have their own
         pickFirst 'lib/x86/libc++_shared.so'
