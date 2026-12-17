@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -45,7 +46,7 @@ public final class GameLaunchPreparationManager {
 	private static final int FILE_COMPARE_BUFFER_SIZE = 64 * 1024;
 	private static final String EXTRA_HANDOFF = "com.godot.game.PREPARED_LAUNCH";
 	private static final AtomicReference<PreparedLaunch> PENDING = new AtomicReference<>();
-	private record PreparedLaunch(String id, File modsRoot, String profile) {}
+	record PreparedLaunch(String id, File modsRoot, String profile, String steamId) {}
 
 	private final Context context;
 	private final AssetManager assets;
@@ -76,6 +77,12 @@ public final class GameLaunchPreparationManager {
 		logLaunchStateSnapshot("after_bundled_compat_refresh");
 		// Bundled-pack migration may legitimately change the selected target before staging.
 		String profile = profileBinding();
+		String steamId = ExtraSettingsPreferences.getBionicSteamId(context);
+		if (steamId != null) {
+			BionicSteamMode.requireSelectedCompat(context);
+			BionicSteamMode.requireAccount(context, steamId);
+			BionicSteamRuntime.verifiedDirectory(context);
+		}
 		logStepBegin("log_selected_compat_pack");
 		logSelectedCompatPackForLaunch();
 		logStepEnd("log_selected_compat_pack");
@@ -90,10 +97,14 @@ public final class GameLaunchPreparationManager {
 		logStepEnd("prepare_assemblies_and_overlay");
 		logLaunchStateSnapshot("after_prepare_assemblies");
 		verifyPreparedFiles();
+		if (steamId != null) BionicSteamRuntime.verifySteamworks(context);
+		if (!Objects.equals(steamId, ExtraSettingsPreferences.getBionicSteamId(context))) {
+			throw new BionicSteamMode.Failure(context, R.string.bionic_steam_changed);
+		}
 		if (!profile.equals(profileBinding()) || !modsRoot.equals(launchProfiles.getSelectedModsRootDir())) {
 			throw new IOException("Launch profile changed during preparation");
 		}
-		prepared = new PreparedLaunch(UUID.randomUUID().toString(), modsRoot, profile);
+		prepared = new PreparedLaunch(UUID.randomUUID().toString(), modsRoot, profile, steamId);
 		Log.i(TAG, "DIAG prepareForLaunch end elapsed_ms=" + (System.currentTimeMillis() - startedAt));
 	}
 
@@ -112,15 +123,20 @@ public final class GameLaunchPreparationManager {
 
 	// Process death, intent replay and profile changes all require fresh preparation. Even a
 	// valid handoff must acquire the current MOD lease again before starting the native host.
-	File takePreparedRoot(Intent intent) {
+	PreparedLaunch takePreparedLaunch(Intent intent) {
 		PreparedLaunch ticket = PENDING.get();
 		if (ticket == null || !ticket.id().equals(intent.getStringExtra(EXTRA_HANDOFF)) || !PENDING.compareAndSet(ticket, null)) return null;
-		return ticket.profile().equals(profileBinding()) && ticket.modsRoot().equals(launchProfiles.getSelectedModsRootDir()) ? ticket.modsRoot() : null;
+		return Objects.equals(ticket.steamId(), ExtraSettingsPreferences.getBionicSteamId(context))
+			&& ticket.profile().equals(profileBinding()) && ticket.modsRoot().equals(launchProfiles.getSelectedModsRootDir()) ? ticket : null;
 	}
 
 	void verifyPreparedFiles() throws IOException {
 		CompatPackManager packs = new CompatPackManager(context);
-		packs.requireSelectedPackReady();
+		if (ExtraSettingsPreferences.getBionicSteamId(context) != null) {
+			BionicSteamMode.requireSelectedCompat(context);
+		} else {
+			packs.requireSelectedPackReady();
+		}
 		if (!BuildConfig.FLAVOR.equals("mono")) return;
 		File publish = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
 		File entry = new File(publish, "STS2Mobile.dll");

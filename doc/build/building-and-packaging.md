@@ -68,7 +68,7 @@ STS2_ORIGINAL_V1140_REFERENCE_DIR=/path/to/v0.114.0/data_sts2_windows_x86_64
 STS2_ORIGINAL_V1150_REFERENCE_DIR=/path/to/v0.115.0/data_sts2_windows_x86_64
 ```
 
-`STS2_ORIGINAL_*_REFERENCE_DIR` 目录需包含 `sts2.dll`、`GodotSharp.dll`、`0Harmony.dll`。这些是 compile gate 引用，不提交到仓库。
+`STS2_ORIGINAL_*_REFERENCE_DIR` 目录需包含 `sts2.dll`、`GodotSharp.dll`、`0Harmony.dll`，原版将 Steam 类型独立打包时还需同版本 `Steamworks.NET.dll`。运行 Steam 联机离线回归时使用完整的 Windows 原版 `data_sts2_windows_x86_64` 目录，不用精简的 GDRE 引用目录。这些引用不提交到仓库。
 
 v0.111.1 与 v0.111.0 复用现有 V1110 引用、`ReferenceFlavor=original-v0.111.0` 和 `STS2_TARGET_1110`；无需新增 flavor 或 V1111 环境变量。这里只共享 compile gate/托管实现，实际本体导出仍必须使用同版本的原版 ZIP 与源码/反导出工程。
 
@@ -292,6 +292,22 @@ REFERENCE_FLAVOR=original tools/android/build-port-mod.sh
 ```
 
 脚本会从 `.env` 解析对应的 `STS2_ORIGINAL_*_REFERENCE_DIR`，并通过 MSBuild 属性 `CompatReferenceDir` 传入，不依赖 `port-mod/refs` 中的个人 symlink。
+
+<a id="bionic-steam"></a>
+### 5.1 原版 Steam 联机实验包
+
+使用 `arm64-v8a` 导入版与当前本地矩阵。实验包单独命名，不覆盖官方 family、不提高正式 revision，也不改 release pin：
+
+```bash
+COMPAT_PACK_BUILD_MODE=matrix \
+COMPAT_MATRIX_PACK_ID=sts2-android-compat-bionic \
+COMPAT_MATRIX_DISPLAY_NAME='Bionic Steam (test)' \
+COMPAT_MATRIX_VERSION=0.8.1-bionic.1 \
+IMPORTER_DIST_APK=dist/sts2-re-bionic-steam.apk \
+tools/package/build_importer_apk.sh
+```
+
+覆盖安装不会重新绑定已选的官方包。在“版本 → 启动配置”选择 `Bionic Steam (test)` 下与本体一致的目标。新版矩阵清单顶层声明 `bionic_steam_api=1`；旧签名包 `v0.8.1`、legacy、offline bootstrap 和关闭兼容包均不能启用此实验。不要把客户端 `.tzst` 或解压库放入 APK、兼容包或仓库。组件要求、开关与联机验证见[启动流程](../runtime/compat-pack-loading-flow.md#bionic-steam)。
 
 ## 6. 构建内置兼容包
 

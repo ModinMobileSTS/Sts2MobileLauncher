@@ -693,6 +693,23 @@ public final class SettingsPage {
 		});
 		addSwitchRow(content, R.drawable.ic_ms_edit_24, R.string.dev_inspector_writable_switch, R.string.dev_inspector_writable_hint, settings.optBoolean(ExtraSettingsRepository.KEY_DEV_INSPECTOR_WRITABLE, false), checked -> repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_DEV_INSPECTOR_WRITABLE, checked)));
 		addSwitchRow(content, R.drawable.ic_extension_24, R.string.android_compat_pack_enabled_switch, R.string.android_compat_pack_enabled_hint, settings.optBoolean(ExtraSettingsRepository.KEY_ANDROID_COMPAT_PACK_ENABLED, true), checked -> repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_ANDROID_COMPAT_PACK_ENABLED, checked)));
+		MaterialSwitch steam = addSwitchRow(content, R.drawable.ic_groups_24, R.string.bionic_steam_title,
+			R.string.bionic_steam_help, ExtraSettingsPreferences.getBionicSteamId(context) != null);
+		steam.setContentDescription(context.getString(R.string.bionic_steam_title));
+		steam.setOnCheckedChangeListener((button, checked) -> {
+			if (checked) {
+				// Leave the switch off until the user confirms the specific Steam Center account.
+				button.setChecked(false);
+				actions.requestBionicSteamConsent();
+			} else {
+				ExtraSettingsPreferences.setBionicSteamId(context, null);
+				actions.showMessage(context.getString(R.string.bionic_steam_local_saved));
+			}
+		});
+		MaterialButton importSteam = ExtraSettingsUi.outlineButton(context, R.string.bionic_steam_import, R.drawable.ic_folder_24);
+		importSteam.setOnClickListener(v -> actions.requestImportBionicSteam());
+		ExtraSettingsUi.addSmallSpacing(content, importSteam);
+		ExtraSettingsUi.addSmallSpacing(content, ExtraSettingsUi.caption(context, context.getString(R.string.bionic_steam_import_help)));
 		addSwitchRow(content, R.drawable.ic_groups_24, R.string.lan_multiplayer_enabled_switch, R.string.lan_multiplayer_enabled_help, settings.optBoolean("lan_multiplayer_enabled", true), checked -> repository.saveSetting(root -> root.put("lan_multiplayer_enabled", checked)));
 		MaterialButton clearTextureCache = ExtraSettingsUi.outlineButton(context, R.string.clear_texture_cache, R.drawable.ic_layers_24);
 		clearTextureCache.setOnClickListener(v -> actions.requestClearTextureCache());
@@ -1086,6 +1103,18 @@ public final class SettingsPage {
 	}
 
 	private void addSwitchRow(LinearLayout parent, int iconRes, int titleRes, int hintRes, boolean checked, BoolSettingOperation operation) {
+		MaterialSwitch switchView = addSwitchRow(parent, iconRes, titleRes, hintRes, checked);
+		switchView.setOnCheckedChangeListener((buttonView, isChecked) -> {
+			try {
+				operation.apply(isChecked);
+				actions.showMessage(context.getString(R.string.status_settings_saved));
+			} catch (Exception exception) {
+				actions.showError(exception);
+			}
+		});
+	}
+
+	private MaterialSwitch addSwitchRow(LinearLayout parent, int iconRes, int titleRes, int hintRes, boolean checked) {
 		MaterialCardView rowCard = ExtraSettingsUi.clickableCard(context);
 		rowCard.setCardBackgroundColor(ExtraSettingsUi.COLOR_SURFACE_VARIANT);
 		rowCard.setStrokeWidth(0);
@@ -1102,18 +1131,11 @@ public final class SettingsPage {
 		}
 		MaterialSwitch switchView = new MaterialSwitch(context);
 		switchView.setChecked(checked);
-		switchView.setOnCheckedChangeListener((buttonView, isChecked) -> {
-			try {
-				operation.apply(isChecked);
-				actions.showMessage(context.getString(R.string.status_settings_saved));
-			} catch (Exception exception) {
-				actions.showError(exception);
-			}
-		});
 		row.addView(switchView);
 		rowContent.addView(row);
 		rowCard.setOnClickListener(v -> switchView.setChecked(!switchView.isChecked()));
 		ExtraSettingsUi.addSmallSpacing(parent, rowCard);
+		return switchView;
 	}
 
 	private void addSwitchDetailsRow(LinearLayout parent, int iconRes, int titleRes, int hintRes, boolean checked, BoolSettingOperation operation, View.OnClickListener detailsClickListener) {

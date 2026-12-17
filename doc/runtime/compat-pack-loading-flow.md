@@ -242,6 +242,18 @@ STS2Mobile.ModEntry
 - `InitializeGodotSharp(...)`：初始化 GodotSharp bridge。
 - `Apply()`：创建 Harmony 实例并应用 Android 兼容 patches。
 
+<a id="bionic-steam"></a>
+### 原版 Steam 联机（实验，默认关闭）
+
+1. 使用 [arm64 导入测试包](../build/building-and-packaging.md#bionic-steam)，先备份存档，建议测试用隔离配置、双方关闭 MOD。选择同一 Windows 游戏版本和对应实验完整兼容包。不要使用 `fastmp` 或大厅 MOD；两端分别使用拥有游戏的 Steam 好友账号。
+2. 在“设置 → 系统 → 导入 Steam 原生组件”选择自行合法取得的 `steam-androidarm64-20260709.tzst`（[上游格式与来源](https://github.com/mvscottdev/steamclient-android/blob/main/tools/fetch_steam_client.py)，SHA-256 `791f676ffa0fbe49d3ed3095399a9ad7bdba9374b2212f427c92091acb2fc3d6`）。不解压、不重新打包。只安装五个校验通过的原生库到应用私有非备份目录；导入不登录。
+3. 在 Steam 中心登录，再在“设置 → 系统”开启“原版 Steam 联机（仅供测试）”，核对 SteamID 后授权。开关按设备和账号保存，不随存档同步。完全退出再启动游戏。客户端使用已保存的登录凭据，可能中断其他设备会话，并将在线状态和游戏活动展示给好友。原生组件、兼容包及 MOD 与凭据在同一进程，只能使用可信内容。
+4. 手机和 PC 分别尝试创建好友房间，另一端从游戏内多人菜单刷新、加入。没有桌面邀请浮层。登录/许可通过不等于取得联机证书，看到好友房间也不代表握手成功；双方进入选角、准备并开始同一局才有实战证据。失败不自动开本地房。关闭开关、完全重启后恢复原来的本地联机补丁设置；两种身份的多人存档不能互换。
+
+`--force-steam off` 始终保留，授权启动仅增加 `--sts2-bionic-steam`，不启用桌面成就、输入、存档或工坊。主菜单改用原版 `SteamHost`、`SteamClient` 和 `JoinFlow`；全局登录与游戏的回调队列独立。SteamID、AppID 2868840、实际订阅与网络证书必须通过，未改写客户端身份、校验或游戏消息表。`sts2.log` 中 `Sts2Steam` 的客户端状态 `-1/-2/-3/-4/-5/-6` 分别表示组件、登录、管道、账号或许可、断线、终止；`Bionic Steam` / `SNS` 记录证书、中继和房间回调。排查时只分享已脱敏的相关行，勿上传完整凭据、账号目录或令牌。
+
+离线回归：完成上面的实验矩阵构建后，在 Linux 设置 `GODOT_BIN` 为 Godot 4.5.1 .NET，运行 `tools/android/test-bionic-steam.sh --matrix`。测试在独立进程加载本机原版程序集、打包的 Harmony 和各目标兼容 DLL；v0.115.0 还用合成的 SDK 回调与收发队列检查原版建房、取消后迟到入房、握手及不匹配拒绝。测试不登录 Steam，不证明公网、证书或 Android 设备兼容性。
+
 ## 8. STS2Mobile patch 顺序
 
 以下长列表描述 **full compat**。offline bootstrap 只应用最小反射补丁；其中 `ModelDbRuntimeContract` 按 API 形状而不是游戏版本解析 `ModelDb.Init`，安全接受无参 `Init()` 和带默认 null 的 `Init(Type[]? injectedModelTypes = null)`，正常 null 路径执行原版模型 two-phase，显式 `Type[]` 保留原方法。它还会在接管前验证模型类型枚举、`GetId(Type)`、可写内容字典、模型 ID storage 与基类构造器；未知参数/返回语义或歧义成员会 fail closed。placeholder 先在内存中完整 staging，再原子写入字典，真实构造完成后 probe 才从 `modeldb_initializing` 进入 `ready`。

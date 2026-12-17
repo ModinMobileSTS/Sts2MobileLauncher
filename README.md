@@ -38,6 +38,8 @@ This project is an experimental, unofficial Android port and launcher framework 
 
 The launcher follows Android’s language setting. Traditional Chinese is shared across Taiwan, Hong Kong and Macao; this does not change the language of the imported game.
 
+**Experimental Steam multiplayer (Android arm64, off by default):** Use a [local test build](doc/build/building-and-packaging.md#bionic-steam) and its matching full compatibility pack, not the signed v0.8.1 pack. In **Settings → System**, import your own `steam-androidarm64-20260709.tzst`, sign in to Steam Center with an account that owns the game and explicitly enable **Original Steam multiplayer**. Restart the game and use its multiplayer menu to host or join a friend's lobby. Turn the switch off and restart to return to local multiplayer. No Steam client files are bundled. This is an unofficial experiment, not a verified PC connection. The native client goes online and shares the process with MODs: use trusted files only, back up saves and test without MODs. See [requirements and diagnostics](doc/runtime/compat-pack-loading-flow.md#bionic-steam).
+
 **Versions → Compatibility Packs → Online Updates** checks the project's [official compatibility releases](https://github.com/ModinMobileSTS/sts2-android-compat/releases) and lists signed versions you can install without updating the APK. When no installed full pack matches your game, the launch prompt can offer to download a verified official pack and continue. Checks never install updates on their own, and an older copy bundled with the APK cannot silently replace a newer installed pack. Online updates require a trusted release key in the APK and a signed release; local packs, ZIP import and the offline fallback still work without them.
 
 The first signed pack, [v0.8.0](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.0), is available for OTA testing. It requires a launcher build that trusts `sts2-compat-release-v1`; the pack release does not include a launcher APK.
@@ -88,6 +90,8 @@ The creation of this project relies heavily on the explorations of the open-sour
 - **[SlayTheAmethystModded](https://github.com/ModinMobileSTS/SlayTheAmethystModded)**
   An unofficial mobile launcher for STS1. The reverse-engineered integration and source code for `steam-protocol`, `steam-content` (SteamPipe game downloads), and Steam Cloud saves in this project are primarily ported/adapted from it.
   The default-off **Settings → Controls → Floating mouse button** also follows its draggable circular mouse-button design, with independently implemented input handling and artwork. Tap once to arm one right-click; tap again before touching the game to lock right-click mode; tap again to unlock. See [runtime controls](doc/runtime/compat-pack-loading-flow.md).
+- **[steamclient-android](https://github.com/mvscottdev/steamclient-android)** (MIT) and **[GameNative](https://github.com/utkarshdalal/GameNative)**
+  References for the optional Bionic Steam client bootstrap and component packaging. The multiplayer bridge targets the game's Steamworks.NET manual dispatch and SteamNetworkingSockets, not the reference project's legacy P2P implementation.
 - **[WorkshopAndroidDownloader](https://github.com/Apricityx/WorkshopAndroidDownloader)**
   Android Steam Workshop downloader reference used for the launcher Workshop browsing, download, and update-tracking flow.
 - **[Spire Supply Station / 尖塔补给站](https://workshop.apricityx.top), by apricityx**

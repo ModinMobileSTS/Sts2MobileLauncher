@@ -8,6 +8,9 @@ set(CMAKE_C_EXTENSIONS ON)
 
 find_package(zstd REQUIRED CONFIG)
 
+add_library(sts2_steam SHARED bionic_steam.c bionic_steam_api.c)
+target_link_libraries(sts2_steam PRIVATE dl log)
+
 add_library(
     workshop_zstd
     SHARED

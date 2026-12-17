@@ -71,6 +71,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	private static final int REQUEST_EXPORT_FULL_DATA_BACKUP = 1004;
 	private static final int REQUEST_IMPORT_FULL_DATA_BACKUP = 1005;
 	private static final int REQUEST_STEAM_PAYLOAD_RESULT = 1008;
+	private static final int REQUEST_IMPORT_BIONIC_STEAM = 1009;
 	private static final long COMPAT_LAUNCH_DIALOG_CHECK_DEBOUNCE_MS = 45_000L;
 	private static final ExecutorService MOD_IMPORT_EXECUTOR = Executors.newSingleThreadExecutor(runnable -> new Thread(runnable, "sts2-mod-import"));
 
@@ -458,7 +459,9 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 				}
 				return;
 			}
+			boolean steam = ExtraSettingsPreferences.getBionicSteamId(this) != null;
 			if (!compatPackManager.isCompatPackEnabled()) {
+				if (steam) throw new BionicSteamMode.Failure(this, R.string.bionic_steam_need_compat);
 				showCompatDisabledLaunchWarning();
 				return;
 			}
@@ -470,10 +473,13 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 					showMessage(getString(R.string.status_checking_compat_recommendation));
 					return;
 				}
+				if (steam) throw new BionicSteamMode.Failure(this, R.string.bionic_steam_need_compat);
 				showMissingCompatPackSheet(payloadStatus, selectedProfile);
 				return;
 			}
-			if (!compatPackManager.isPackCompatibleWithPayload(selectedCompatPack, payloadStatus.manifest)) {
+			if (steam) {
+				BionicSteamMode.requireCompatible(this, compatPackManager, selectedCompatPack, payloadStatus.manifest);
+			} else if (!compatPackManager.isPackCompatibleWithPayload(selectedCompatPack, payloadStatus.manifest)) {
 				showCompatMismatchDialog(payloadStatus, selectedCompatPack);
 				return;
 			}
@@ -542,6 +548,48 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 		intent.setType("*/*");
 		intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "application/zip", "application/octet-stream" });
 		startActivityForResult(intent, REQUEST_IMPORT_COMPAT_PACK);
+	}
+
+	@Override
+	public void requestImportBionicSteam() {
+		if (busy) return;
+		Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+			.addCategory(Intent.CATEGORY_OPENABLE)
+			.putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+			.setType("*/*");
+		startActivityForResult(intent, REQUEST_IMPORT_BIONIC_STEAM);
+	}
+
+	@Override
+	public void requestBionicSteamConsent() {
+		if (busy) return;
+		busy = true;
+		new Thread(() -> {
+			try {
+				String id = BionicSteamMode.currentSteamId(this);
+				runOnUiThreadIfActive(() -> {
+					busy = false;
+					showBionicSteamConsent(id);
+				});
+			} catch (BionicSteamMode.Failure failure) {
+				runOnUiThreadIfActive(() -> {
+					busy = false;
+					showError(failure);
+				});
+			}
+		}, "sts2-steam-consent").start();
+	}
+
+	private void showBionicSteamConsent(String id) {
+		new MaterialAlertDialogBuilder(this)
+			.setTitle(R.string.bionic_steam_title)
+			.setMessage(getString(R.string.bionic_steam_consent, id))
+			.setNegativeButton(android.R.string.cancel, null)
+			.setPositiveButton(R.string.bionic_steam_authorize, (dialog, which) -> runAsyncOperation(null, () -> {
+				BionicSteamMode.authorize(this, id);
+				return getString(R.string.bionic_steam_enabled);
+			}))
+			.show();
 	}
 
 	@Override
@@ -1073,6 +1121,12 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 			});
 		} else if (requestCode == REQUEST_IMPORT_GAME_PAYLOAD && data.getData() != null) {
 			runPayloadImportOperation(data.getData(), false);
+		} else if (requestCode == REQUEST_IMPORT_BIONIC_STEAM && data.getData() != null) {
+			Uri uri = data.getData();
+			runAsyncOperation(getString(R.string.bionic_steam_importing), () -> {
+				BionicSteamRuntime.install(this, uri);
+				return getString(R.string.bionic_steam_imported);
+			});
 		} else if (requestCode == REQUEST_IMPORT_COMPAT_PACK && data.getData() != null) {
 			Uri uri = data.getData();
 			runAsyncOperation(getString(R.string.status_busy_import_compat_pack), () -> {
@@ -2980,6 +3034,25 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 
 	@Override
 	public void showError(Exception exception) {
+		if (exception instanceof BionicSteamMode.Failure failure) {
+			if (isFinishing() || isDestroyed()) return;
+			MaterialAlertDialogBuilder prompt = new MaterialAlertDialogBuilder(this)
+				.setTitle(R.string.bionic_steam_title)
+				.setMessage(failure.getMessage())
+				.setPositiveButton(android.R.string.ok, null);
+			if (failure.reason == R.string.bionic_steam_need_login) {
+				prompt.setNeutralButton(R.string.steam_cloud_open_center, (dialog, which) -> openSteamAccount());
+			}
+			if (ExtraSettingsPreferences.getBionicSteamId(this) != null) {
+				prompt.setNegativeButton(R.string.bionic_steam_local, (dialog, which) -> {
+					ExtraSettingsPreferences.setBionicSteamId(this, null);
+					refreshCurrentScreen();
+					showMessage(getString(R.string.bionic_steam_local_saved));
+				});
+			}
+			prompt.show();
+			return;
+		}
 		if (exception instanceof ZipImport.Cancelled) {
 			if (!importDestroyed) showMessage(getString(R.string.zip_import_cancelled));
 			return;

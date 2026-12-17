@@ -17,6 +17,7 @@ public final class ExtraSettingsPreferences {
 
 	private static final String KEY_UPDATE_CHECK_ENABLED = "update_check_enabled";
 	private static final String KEY_LAUNCHER_STARTUP_BEHAVIOR = "launcher_startup_behavior";
+	private static final String KEY_BIONIC_STEAM_ID = "bionic_steam_approved_steamid_v1";
 	private static final String KEY_LOG_LEVEL = "log_level";
 	private static final String KEY_DISPLAY_REFRESH_RATE_MODE = "android_display_refresh_rate_mode";
 	private static final String LEGACY_KEY_HIGH_REFRESH_RATE_ENABLED = "android_high_refresh_rate_enabled";
@@ -46,6 +47,15 @@ public final class ExtraSettingsPreferences {
 
 	public static void setUpdateCheckEnabled(Context context, boolean enabled) {
 		getPreferences(context).edit().putBoolean(KEY_UPDATE_CHECK_ENABLED, enabled).apply();
+	}
+
+	// The consent itself selects Steam. A missing key is local; no profile or save can opt in.
+	static String getBionicSteamId(Context context) {
+		return getPreferences(context).getString(KEY_BIONIC_STEAM_ID, null);
+	}
+
+	static void setBionicSteamId(Context context, String steamId) {
+		getPreferences(context).edit().putString(KEY_BIONIC_STEAM_ID, steamId).apply();
 	}
 
 	public static String getLauncherStartupBehavior(Context context) {

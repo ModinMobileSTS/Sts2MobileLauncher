@@ -93,6 +93,7 @@ public class GodotApp extends GodotActivity {
 	private BuiltinKeyboardController builtinKeyboardController;
 	private GodotKeyboardHost keyboardHostPlugin;
 	private GodotInputSourceHost inputSourceHostPlugin;
+	private BionicSteam bionicSteam;
 
 	static {
 		Log.i(TAG, "DIAG GodotApp static init begin versionCode=" + BuildConfig.VERSION_CODE + " versionName=" + BuildConfig.VERSION_NAME + " flavor=" + BuildConfig.FLAVOR);
@@ -139,8 +140,8 @@ public class GodotApp extends GodotActivity {
 		}
 
 		GameLaunchPreparationManager preparation = new GameLaunchPreparationManager(this);
-		File modsRoot = preparation.takePreparedRoot(getIntent());
-		if (modsRoot == null) {
+		GameLaunchPreparationManager.PreparedLaunch launch = preparation.takePreparedLaunch(getIntent());
+		if (launch == null) {
 			deferLaunch();
 			return;
 		}
@@ -154,8 +155,8 @@ public class GodotApp extends GodotActivity {
 		try {
 			// Never roll back an interrupted install on the UI thread. A clean lease is held
 			// through native creation so an installer cannot slip in after the final check.
-			boolean started = new ModInstallStore(getFilesDir(), modsRoot).withCleanRoot(() -> {
-				configureGameBeforeGodot();
+			boolean started = new ModInstallStore(getFilesDir(), launch.modsRoot()).withCleanRoot(() -> {
+				configureGameBeforeGodot(launch.steamId());
 				super.onCreate(savedInstanceState);
 			});
 			if (!started) {
@@ -184,8 +185,12 @@ public class GodotApp extends GodotActivity {
 		redirectBeforeGodot(copyRetryArguments(getIntent(), new Intent(this, GodotLaunchRetryActivity.class)));
 	}
 
-	private void configureGameBeforeGodot() {
+	private void configureGameBeforeGodot(String steamId) {
 		AndroidRuntimeEnvironment.configure(this, TAG);
+		if (steamId != null) {
+			bionicSteam = new BionicSteam(this);
+			bionicSteam.start(steamId);
+		}
 		Sts2LogcatCollector.startForSelectedProfile(this);
 		gameDir = new LaunchProfileManager(this).getSelectedGameDir();
 		logGodotAppLaunchSnapshot("onCreate_after_logcat_start");
@@ -437,7 +442,7 @@ public class GodotApp extends GodotActivity {
 		Collections.addAll(commandLine, RendererPreference.buildGodotCommandLineArgs(this));
 		writePerformanceOverlayLaunchFlag();
 		appendGodotLogFileCommandLineArgs(commandLine);
-		appendSts2PlatformCommandLineArgs(commandLine);
+		BionicSteamMode.appendPlatformArguments(commandLine, bionicSteam != null);
 		appendSts2LogLevelCommandLineArgs(commandLine);
 		File pckFile = new File(getGameDir(), PCK_FILE_NAME);
 		if (pckFile.isFile()) {
@@ -503,13 +508,6 @@ public class GodotApp extends GodotActivity {
 		} catch (Exception exception) {
 			Log.w(TAG, "Unable to configure Godot runtime log file.", exception);
 		}
-	}
-
-	private void appendSts2PlatformCommandLineArgs(List<String> commandLine) {
-		commandLine.add("--force-steam");
-		commandLine.add("off");
-		Log.i(TAG, "Configured STS2 platform command line: --force-steam off");
-		appendAndroidLaunchLog("Configured STS2 platform command line: --force-steam off");
 	}
 
 	private void appendSts2LogLevelCommandLineArgs(List<String> commandLine) {
@@ -984,6 +982,10 @@ public class GodotApp extends GodotActivity {
 			// interaction state may belong to a different instance.
 			super.onDestroy();
 			return;
+		}
+		if (bionicSteam != null) {
+			bionicSteam.stop();
+			bionicSteam = null;
 		}
 		if (inGameOverlayController != null) {
 			try {

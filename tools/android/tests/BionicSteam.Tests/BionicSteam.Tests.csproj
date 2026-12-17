@@ -1,0 +1,20 @@
+<Project Sdk="Godot.NET.Sdk/4.5.1">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Load game and compatibility assemblies from the chosen target at run time. -->
+    <Reference Include="sts2" HintPath="$(CompatReferenceDir)/sts2.dll" Private="false" />
+    <Reference Include="Steamworks.NET" HintPath="$(CompatReferenceDir)/Steamworks.NET.dll" Private="false" />
+    <Reference Include="0Harmony" HintPath="$(HarmonyReferenceDir)/0Harmony.dll" />
+    <Reference Include="MonoMod.Core" HintPath="$(HarmonyReferenceDir)/MonoMod.Core.dll" />
+    <Reference Include="MonoMod.Utils" HintPath="$(HarmonyReferenceDir)/MonoMod.Utils.dll" />
+    <Reference Include="MonoMod.Backports" HintPath="$(HarmonyReferenceDir)/MonoMod.Backports.dll" />
+    <Reference Include="MonoMod.Iced" HintPath="$(HarmonyReferenceDir)/MonoMod.Iced.dll" />
+    <Reference Include="MonoMod.ILHelpers" HintPath="$(HarmonyReferenceDir)/MonoMod.ILHelpers.dll" />
+    <Reference Include="Mono.Cecil" HintPath="$(HarmonyReferenceDir)/Mono.Cecil.dll" />
+  </ItemGroup>
+</Project>

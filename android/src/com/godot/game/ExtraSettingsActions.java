@@ -8,6 +8,8 @@ public interface ExtraSettingsActions {
 	void requestExtractBundledPayload();
 	void requestClearGamePayload();
 	void requestImportCompatPack();
+	void requestImportBionicSteam();
+	void requestBionicSteamConsent();
 	void requestInstallBundledCompatPacks();
 	void requestOnlineCompatPacks();
 	void requestOnlineCompatInstall(CompatPackRelease release);

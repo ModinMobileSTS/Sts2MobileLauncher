@@ -124,6 +124,7 @@ cp local.properties.example local.properties
 - `STS2_ORIGINAL_V103_REFERENCE_DIR` / `STS2_ORIGINAL_V1061_REFERENCE_DIR` / `STS2_ORIGINAL_V1070_REFERENCE_DIR` / `STS2_ORIGINAL_V1071_REFERENCE_DIR` / `STS2_ORIGINAL_V1080_REFERENCE_DIR` / `STS2_ORIGINAL_V1090_REFERENCE_DIR` / `STS2_ORIGINAL_V1100_REFERENCE_DIR` / `STS2_ORIGINAL_V1110_REFERENCE_DIR` / `STS2_ORIGINAL_V1130_REFERENCE_DIR`（或对应 `*_ROOT`）：original compile gate 引用目录，需包含 `sts2.dll`、`GodotSharp.dll`、`0Harmony.dll`；`V1090` / `V1100` / `V1130` 是共享 target 保留的历史变量名，分别指向最新 v0.109.1 / v0.110.1 / v0.113.1；`V1110` 保留现有 v0.111.0 引用，同时供独立 v0.111.1 stable/public 与 v0.111.0 beta/public-beta metadata target 使用。
 - `STS2_ORIGINAL_V1140_REFERENCE_DIR`（或 `STS2_ORIGINAL_V1140_ROOT`）：对应 v0.114.0 的独立 compile gate；复用 `STS2_TARGET_1130`。
 - `STS2_ORIGINAL_V1150_REFERENCE_DIR`（或 `STS2_ORIGINAL_V1150_ROOT`）：对应 v0.115.0 的独立原版引用；默认 fallback 使用此 flavor。
+- `NetErrorInfo` 的异步建房结果需要原版 `Steamworks.NET.dll` 枚举布局，统一由 `Directory.Build.targets` 引用而不复制。Steam 离线回归所有 target 使用完整的同版 Windows PC 引用，不能用仅三件套的精简 GDRE 目录。
 - `RELEASE_KEYSTORE_*`、可选 `STS2_PAYLOAD_ZIP`、可选 `STS2_EXTERNAL_PROJECTS_ROOT`。
 - `COMPAT_RELEASE_SIGNING_KEY_FILE`：仓库外 Ed25519 PEM 私有路径；`COMPAT_RELEASE_SIGNING_KEY_ID` 默认 `sts2-compat-release-v1`。与 APK keystore 无关；仅公钥进入 `CompatPackReleaseTrust`，首次配置和干跑命令见 `doc/build/building-and-packaging.md` §6.1。
 - `COMPAT_PACK_BUILD_MODE` / `compat.pack_build_mode`：`release`（默认）、`matrix`（编译未发布源码）或 `legacy`（诊断）；`COMPAT_BUNDLED_RELEASE_TAG` / `compat.bundled_release_tag` 可覆盖固定 tag，`latest` 必须显式选用。离线用 `COMPAT_BUNDLED_RELEASE_DIR` / `compat.bundled_release_dir` 指定同一签名三件套所在目录。显式环境优先于 `.env` 和 `local.properties`；`release` 模式依赖 Python `cryptography`，不需签名私钥。
@@ -388,6 +389,10 @@ tools/git/report-heads.sh
   v0.113+ 商店打开动画沿用原版可取消的 tween 等待。确认按钮仅在当前商店仍打开、可操作且在树中时提交；同一商店的原版 `OnSelected()` 任务完成前阻止再次提交，关闭重开及输入模式变化不解除进行中的购买。原版负责焦点、地图移动、商店关闭和联机同步。回归：`MobileHotPath.Tests -- --merchant-only` 的 `MerchantV113=true` 和旧版形状。
   独立实验开关 `preload_render_warmup_enabled=false` 只依赖 `preload_enabled`，旧预热项和默认值保留且可手动关闭，不隐式互锁。legacy 注入须包含 `RenderReplicaWarmup.cs` / `RenderWarmupPatches.cs`。它从离树静态 VFX 与当前战斗只读抽取纯原生绘制替身，每批最多 8 项，在不透明遮罩后真实绘制；源节点不进树、不调用 Ready/Process/动画/工厂，但场景离树实例化仍可能执行构造器。不得修改活体可见性/材质/变换/粒子或复制其脚本进树；材质与采样器继承必须停止于非 CanvasItem、CanvasLayer 和 top-level 边界，GPUParticles2D setter 对默认 3D process material 的归一化须隔离。保留进程级渲染资源 pin，不保留源场景树/临时粒子 buffers；骨骼和运行时未知几何明确跳过。日志中的提交/post-draw 不可报告成 GPU 完成或缓存落盘；不承诺全 shader、音频/JIT 或冷缓存零卡顿。`FramePreparation.Tests` 的实际 GLES 像素、回调隔离、继承边界、粒子共享、批次/取消/资源保留检查必须使用真实 renderer，不能再用 `--headless`；无显示器时用 Xvfb/Mesa。具体命令见 `doc/runtime/compat-pack-loading-flow.md`。
 - flat matrix 模式下，通用源码改动只在当前 checkout 上维护；版本差异优先放入 `port-mod/targets/active/<target_id>/target.json`、target capabilities/adapter 或极少量条件编译，不再为普通共用功能复制到多个分支。停止维护某个早期版本时把 target 移到 `targets/archived/`，后续 matrix 不再构建它；官方内置变更须经新 Release 和 APK pin 更新。
+
+- 原版 Steam 联机实验：测试 APK 使用[独立 matrix family](doc/build/building-and-packaging.md#bionic-steam)，保留 `--force-steam off`。设备开关默认关，授权 SteamID 与一次性启动凭据绑定；`--sts2-bionic-steam` 只由启动器签发，不接受外部指定。仅匹配的 schema 2 full `bionic_steam_api=1` + 锁定 Steamworks.NET 和私有导入的五库可用。不可打包 Valve 原生库或重用其他账号、未通过许可的会话。JNI 全局登录管道与游戏单线程回调管道分开；不得伪造 PC 平台、跳过订阅、用 LAN 伪装或重写消息/握手。legacy 共享源码保持 `BionicSteamApi.cs`、`BionicSteamMultiplayer.cs`、`LanMultiplayerBootstrapPatches.cs` 和 `LanMultiplayerPatches.cs` 一起注入，但 schema 1 不宣称支持。回归 `BionicSteamModeTest`、`BionicSteamRuntimeTest`、`CompatLaunchReadinessTest`；联网仍须用真实手机和同版本 PC 好友双向验证，离线合成回调不能当作公网实测。
+
+- Steam 原版联机离线回归 `tools/android/test-bionic-steam.sh --matrix` 使用实验 matrix 的各 target、真实游戏程序集与 Godot 4.5.1 .NET。`tools/android/tests/BionicSteam.Tests/pipe.c` 仅模拟 SDK 接口边界，不得放入 APK 或替代原版握手。
 
 ### 8.2 构建入口
 

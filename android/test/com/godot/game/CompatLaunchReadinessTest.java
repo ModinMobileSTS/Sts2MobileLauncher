@@ -8,6 +8,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
+import com.godot.game.steam.auth.SteamAuthPreferencesShadow;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
@@ -115,15 +117,73 @@ public class CompatLaunchReadinessTest {
 		File root = settings.getModsRootDir();
 		prep.prepareForLaunch();
 		Intent game = prep.preparedIntent(new Intent(context, GodotApp.class));
-		assertNull(host.takePreparedRoot(new Intent().putExtra("launch_prepared", true)));
-		assertEquals(root, host.takePreparedRoot(game));
-		assertNull(host.takePreparedRoot(game));
+		assertNull(host.takePreparedLaunch(new Intent().putExtra("launch_prepared", true)));
+		assertEquals(root, host.takePreparedLaunch(game).modsRoot());
+		assertNull(host.takePreparedLaunch(game));
 
 		prep.prepareForLaunch();
 		Intent previousProfile = prep.preparedIntent(new Intent(context, GodotApp.class));
 		profiles.createProfile("fixture-payload", "Other", "global", "global", "fixture-working", "", LaunchProfileManager.COMPAT_SELECTION_MANUAL, true);
 		assertEquals(root, settings.getModsRootDir());
-		assertNull(host.takePreparedRoot(previousProfile));
+		assertNull(host.takePreparedLaunch(previousProfile));
+	}
+
+	@Test public void localTicketCannotStartSteamAfterModeChanged() throws Exception {
+		GameLaunchPreparationManager preparation = new GameLaunchPreparationManager(context);
+		preparation.prepareForLaunch();
+		Intent local = preparation.preparedIntent(new Intent(context, GodotApp.class));
+		try {
+			ExtraSettingsPreferences.setBionicSteamId(context, "12345");
+			assertNull(new GameLaunchPreparationManager(context).takePreparedLaunch(local));
+		} finally {
+			ExtraSettingsPreferences.setBionicSteamId(context, null);
+		}
+	}
+
+	@Test
+	@Config(shadows = {AndroidLinuxTestShadow.class, SteamAuthPreferencesShadow.class}, instrumentedPackages = "com.godot.game.steam.auth")
+	public void steamRequiresEnabledMatchingFullPackAndIntegerRootCapabilityBeforeLogin() throws Exception {
+		GameLaunchPreparationManager preparation = new GameLaunchPreparationManager(context);
+		ExtraSettingsPreferences.setBionicSteamId(context, "12345");
+		try {
+			assertEquals(R.string.bionic_steam_need_compat,
+				assertThrows(BionicSteamMode.Failure.class, preparation::verifyPreparedFiles).reason);
+			File manifest = new File(selectedPack, "compat_manifest.json");
+			JSONObject target = new JSONObject().put("target_id", "fixture").put("version", "fixture-version")
+				.put("bionic_steam_api", 1);
+			JSONObject family = new JSONObject().put("pack_id", "fixture-selected").put("schema", 2)
+				.put("compat_version", "fixture-2").put("targets", new JSONArray().put(target));
+			put(manifest, family.toString());
+			put(new File(selectedPack, "variants/fixture/STS2Mobile.dll"), "fixture");
+			put(new File(selectedPack, "variants/fixture/port_compat.pck"), "GDPCfixture");
+			packs.selectPack("fixture-selected", "fixture", LaunchProfileManager.COMPAT_SELECTION_MANUAL);
+			for (Object bad : new Object[] {null, true, "1", 0, 2}) {
+				put(manifest, family.put("bionic_steam_api", bad).toString());
+				assertEquals(R.string.bionic_steam_need_compat,
+					assertThrows(BionicSteamMode.Failure.class, preparation::verifyPreparedFiles).reason);
+			}
+			family.put("bionic_steam_api", 1).put("pack_kind", "offline-bootstrap");
+			put(manifest, family.toString());
+			assertEquals(R.string.bionic_steam_need_compat,
+				assertThrows(BionicSteamMode.Failure.class, preparation::verifyPreparedFiles).reason);
+			family.remove("pack_kind");
+			target.put("version", "incompatible-version");
+			put(manifest, family.toString());
+			assertEquals(R.string.bionic_steam_need_compat,
+				assertThrows(BionicSteamMode.Failure.class, preparation::verifyPreparedFiles).reason);
+			target.put("version", "fixture-version");
+			put(manifest, family.toString());
+			settings.saveSetting(json -> json.put(ExtraSettingsRepository.KEY_ANDROID_COMPAT_PACK_ENABLED, false));
+			assertEquals(R.string.bionic_steam_need_compat,
+				assertThrows(BionicSteamMode.Failure.class, preparation::verifyPreparedFiles).reason);
+			assertEquals("old-compat", text(stagedDll));
+			settings.saveSetting(json -> json.put(ExtraSettingsRepository.KEY_ANDROID_COMPAT_PACK_ENABLED, true));
+			assertEquals(R.string.bionic_steam_need_login,
+				assertThrows(BionicSteamMode.Failure.class, preparation::prepareForLaunch).reason);
+			assertThrows(IllegalStateException.class, () -> preparation.preparedIntent(new Intent()));
+		} finally {
+			ExtraSettingsPreferences.setBionicSteamId(context, null);
+		}
 	}
 
 	@Test public void explicitDisabledCompatibilityStillRemovesBothStagedArtifacts() throws Exception {
