@@ -1,0 +1,286 @@
+diff --git a/src/mono/mono/metadata/class.c b/src/mono/mono/metadata/class.c
+index c74c5c12e..99da1c21d 100644
+--- a/src/mono/mono/metadata/class.c
++++ b/src/mono/mono/metadata/class.c
+@@ -6399,14 +6399,16 @@ can_access_type (MonoClass *access_klass, MonoClass *member_klass)
+ 		return ignores_access_checks_to (access_klass_assembly, member_klass_assembly);
+ 
+ 	case TYPE_ATTRIBUTE_NESTED_FAMILY:
+-		return mono_class_has_parent_and_ignore_generics (access_klass, m_class_get_nested_in (member_klass));
++		return mono_class_has_parent_and_ignore_generics (access_klass, member_klass_nested_in) ||
++			ignores_access_checks_to (access_klass_assembly, member_klass_assembly);
+ 
+ 	case TYPE_ATTRIBUTE_NESTED_ASSEMBLY:
+ 		return can_access_internals (access_klass_assembly, member_klass_assembly) && member_klass_nested_in && can_access_type (access_klass, member_klass_nested_in);
+ 
+ 	case TYPE_ATTRIBUTE_NESTED_FAM_AND_ASSEM:
+-		return can_access_internals (access_klass_assembly, m_class_get_image (member_klass_nested_in)->assembly) &&
+-			mono_class_has_parent_and_ignore_generics (access_klass, member_klass_nested_in);
++		return (mono_class_has_parent_and_ignore_generics (access_klass, member_klass_nested_in) &&
++			can_access_internals (access_klass_assembly, member_klass_assembly)) ||
++			ignores_access_checks_to (access_klass_assembly, member_klass_assembly);
+ 
+ 	case TYPE_ATTRIBUTE_NESTED_FAM_OR_ASSEM:
+ 		return can_access_internals (access_klass_assembly, m_class_get_image (member_klass_nested_in)->assembly) ||
+@@ -6447,16 +6449,16 @@ can_access_member (MonoClass *access_klass, MonoClass *member_klass, MonoClass*
+ 	case FIELD_ATTRIBUTE_PRIVATE:
+ 		return (access_klass == member_klass) || ignores_access_checks_to (access_klass_assembly, member_klass_image->assembly);
+ 	case FIELD_ATTRIBUTE_FAM_AND_ASSEM:
+-		if (is_valid_family_access (access_klass, member_klass, context_klass) &&
+-		    can_access_internals (access_klass_assembly, member_klass_image->assembly))
+-			return TRUE;
+-		return FALSE;
++		if (is_valid_family_access (access_klass, member_klass, context_klass))
++			return can_access_internals (access_klass_assembly, member_klass_image->assembly);
++		return ignores_access_checks_to (access_klass_assembly, member_klass_image->assembly);
+ 	case FIELD_ATTRIBUTE_ASSEMBLY:
+ 		return can_access_internals (access_klass_assembly, member_klass_image->assembly);
+ 	case FIELD_ATTRIBUTE_FAMILY:
+-		if (is_valid_family_access (access_klass, member_klass, context_klass))
+-			return TRUE;
+-		return FALSE;
++		/* A generated patch is not a subclass. Honor the same target-specific
++		 * IgnoresAccessChecksTo grant as for private members, not friendship. */
++		return is_valid_family_access (access_klass, member_klass, context_klass) ||
++			ignores_access_checks_to (access_klass_assembly, member_klass_image->assembly);
+ 	case FIELD_ATTRIBUTE_FAM_OR_ASSEM:
+ 		if (is_valid_family_access (access_klass, member_klass, context_klass))
+ 			return TRUE;
+diff --git a/src/mono/mono/mini/method-to-ir.c b/src/mono/mono/mini/method-to-ir.c
+index 97985da73..f813ed008 100644
+--- a/src/mono/mono/mini/method-to-ir.c
++++ b/src/mono/mono/mini/method-to-ir.c
+@@ -1521,6 +1521,8 @@ mono_compile_get_interface_var (MonoCompile *cfg, int slot, MonoInst *ins)
+ 	case STACK_PTR:
+ 	case STACK_MP:
+ 	case STACK_OBJ:
++		if (!cfg->intvars)
++			cfg->intvars = (guint16 *)mono_mempool_alloc0 (cfg->mempool, sizeof (guint16) * STACK_MAX * cfg->header->max_stack);
+ 		if ((vnum = cfg->intvars [pos]))
+ 			return cfg->varinfo [vnum];
+ 		res = mono_compile_create_var (cfg, type, OP_LOCAL);
+@@ -12942,7 +12944,7 @@ mono_handle_global_vregs (MonoCompile *cfg)
+ 	gint32 *vreg_to_bb;
+ 	MonoBasicBlock *bb;
+ 
+-	vreg_to_bb = (gint32 *)mono_mempool_alloc0 (cfg->mempool, sizeof (gint32*) * cfg->next_vreg + 1);
++	vreg_to_bb = (gint32 *)mono_mempool_alloc0 (cfg->mempool, sizeof (*vreg_to_bb) * (cfg->next_vreg + 1));
+ 
+ 	/* Find local vregs used in more than one bb */
+ 	for (bb = cfg->bb_entry; bb; bb = bb->next_bb) {
+diff --git a/src/mono/mono/mini/mini-codegen.c b/src/mono/mono/mini/mini-codegen.c
+index 210c1619f..d666b63af 100644
+--- a/src/mono/mono/mini/mini-codegen.c
++++ b/src/mono/mono/mini/mini-codegen.c
+@@ -151,7 +151,7 @@ mono_regstate_assign (MonoRegState *rs)
+ 
+ 	if (rs->next_vreg > rs->vassign_size) {
+ 		g_free (rs->vassign);
+-		rs->vassign_size = MAX (rs->next_vreg, 256);
++		rs->vassign_size = MAX (rs->next_vreg, MAX (rs->vassign_size * 2, 256));
+ 		rs->vassign = (gint32 *)g_malloc (rs->vassign_size * sizeof (gint32));
+ 	}
+ 
+@@ -1183,7 +1183,8 @@ mono_local_regalloc (MonoCompile *cfg, MonoBasicBlock *bb)
+ 
+ 	reginfo = (RegTrack *)cfg->reginfo;
+ 	if (!reginfo) {
+-		cfg->reginfo_len = MAX (1024, max * 2);
++		/* Size small methods to their vreg count; keep block-local growth for large ones. */
++		cfg->reginfo_len = MAX (MIN ((int)cfg->next_vreg, 1024), max * 2);
+ 		reginfo = (RegTrack *)mono_mempool_alloc (cfg->mempool, sizeof (RegTrack) * cfg->reginfo_len);
+ 		cfg->reginfo = reginfo;
+ 	}
+diff --git a/src/mono/mono/mini/mini.c b/src/mono/mono/mini/mini.c
+index 395a869ab..af0769bf9 100644
+--- a/src/mono/mono/mini/mini.c
++++ b/src/mono/mono/mini/mini.c
+@@ -623,9 +623,10 @@ set_vreg_to_inst (MonoCompile *cfg, int vreg, MonoInst *inst)
+ 
+ 		while (GINT_TO_UINT32(vreg) >= cfg->vreg_to_inst_len)
+ 			cfg->vreg_to_inst_len = cfg->vreg_to_inst_len ? cfg->vreg_to_inst_len * 2 : 32;
+-		cfg->vreg_to_inst = (MonoInst **)mono_mempool_alloc0 (cfg->mempool, sizeof (MonoInst*) * cfg->vreg_to_inst_len);
++		cfg->vreg_to_inst = (MonoInst **)mono_mempool_alloc (cfg->mempool, sizeof (MonoInst*) * cfg->vreg_to_inst_len);
+ 		if (size)
+ 			memcpy (cfg->vreg_to_inst, tmp, size * sizeof (MonoInst*));
++		memset (cfg->vreg_to_inst + size, 0, (cfg->vreg_to_inst_len - size) * sizeof (MonoInst*));
+ 	}
+ 	cfg->vreg_to_inst [vreg] = inst;
+ }
+@@ -988,12 +989,12 @@ mono_allocate_stack_slots2 (MonoCompile *cfg, gboolean backward, guint32 *stack_
+ 	StackSlotInfo *scalar_stack_slots, *vtype_stack_slots, *slot_info;
+ 	MonoType *t;
+ 	int nvtypes;
+-	int vtype_stack_slots_size = 256;
++	/* One bucket per distinct value type, not per local. Grow on demand. */
++	int vtype_stack_slots_size = MIN (cfg->num_varinfo, 16);
+ 	gboolean reuse_slot;
+ 
+ 	LSCAN_DEBUG (printf ("Allocate Stack Slots 2 for %s:\n", mono_method_full_name (cfg->method, TRUE)));
+ 
+-	scalar_stack_slots = (StackSlotInfo *)mono_mempool_alloc0 (cfg->mempool, sizeof (StackSlotInfo) * MONO_TYPE_PINNED);
+ 	vtype_stack_slots = NULL;
+ 	nvtypes = 0;
+ 
+@@ -1011,6 +1012,11 @@ mono_allocate_stack_slots2 (MonoCompile *cfg, gboolean backward, guint32 *stack_
+ 		vars = g_list_prepend (vars, vmv);
+ 	}
+ 
++	if (!vars) {
++		*stack_size = *stack_align = 0;
++		return offsets;
++	}
++	scalar_stack_slots = (StackSlotInfo *)mono_mempool_alloc0 (cfg->mempool, sizeof (StackSlotInfo) * MONO_TYPE_PINNED);
+ 	vars = g_list_sort (vars, compare_by_interval_start_pos_func);
+ 
+ 	/* Sanity check */
+@@ -1309,13 +1315,13 @@ mono_allocate_stack_slots (MonoCompile *cfg, gboolean backward, guint32 *stack_s
+ 	StackSlotInfo *scalar_stack_slots, *vtype_stack_slots, *slot_info;
+ 	MonoType *t;
+ 	int nvtypes;
+-	int vtype_stack_slots_size = 256;
++	/* One bucket per distinct value type, not per local. Grow on demand. */
++	int vtype_stack_slots_size = MIN (cfg->num_varinfo, 16);
+ 	gboolean reuse_slot;
+ 
+ 	if ((cfg->num_varinfo > 0) && MONO_VARINFO (cfg, 0)->interval)
+ 		return mono_allocate_stack_slots2 (cfg, backward, stack_size, stack_align);
+ 
+-	scalar_stack_slots = (StackSlotInfo *)mono_mempool_alloc0 (cfg->mempool, sizeof (StackSlotInfo) * MONO_TYPE_PINNED);
+ 	vtype_stack_slots = NULL;
+ 	nvtypes = 0;
+ 
+@@ -1333,6 +1339,12 @@ mono_allocate_stack_slots (MonoCompile *cfg, gboolean backward, guint32 *stack_s
+ 		vars = g_list_prepend (vars, vmv);
+ 	}
+ 
++	if (!vars) {
++		*stack_size = 0;
++		*stack_align = sizeof (target_mgreg_t);
++		return offsets;
++	}
++	scalar_stack_slots = (StackSlotInfo *)mono_mempool_alloc0 (cfg->mempool, sizeof (StackSlotInfo) * MONO_TYPE_PINNED);
+ 	vars = mono_varlist_sort (cfg, vars, 0);
+ 	offset = 0;
+ 	*stack_align = sizeof (target_mgreg_t);
+@@ -3458,8 +3470,6 @@ mini_method_compile (MonoMethod *method, guint32 opts, JitFlags flags, int parts
+ 		}
+ 	}
+ 
+-	cfg->intvars = (guint16 *)mono_mempool_alloc0 (cfg->mempool, sizeof (guint16) * STACK_MAX * header->max_stack);
+-
+ 	if (cfg->verbose_level > 0) {
+ 		char *method_name;
+ 
+diff --git a/src/mono/mono/sgen/sgen-marksweep.c b/src/mono/mono/sgen/sgen-marksweep.c
+index a8160dbee..41adbdd70 100644
+--- a/src/mono/mono/sgen/sgen-marksweep.c
++++ b/src/mono/mono/sgen/sgen-marksweep.c
+@@ -2467,6 +2467,23 @@ extern guint64 remarked_cards;
+ #endif
+ 
+ #define CARD_WORDS_PER_BLOCK (CARDS_PER_BLOCK / SIZEOF_VOID_P)
++
++static inline gboolean
++block_has_dirty_cards (const guint8 *cards)
++{
++	/* The usual 16 KiB block has 32 card bytes. Test them without a branch per word. */
++	if (CARDS_PER_BLOCK == 32) {
++		guint64 words [4];
++		memcpy (words, cards, sizeof (words));
++		return (words [0] | words [1] | words [2] | words [3]) != 0;
++	}
++	for (guint i = 0; i < CARD_WORDS_PER_BLOCK; ++i) {
++		if (((const mword*)cards) [i])
++			return TRUE;
++	}
++	return FALSE;
++}
++
+ /*
+  * MS blocks are 16K aligned.
+  * Cardtables are 4K aligned, at least.
+@@ -2489,7 +2506,7 @@ initial_skip_card (guint8 *card_data)
+ 
+ #if defined(__i386__) && defined(__GNUC__)
+ 	return card_data + i * 4 +  (__builtin_ffs (card) - 1) / 8;
+-#elif defined(__x86_64__) && defined(__GNUC__)
++#elif (defined(__x86_64__) || defined(__AARCH64EL__)) && defined(__GNUC__)
+ 	return card_data + i * 8 +  (__builtin_ffsll (card) - 1) / 8;
+ #elif defined(__s390x__) && defined(__GNUC__)
+ 	return card_data + i * 8 +  (__builtin_ffsll (GUINT64_TO_LE(card)) - 1) / 8;
+@@ -2684,15 +2701,8 @@ MONO_RESTORE_WARNING
+ 		skip_scan = FALSE;
+ 
+ 		if (scan_type == CARDTABLE_SCAN_GLOBAL) {
+-			gpointer *card_start = (gpointer*) sgen_card_table_get_card_scan_address ((mword)MS_BLOCK_FOR_BLOCK_INFO (block));
+-			gboolean has_dirty_cards = FALSE;
+-			for (guint i = 0; i < CARDS_PER_BLOCK / sizeof(gpointer); i++) {
+-				if (card_start [i]) {
+-					has_dirty_cards = TRUE;
+-					break;
+-				}
+-			}
+-			if (!has_dirty_cards) {
++			guint8 *card_start = sgen_card_table_get_card_scan_address ((mword)MS_BLOCK_FOR_BLOCK_INFO (block));
++			if (!block_has_dirty_cards (card_start)) {
+ 				skip_scan = TRUE;
+ 			} else {
+ 				/*
+@@ -2752,15 +2762,8 @@ update_cardtable_mod_union (void)
+ 	MSBlockInfo *block;
+ 
+ 	FOREACH_BLOCK_NO_LOCK (block) {
+-		gpointer *card_start = (gpointer*) sgen_card_table_get_card_address ((mword)MS_BLOCK_FOR_BLOCK_INFO (block));
+-		gboolean has_dirty_cards = FALSE;
+-		for (guint i = 0; i < CARDS_PER_BLOCK / sizeof(gpointer); i++) {
+-			if (card_start [i]) {
+-				has_dirty_cards = TRUE;
+-				break;
+-			}
+-		}
+-		if (has_dirty_cards) {
++		guint8 *card_start = sgen_card_table_get_card_address ((mword)MS_BLOCK_FOR_BLOCK_INFO (block));
++		if (block_has_dirty_cards (card_start)) {
+ 			size_t num_cards;
+ 			guint8 *mod_union = get_cardtable_mod_union_for_block (block, TRUE);
+ 			sgen_card_table_update_mod_union (mod_union, MS_BLOCK_FOR_BLOCK_INFO (block), ms_block_size, &num_cards);
+diff --git a/src/mono/mono/utils/memfuncs.c b/src/mono/mono/utils/memfuncs.c
+index 5d4b2dccb..95300444c 100644
+--- a/src/mono/mono/utils/memfuncs.c
++++ b/src/mono/mono/utils/memfuncs.c
+@@ -283,28 +283,25 @@ mono_determine_physical_ram_size (void)
+ 
+ 	return (guint64)value;
+ #elif defined (HAVE_SYSCONF)
+-	guint64 page_size = 0, num_pages = 0, memsize;
++	long page_size = 0, num_pages = 0;
++	guint64 memsize;
+ 
+ 	/* sysconf works on most *NIX operating systems, if your system doesn't have it or if it
+ 	 * reports invalid values, please add your OS specific code below. */
+ #ifdef _SC_PAGESIZE
+-	page_size = (guint64)sysconf (_SC_PAGESIZE);
++	page_size = sysconf (_SC_PAGESIZE);
+ #endif
+ 
+ #ifdef _SC_PHYS_PAGES /* non-POSIX should work on: Linux, Solaris2, cygwin */
+-	num_pages = (guint64)sysconf (_SC_PHYS_PAGES);
++	num_pages = sysconf (_SC_PHYS_PAGES);
+ #endif
+ 
+-	if (!page_size || !num_pages) {
++	if (page_size <= 0 || num_pages <= 0) {
+ 		g_warning ("Your operating system's sysconf (3) function doesn't correctly report physical memory size!");
+ 		return _DEFAULT_MEM_SIZE;
+ 	}
+ 
+-#if defined(_SC_AVPHYS_PAGES)
+-	memsize = sysconf(_SC_AVPHYS_PAGES) * page_size;
+-#else
+-	memsize = page_size * num_pages;	/* Calculate physical memory size */
+-#endif
++	memsize = (guint64)page_size * num_pages;
+ 
+ #if HAVE_CGROUP_SUPPORT
+ 	gint64 restricted_limit = mono_get_restricted_memory_limit();	/* Check for any cgroup limit */

@@ -1,0 +1,319 @@
+diff --git a/modules/mono/csharp_script.cpp b/modules/mono/csharp_script.cpp
+index 1ef2a0e..a3dc541 100644
+--- a/modules/mono/csharp_script.cpp
++++ b/modules/mono/csharp_script.cpp
+@@ -1956,6 +1956,22 @@ void CSharpInstance::notification(int p_notification, bool p_reversed) {
+ }
+ 
+ void CSharpInstance::_call_notification(int p_notification, bool p_reversed) {
++#if defined(ANDROID_ENABLED) && !defined(TOOLS_ENABLED)
++	// The generated dispatch table is immutable for the lifetime of a game
++	// node. Ask the managed bridge (including inherited overrides) once rather
++	// than invoking every generated dispatcher on every missing notification.
++	// Leave mod scripts, replaceable RefCounted handles and disposal alone.
++	if (notification_dispatch == NotificationDispatch::ABSENT) {
++		return;
++	}
++	if (notification_dispatch == NotificationDispatch::UNKNOWN && !gchandle.is_released() && GDMonoCache::godot_api_cache_updated) {
++		notification_dispatch = NotificationDispatch::FORWARD;
++		if (!base_ref_counted && script.is_valid() && script->valid && script->get_path().begins_with("res://src/Core/Nodes/") && !has_method(SNAME("_notification"))) {
++			notification_dispatch = NotificationDispatch::ABSENT;
++			return;
++		}
++	}
++#endif
+ 	Variant arg = p_notification;
+ 	const Variant *args[1] = { &arg };
+ 
+diff --git a/modules/mono/csharp_script.h b/modules/mono/csharp_script.h
+index 533d78b..748af82 100644
+--- a/modules/mono/csharp_script.h
++++ b/modules/mono/csharp_script.h
+@@ -313,6 +313,10 @@ class CSharpInstance : public ScriptInstance {
+ 	bool unsafe_referenced = false;
+ 	bool predelete_notified = false;
+ 	bool destructing_script_instance = false;
++#if defined(ANDROID_ENABLED) && !defined(TOOLS_ENABLED)
++	enum class NotificationDispatch : uint8_t { UNKNOWN, FORWARD, ABSENT };
++	NotificationDispatch notification_dispatch = NotificationDispatch::UNKNOWN;
++#endif
+ 
+ 	Ref<CSharpScript> script;
+ 	MonoGCHandleData gchandle;
+diff --git a/modules/mono/godotsharp_dirs.cpp b/modules/mono/godotsharp_dirs.cpp
+index aed7eff..9994467 100644
+--- a/modules/mono/godotsharp_dirs.cpp
++++ b/modules/mono/godotsharp_dirs.cpp
+@@ -168,11 +168,11 @@ private:
+ 		String platform = _get_platform_name();
+ 		String arch = Engine::get_singleton()->get_architecture_name();
+ 		String appname_safe = Path::get_csharp_project_name();
+-		String packed_path = "res://.godot/mono/publish/" + arch;
+ #ifdef ANDROID_ENABLED
+-		api_assemblies_dir = packed_path;
+-		print_verbose(".NET: Android platform detected. Setting api_assemblies_dir directly to pck path: " + api_assemblies_dir);
++		// The importer prepares immutable files, not a publish directory inside the PCK.
++		api_assemblies_dir = OS::get_singleton()->get_data_path().path_join(".godot/mono/publish").path_join(arch);
+ #else
++		String packed_path = "res://.godot/mono/publish/" + arch;
+ 		if (DirAccess::exists(packed_path)) {
+ 			// The dotnet publish data is packed in the pck/zip.
+ 			String data_dir_root = OS::get_singleton()->get_cache_path().path_join("data_" + appname_safe + "_" + platform + "_" + arch);
+diff --git a/modules/mono/mono_gd/gd_mono.cpp b/modules/mono/mono_gd/gd_mono.cpp
+index 14dd433..2c2dd21 100644
+--- a/modules/mono/mono_gd/gd_mono.cpp
++++ b/modules/mono/mono_gd/gd_mono.cpp
+@@ -79,8 +79,16 @@ coreclr_initialize_fn coreclr_initialize = nullptr;
+ mono_install_assembly_preload_hook_fn mono_install_assembly_preload_hook = nullptr;
+ mono_assembly_name_get_name_fn mono_assembly_name_get_name = nullptr;
+ mono_assembly_name_get_culture_fn mono_assembly_name_get_culture = nullptr;
++using mono_assembly_open_fn = MonoAssembly *(*)(const char *, MonoImageOpenStatus *);
++mono_assembly_open_fn mono_assembly_open = nullptr;
+ mono_image_open_from_data_with_name_fn mono_image_open_from_data_with_name = nullptr;
+ mono_assembly_load_from_full_fn mono_assembly_load_from_full = nullptr;
++using mono_image_close_fn = void (*)(MonoImage *);
++mono_image_close_fn mono_image_close = nullptr;
++using CompatApply = void (*)();
++CompatApply compat_apply = nullptr;
++using CompatBootstrap = int32_t (*)(void *, GDMonoCache::ManagedCallbacks *, const void **, int32_t);
++CompatBootstrap compat_bootstrap = nullptr;
+ #endif
+ #endif
+ 
+@@ -344,6 +352,10 @@ bool load_coreclr(void *&r_coreclr_dll_handle) {
+ 	ERR_FAIL_COND_V(err != OK, false);
+ 	mono_assembly_name_get_culture = (mono_assembly_name_get_culture_fn)symbol;
+ 
++	err = OS::get_singleton()->get_dynamic_library_symbol_handle(lib, "mono_assembly_open", symbol);
++	ERR_FAIL_COND_V(err != OK, false);
++	mono_assembly_open = (mono_assembly_open_fn)symbol;
++
+ 	err = OS::get_singleton()->get_dynamic_library_symbol_handle(lib, "mono_image_open_from_data_with_name", symbol);
+ 	ERR_FAIL_COND_V(err != OK, false);
+ 	mono_image_open_from_data_with_name = (mono_image_open_from_data_with_name_fn)symbol;
+@@ -351,6 +363,10 @@ bool load_coreclr(void *&r_coreclr_dll_handle) {
+ 	err = OS::get_singleton()->get_dynamic_library_symbol_handle(lib, "mono_assembly_load_from_full", symbol);
+ 	ERR_FAIL_COND_V(err != OK, false);
+ 	mono_assembly_load_from_full = (mono_assembly_load_from_full_fn)symbol;
++
++	err = OS::get_singleton()->get_dynamic_library_symbol_handle(lib, "mono_image_close", symbol);
++	ERR_FAIL_COND_V(err != OK, false);
++	mono_image_close = (mono_image_close_fn)symbol;
+ #endif
+ 
+ 	return (coreclr_initialize &&
+@@ -519,56 +535,42 @@ godot_plugins_initialize_fn try_load_native_aot_library(void *&r_aot_dll_handle)
+ 
+ #ifndef TOOLS_ENABLED
+ #ifdef ANDROID_ENABLED
+-MonoAssembly *load_assembly_from_pck(MonoAssemblyName *p_assembly_name, char **p_assemblies_path, void *p_user_data) {
+-	constexpr bool ref_only = false;
+-
++MonoAssembly *load_published_assembly(MonoAssemblyName *p_assembly_name, char **, void *) {
+ 	const char *name = mono_assembly_name_get_name(p_assembly_name);
+ 	const char *culture = mono_assembly_name_get_culture(p_assembly_name);
+-
+-	String assembly_name;
+-	if (culture && strcmp(culture, "")) {
+-		assembly_name += culture;
+-		assembly_name += "/";
+-	}
+-	assembly_name += name;
+-	if (!assembly_name.ends_with(".dll")) {
+-		assembly_name += ".dll";
++	if (!name || !*name || strpbrk(name, "/\\:") || (culture && (strpbrk(culture, "/\\:") || !strcmp(culture, ".") || !strcmp(culture, "..")))) {
++		return nullptr;
+ 	}
+ 
+ 	String path = GodotSharpDirs::get_api_assemblies_dir();
+-	path = path.path_join(assembly_name);
+-
+-	print_verbose(".NET: Loading assembly '" + assembly_name + "' from '" + path + "'.");
+-
+-	if (!FileAccess::exists(path)) {
+-		// We could not find the assembly, return null so another hook may find it.
+-		return nullptr;
++	if (culture && *culture) {
++		path = path.path_join(String::utf8(culture));
++	}
++	path = path.path_join(String::utf8(name));
++	if (!path.ends_with(".dll")) {
++		path += ".dll";
+ 	}
+-
+-	Vector<uint8_t> data = FileAccess::get_file_as_bytes(path);
+-	ERR_FAIL_COND_V_MSG(data.is_empty(), nullptr, ".NET: Could not read assembly in '" + path + "'.");
+-
+ 	MonoImageOpenStatus status = MONO_IMAGE_OK;
++	// Both full and offline packs derive the profile root from Assembly.Location.
++	// Disk-open resolves /data/user/0 to /data/data in the app namespace. Give
++	// the replaceable entry a named snapshot with the launcher's exact path.
++	if (path.ends_with("/STS2Mobile.dll")) {
++		Vector<uint8_t> data = FileAccess::get_file_as_bytes(path);
++		ERR_FAIL_COND_V(data.is_empty(), nullptr);
++		CharString location = path.utf8();
++		MonoImage *image = mono_image_open_from_data_with_name(reinterpret_cast<char *>(data.ptrw()), data.size(), true, &status, false, location.get_data());
++		ERR_FAIL_NULL_V(image, nullptr);
++		MonoAssembly *assembly = mono_assembly_load_from_full(image, location.get_data(), &status, false);
++		mono_image_close(image);
++		return assembly;
++	}
++	// Mono owns the game and BCL file mappings. A miss (including a satellite
++	// assembly) must allow other hooks.
++	return mono_assembly_open(path.utf8().get_data(), &status);
++}
+ 
+-	MonoImage *image = mono_image_open_from_data_with_name(
+-			reinterpret_cast<char *>(data.ptrw()), data.size(),
+-			/*need_copy*/ true,
+-			&status,
+-			ref_only,
+-			assembly_name.utf8().get_data());
+-
+-	ERR_FAIL_COND_V_MSG(status != MONO_IMAGE_OK || image == nullptr, nullptr, ".NET: Failed to open assembly image.");
+-
+-	status = MONO_IMAGE_OK;
+-
+-	MonoAssembly *assembly = mono_assembly_load_from_full(
+-			image, assembly_name.utf8().get_data(),
+-			&status,
+-			ref_only);
+-
+-	ERR_FAIL_COND_V_MSG(status != MONO_IMAGE_OK || assembly == nullptr, nullptr, ".NET: Failed to load assembly from image.");
+-
+-	return assembly;
++bool bootstrap_without_project(void *p_handle, GDMonoCache::ManagedCallbacks *p_callbacks, const void **p_funcs, int32_t p_size) {
++	return compat_bootstrap(p_handle, p_callbacks, p_funcs, p_size) == 1;
+ }
+ #endif
+ 
+@@ -578,11 +580,7 @@ godot_plugins_initialize_fn initialize_coreclr_and_godot_plugins(bool &r_runtime
+ 	String assembly_name = Path::get_csharp_project_name();
+ 
+ #ifdef ANDROID_ENABLED
+-	// Android requires installing a preload hook to load assemblies from inside the APK,
+-	// other platforms can find the assemblies with the default lookup.
+-	if (mono_install_assembly_preload_hook != nullptr) {
+-		mono_install_assembly_preload_hook(&load_assembly_from_pck, nullptr);
+-	}
++	mono_install_assembly_preload_hook(&load_published_assembly, nullptr);
+ #endif
+ 
+ 	void *coreclr_handle = nullptr;
+@@ -594,6 +592,21 @@ godot_plugins_initialize_fn initialize_coreclr_and_godot_plugins(bool &r_runtime
+ 
+ 	print_verbose(".NET: CoreCLR initialized");
+ 
++#ifdef ANDROID_ENABLED
++	const String publish = GodotSharpDirs::get_api_assemblies_dir();
++	// Only the launcher's staged entry is authoritative. With compatibility
++	// disabled the game still initializes its own bridge and registers scripts.
++	if (FileAccess::exists(publish.path_join("STS2Mobile.dll"))) {
++		rc = coreclr_create_delegate(coreclr_handle, domain_id, "STS2Mobile", "STS2Mobile.ModEntry", "Apply", (void **)&compat_apply);
++		ERR_FAIL_COND_V_MSG(rc != 0 || !compat_apply, nullptr, "Could not bind mobile compatibility entry point.");
++		if (!FileAccess::exists(publish.path_join(assembly_name + ".dll"))) {
++			rc = coreclr_create_delegate(coreclr_handle, domain_id, "STS2Mobile", "STS2Mobile.ModEntry", "InitializeGodotSharp", (void **)&compat_bootstrap);
++			ERR_FAIL_COND_V_MSG(rc != 0 || !compat_bootstrap, nullptr, "Could not bind mobile bootstrap.");
++			return &bootstrap_without_project;
++		}
++	}
++#endif
++
+ 	coreclr_create_delegate(coreclr_handle, domain_id,
+ 			assembly_name.utf8().get_data(),
+ 			"GodotPlugins.Game.Main",
+@@ -707,6 +720,13 @@ void GDMono::initialize() {
+ 
+ 	_on_core_api_assembly_loaded();
+ 
++#if defined(ANDROID_ENABLED) && !defined(TOOLS_ENABLED)
++	if (compat_apply) {
++		compat_apply();
++	}
++	print_line("Android native performance: file-backed Mono, compat=", compat_apply != nullptr);
++#endif
++
+ #ifdef TOOLS_ENABLED
+ 	_try_load_project_assembly();
+ #endif
+diff --git a/platform/android/java_godot_io_wrapper.cpp b/platform/android/java_godot_io_wrapper.cpp
+index 1d0f6da..4ed6c21 100644
+--- a/platform/android/java_godot_io_wrapper.cpp
++++ b/platform/android/java_godot_io_wrapper.cpp
+@@ -55,7 +55,6 @@ GodotIOJavaWrapper::GodotIOJavaWrapper(JNIEnv *p_env, jobject p_godot_io_instanc
+ 		_get_data_dir = p_env->GetMethodID(cls, "getDataDir", "()Ljava/lang/String;");
+ 		_get_display_cutouts = p_env->GetMethodID(cls, "getDisplayCutouts", "()[I"),
+ 		_get_display_safe_area = p_env->GetMethodID(cls, "getDisplaySafeArea", "()[I"),
+-		_get_locale = p_env->GetMethodID(cls, "getLocale", "()Ljava/lang/String;");
+ 		_get_model = p_env->GetMethodID(cls, "getModel", "()Ljava/lang/String;");
+ 		_get_screen_DPI = p_env->GetMethodID(cls, "getScreenDPI", "()I");
+ 		_get_scaled_density = p_env->GetMethodID(cls, "getScaledDensity", "()F");
+@@ -130,14 +129,20 @@ String GodotIOJavaWrapper::get_user_data_dir(const String &p_user_dir) {
+ }
+ 
+ String GodotIOJavaWrapper::get_locale() {
+-	if (_get_locale) {
+-		JNIEnv *env = get_jni_env();
+-		ERR_FAIL_NULL_V(env, String());
+-		jstring s = (jstring)env->CallObjectMethod(godot_io_instance, _get_locale);
+-		return jstring_to_string(s, env);
+-	} else {
+-		return String();
+-	}
++	// GodotIO uses Locale.toString() (e.g. zh_CN_#Hans). Use the platform's
++	// language tag instead, preserving script and region in Godot order.
++	JNIEnv *env = get_jni_env();
++	ERR_FAIL_NULL_V(env, String());
++	jclass cls_locale = env->FindClass("java/util/Locale");
++	jmethodID get_default = env->GetStaticMethodID(cls_locale, "getDefault", "()Ljava/util/Locale;");
++	jmethodID to_tag = env->GetMethodID(cls_locale, "toLanguageTag", "()Ljava/lang/String;");
++	jobject locale = env->CallStaticObjectMethod(cls_locale, get_default);
++	jstring tag = (jstring)env->CallObjectMethod(locale, to_tag);
++	String result = jstring_to_string(tag, env).replace("-", "_");
++	env->DeleteLocalRef(tag);
++	env->DeleteLocalRef(locale);
++	env->DeleteLocalRef(cls_locale);
++	return result;
+ }
+ 
+ String GodotIOJavaWrapper::get_model() {
+diff --git a/platform/android/java_godot_io_wrapper.h b/platform/android/java_godot_io_wrapper.h
+index 6fe8e05..8f1960c 100644
+--- a/platform/android/java_godot_io_wrapper.h
++++ b/platform/android/java_godot_io_wrapper.h
+@@ -51,7 +51,6 @@ private:
+ 	jmethodID _get_display_cutouts = 0;
+ 	jmethodID _get_display_rotation = 0;
+ 	jmethodID _get_display_safe_area = 0;
+-	jmethodID _get_locale = 0;
+ 	jmethodID _get_model = 0;
+ 	jmethodID _get_screen_DPI = 0;
+ 	jmethodID _get_scaled_density = 0;
+diff --git a/platform/android/os_android.cpp b/platform/android/os_android.cpp
+index 2f495b1..083838a 100644
+--- a/platform/android/os_android.cpp
++++ b/platform/android/os_android.cpp
+@@ -697,7 +697,9 @@ String OS_Android::get_user_data_dir(const String &p_user_dir) const {
+ 
+ 	String data_dir = godot_io_java->get_user_data_dir(p_user_dir);
+ 	if (!data_dir.is_empty()) {
+-		data_dir_cache = _remove_symlink(data_dir);
++		// Keep getFilesDir() spelling: getcwd() can turn /data/user/0 into
++		// /data/data and break relative paths from the launcher's profile.
++		data_dir_cache = data_dir;
+ 		return data_dir_cache;
+ 	}
+ 	return ".";
+diff --git a/scu_builders.py b/scu_builders.py
+index 0a98d85..5dc409b 100644
+--- a/scu_builders.py
++++ b/scu_builders.py
+@@ -287,7 +287,7 @@ def generate_scu_files(max_includes_per_scu):
+     process_folder(["drivers/png"])
+ 
+     process_folder(["drivers/gles3/effects"])
+-    process_folder(["drivers/gles3/storage"])
++    # Keep GLES3::Texture imports separate from scene/resources/texture.h.
+ 
+     process_folder(["editor"], [], 32)
+     process_folder(["editor/animation"])

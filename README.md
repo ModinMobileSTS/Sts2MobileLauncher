@@ -24,6 +24,8 @@
 
 **Performance test branch** (`com.megacrit.sts2re.perf`): install alongside the normal app, import your own game and use the local full pack (`COMPAT_PACK_BUILD_MODE=matrix tools/package/build_importer_apk.sh`). New settings target 120 FPS without lowering resolution, effects or animation quality. The main menu and interactive map can drop to 24 FPS after five seconds without input. Existing FPS limits remain in force on wake. Combat code warmup trades startup work for fewer first-use stalls. On supported kernels, cold Simplified Chinese font data can move to swap without reducing text quality. This reduces residency, not the size of the data. A 120 Hz display and a 120 FPS cap do not guarantee 120 presented frames/s. [Device benchmark](doc/build/adb-automation-debugging.md#gameplay-benchmark).
 
+Optional [source-built Android engine and runtime](doc/build/building-and-packaging.md#native-perf) for this branch: [Godot 4.5.1](https://github.com/godotengine/godot/tree/4.5.1-stable), [Swappy](https://github.com/godotengine/godot-swappy) and [Mono 9.0.7](https://github.com/dotnet/runtime/tree/v9.0.7). Keep the signed template-based test APK as a rollback. These experimental builds use the same graphics settings and require the original managed libraries. Third-party mods may behave differently on upstream Mono.
+
 ## Screenshots
 
 <p align="center">

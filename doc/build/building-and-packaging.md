@@ -146,6 +146,38 @@ tools/android/sync-runtime-from-references.sh
 
 FMOD 下载地址、参考目录布局和 SHA-256 见 [§4.4 FMOD Android 构建输入](#44-fmod-android-构建输入)。
 
+<a id="native-perf"></a>
+### 性能工作树：从源码构建 Godot 和 Mono
+
+只用于 `perf/android-120`、独立应用 `com.megacrit.sts2re.perf` 的 ARM64 `assembleMonoRelease`。仍需本章的完整参考模板、GodotSharp、.NET 9.0.7 BCL、插件和 matrix 引用。使用 Linux x86-64、NDK 28.1.13356709、SCons 4.8.1、CMake 3.28、Ninja、Python 3、Git、curl 和 unzip。源码放在仓库外的专用目录，不复用日常开发 checkout。首次执行：
+
+```bash
+export STS2_NATIVE_ROOT="$(realpath -m ../s2_native120)"
+mkdir -p "$STS2_NATIVE_ROOT"
+git clone --depth 1 --branch 4.5.1-stable https://github.com/godotengine/godot.git "$STS2_NATIVE_ROOT/godot"
+git clone --depth 1 --branch v9.0.7 https://github.com/dotnet/runtime.git "$STS2_NATIVE_ROOT/runtime"
+python3 -m venv "$STS2_NATIVE_ROOT/env"
+"$STS2_NATIVE_ROOT/env/bin/pip" install scons==4.8.1
+```
+
+在性能工作树根目录构建。先留一份同签名模板包，再做原生替换：
+
+```bash
+export PATH="$STS2_NATIVE_ROOT/env/bin:$PATH" COMPAT_PACK_BUILD_MODE=matrix
+source tools/android/env-from-s2.sh
+STS2_NATIVE_MODE=template tools/package/build_importer_apk.sh
+cp dist/sts2-re-importer.apk dist/sts2-re-perf-template.apk
+tools/android/native/build-godot.sh "$STS2_NATIVE_ROOT"
+bash tools/android/native/build-mono.sh "$STS2_NATIVE_ROOT"
+STS2_NATIVE_MODE=full tools/package/build_importer_apk.sh
+```
+
+`godot` 模式仅替换引擎，`full` 另替换 Mono 和四个配套组件。`template`（默认）重跑同步即恢复原模板。三者均复用相同的 Java 输入适配、兼容包选择、BCL 和图形设置。用 `adb install -r dist/sts2-re-perf-template.apk` 回滚，不清数据或卸载主应用。**不要**同时启用 `MONO_MEMORY_STATS_FIX=1`。只用可信本机构建目录；配方与库的 SHA-256 用于发现陈旧或混用产物，不是远端签名。升级配方后需从对应干净版本重新应用补丁。输出不入库。
+
+- Godot `f62fdbde15035c5576dad93e586201f4d41ef0cb`，按固定 SHA 获取 Swappy。仅修改 release AAR 内的引擎与许可声明；保留模板 Java、C++ 运行库和原插件。GLES 3.1 及以上复用画布顶点布局，3.0 仍逐批指定指针；缓存只在当前绘制批次范围内有效，繁忙缓冲区可换存储，可能增加瞬时显存。既不降渲染分辨率也不删特效。普通游戏节点缓存缺失的通知处理器，保留销毁回调。Mono 直接打开启动器已准备的程序集文件；更新改用临时文件原子替换，避免截断旧映射。
+- 游戏和 BCL 使用文件映射，只有可替换的兼容入口 `STS2Mobile.dll` 使用带原始路径的内存快照。`Assembly.Location` 与 `getFilesDir()` 必须和启动配置的路径拼写一致，避免 `/data/user/0` 与 `/data/data` 指向同一目录时误用全局存档。系统语言使用 `Locale.toLanguageTag()`，保留文字和地区。真机检查简中环境能进入菜单，隔离配置的存档只写到该配置下，不能有 `Account root is outside` 或 `CultureNotFoundException`。
+- Mono `3c298d9f00936d651cc47d221762474e25277672`，按需分配 JIT 临时表、优化 SGen 脏卡扫描；物理总量按总页数计算，不改堆上限。Harmony 生成的程序集访问受保护成员和嵌套类型时，按 `IgnoresAccessChecksTo` 指定的目标程序集执行，与私有成员一致；没有关闭全局访问检查，不能据此保证依赖旧定制 VM 的第三方 MOD 兼容。升级引擎/运行时后跑 `CompatLaunchReadinessTest`、`AndroidRuntimeEnvironmentTest`，按[实战基准](adb-automation-debugging.md#gameplay-benchmark)对比冷启动、原画质出牌、帧尾、放电整机功率、进程 RSS 与换出量，并实测无 MOD 菜单和触摸唤醒。
+
 ### 4.1 实验性 Mono 内存总量修复（默认关闭）
 
 部分 MOD（例如 Combat Solver）使用 `GC.GetGCMemoryInfo()` 计算内存条。当前 Ekyso 定制 Mono 9.0.7.0 的 `mono_determine_physical_ram_size()` 最终以空闲页计算总量，可能把启动时空闲内存误报为 GC 可用总量。匹配该定制运行库的完整源码/构建配置尚未获得，因此这里不是源码重建，而是经明确授权的最小二进制实验修复。

@@ -17,6 +17,17 @@ FMOD_SHIM_SRC="$ROOT/tools/android/fmod-shim/org/fmod/FMOD.java"
 LOCAL_JAVAC="${JAVA_HOME:-}/bin/javac"
 ANDROID_JAR="${ANDROID_HOME:-}/platforms/android-35/android.jar"
 MONO_MEMORY_STATS_FIX="$(sts2_config_value MONO_MEMORY_STATS_FIX runtime.mono_memory_stats_fix 0)"
+NATIVE_MODE="${STS2_NATIVE_MODE:-template}"
+case "$NATIVE_MODE" in
+  template) ;;
+  godot|full)
+    sts2_require_dir "${STS2_NATIVE_ROOT:?set STS2_NATIVE_ROOT to the private native build directory}/out" 'native outputs'
+    [[ "$(sts2_config_value GRADLE_TASK android.gradle.task assembleMonoRelease)" == assembleMonoRelease ]] || {
+      echo 'Custom native libraries are built for assembleMonoRelease only' >&2; exit 1; }
+    [[ "$MONO_MEMORY_STATS_FIX" == 0 ]] || { echo 'Do not mix the template Mono experiment with a native build' >&2; exit 1; }
+    ;;
+  *) echo 'STS2_NATIVE_MODE must be template, godot or full' >&2; exit 1 ;;
+esac
 
 # Keep the original runtime as the default. Unknown values must not silently
 # produce an APK that was expected to contain the experimental repair.
@@ -184,5 +195,11 @@ PYEOF
 patch_fmod_aar "$ANDROID_DST/libs/debug/fmod-release.aar"
 patch_fmod_aar "$ANDROID_DST/libs/release/fmod-release.aar"
 printf 'Staged FMOD 2.03.06 Android runtime from %s\n' "$FMOD_ANDROID_LIBS_DIR"
+
+# First validate the unchanged reference pair and patch the staged Java/BCL assets.
+# Only the release ARM64 artifacts may then be replaced by the local source build.
+if [[ "$NATIVE_MODE" != template ]]; then
+  python3 "$ROOT/tools/android/native/stage-runtime.py" "$STS2_NATIVE_ROOT/out" "$NATIVE_MODE"
+fi
 
 printf 'Synced runtime artifacts from %s to %s\n' "$ANDROID_SRC" "$ANDROID_DST"
