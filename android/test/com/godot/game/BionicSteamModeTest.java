@@ -26,12 +26,14 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.LooperMode;
 import org.robolectric.shadows.ShadowDialog;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
@@ -56,6 +58,37 @@ public class BionicSteamModeTest {
 		if (dialog != null) dialog.dismiss();
 		auth.edit().clear().commit();
 		ExtraSettingsPreferences.setBionicSteamId(context, null);
+	}
+
+	@Test public void firstToggleOffersDownloadBeforeLoginAndCancelAllowsAnotherAttempt() throws Exception {
+		GameSettingsActivity activity = Robolectric.buildActivity(GameSettingsActivity.class).get();
+		activity.setTheme(R.style.Theme_Sts2ExtraSettings);
+		Field resumed = GameSettingsActivity.class.getDeclaredField("resumed");
+		resumed.setAccessible(true);
+		resumed.setBoolean(activity, true);
+		MaterialSwitch control = systemSwitch(activity, new ExtraSettingsRepository(context));
+		for (int attempt = 0; attempt < 2; attempt++) {
+			if (attempt == 1) login(FIRST, token(FIRST, Long.MAX_VALUE));
+			Dialog previous = ShadowDialog.getLatestDialog();
+			control.performClick();
+			long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+			while (ShadowDialog.getLatestDialog() == previous && System.nanoTime() < deadline) {
+				shadowOf(Looper.getMainLooper()).idle();
+				Thread.sleep(5);
+			}
+			AlertDialog prompt = (AlertDialog) ShadowDialog.getLatestDialog();
+			assertNotSame(previous, prompt);
+			assertTrue(prompt.isShowing());
+			String message = ((android.widget.TextView) prompt.findViewById(android.R.id.message)).getText().toString();
+			assertTrue(message.contains("downloads.gamenative.app"));
+			assertFalse(message.contains(FIRST));
+			assertEquals(activity.getString(R.string.compat_online_download), prompt.getButton(DialogInterface.BUTTON_POSITIVE).getText().toString());
+			prompt.getButton(DialogInterface.BUTTON_NEGATIVE).performClick();
+			shadowOf(Looper.getMainLooper()).idle();
+			assertFalse(prompt.isShowing());
+			assertFalse(control.isChecked());
+			assertNull(ExtraSettingsPreferences.getBionicSteamId(context));
+		}
 	}
 
 	@Test public void cancellingConsentAndDisablingSteamLeaveTheSavedLocalPatchUntouched() throws Exception {

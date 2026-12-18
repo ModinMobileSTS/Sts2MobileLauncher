@@ -3,6 +3,7 @@ package com.godot.game;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.net.Uri;
+import android.os.CancellationSignal;
 import android.system.OsConstants;
 
 import org.bouncycastle.util.encoders.Hex;
@@ -17,12 +18,23 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongConsumer;
+
+import okhttp3.Call;
+import okhttp3.CookieJar;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 
 /** Fixed Android arm64 client build. Only verified libraries ever leave the private staging tree. */
 final class BionicSteamRuntime {
 	private static final String BUILD = "steam-androidarm64-20260709";
 	private static final String ARCHIVE_SHA256 = "791f676ffa0fbe49d3ed3095399a9ad7bdba9374b2212f427c92091acb2fc3d6";
-	private static final long ARCHIVE_BYTES = 13_576_200;
+	static final long ARCHIVE_BYTES = 13_576_200;
+	private static final String ARCHIVE_NAME = BUILD + ".tzst";
+	private static final String ARCHIVE_URL = "https://downloads.gamenative.app/" + ARCHIVE_NAME;
 	private static final String STEAMWORKS_SHA256 = "e1cd0bf2436cefbb8bfcfcc1cea0587e5b9c740769e8340f7b9e9de72785fcf0";
 	private static final int BUFFER_SIZE = 64 * 1024;
 
@@ -37,45 +49,90 @@ final class BionicSteamRuntime {
 
 	private BionicSteamRuntime() {}
 
-	static synchronized void install(Context context, Uri uri) throws BionicSteamMode.Failure {
+	// Lazy, independent of Steam Center, Workshop routing and account credentials.
+	private static final class Download {
+		static final OkHttpClient CLIENT = new OkHttpClient.Builder()
+			.cookieJar(CookieJar.NO_COOKIES)
+			.followRedirects(false)
+			.connectTimeout(20, TimeUnit.SECONDS)
+			.readTimeout(45, TimeUnit.SECONDS)
+			.callTimeout(5, TimeUnit.MINUTES)
+			.build();
+	}
+
+	static void downloadAndInstall(Context context, CancellationSignal cancel, LongConsumer progress) throws BionicSteamMode.Failure {
+		downloadAndInstall(context, Download.CLIENT, cancel, progress);
+	}
+
+	static void downloadAndInstall(Context context, Call.Factory client, CancellationSignal cancel, LongConsumer progress)
+			throws BionicSteamMode.Failure {
+		cancel.throwIfCanceled();
+		Call call = client.newCall(new Request.Builder().url(ARCHIVE_URL).header("Accept-Encoding", "identity").build());
+		cancel.setOnCancelListener(call::cancel);
+		try (Response response = call.execute()) {
+			cancel.throwIfCanceled();
+			ResponseBody body = response.body();
+			String encoding = response.header("Content-Encoding");
+			if (response.code() != 200 || body == null || (encoding != null && !"identity".equalsIgnoreCase(encoding))
+					|| (body.contentLength() != -1 && body.contentLength() != ARCHIVE_BYTES)) {
+				throw new IOException("Unexpected Steam archive response");
+			}
+			install(context, body.byteStream(), cancel, progress);
+		} catch (IOException | IllegalArgumentException | SecurityException | UnsatisfiedLinkError error) {
+			cancel.throwIfCanceled();
+			throw new BionicSteamMode.Failure(context, R.string.bionic_steam_download_failed);
+		} finally {
+			cancel.setOnCancelListener(null);
+		}
+	}
+
+	static void install(Context context, Uri uri) throws BionicSteamMode.Failure {
 		if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
 			throw new BionicSteamMode.Failure(context, R.string.bionic_steam_import_failed);
 		}
-		File root = context.getNoBackupFilesDir();
-		File stage = new File(root, ".steam-import");
-		try {
-			ExtraSettingsRepository.deleteTreeNoFollow(stage);
-			if (!stage.mkdir()) throw new IOException("Cannot create Steam staging directory");
-			try {
-				File archive = new File(stage, BUILD + ".tzst");
-				try (InputStream input = context.getContentResolver().openInputStream(uri);
-						FileOutputStream copy = new FileOutputStream(archive)) {
-					if (input == null || !matches(input, copy, ARCHIVE_BYTES, ARCHIVE_SHA256, new byte[BUFFER_SIZE])) {
-						throw new IOException("Wrong Steam archive");
-					}
-				}
-				// A valid install is immutable. Do not replace it under a running client.
-				File live = new File(root, BUILD);
-				if (verified(live)) return;
-				Set<String> entries = new HashSet<>();
-				for (Library library : LIBRARIES) entries.add("usr/lib/" + library.name());
-				ArchiveExtractor.extract(archive, stage, null, null, entries);
-				File ready = new File(stage, "usr/lib");
-				for (Library library : LIBRARIES) {
-					if (!new File(ready, library.name()).setReadOnly()) throw new IOException("Cannot protect Steam component");
-				}
-				if (!verified(ready)) throw new IOException("Wrong Steam components");
-				// Only invalid remnants can be displaced. A single same-filesystem rename publishes all five.
-				if (ModInstallStore.modeNoFollow(live) != 0 && !live.renameTo(new File(stage, "invalid"))) {
-					throw new IOException("Cannot move invalid Steam install");
-				}
-				if (!ready.renameTo(live)) throw new IOException("Cannot publish Steam install");
-			} finally {
-				ExtraSettingsRepository.deleteTreeNoFollow(stage);
-			}
+		try (InputStream input = context.getContentResolver().openInputStream(uri)) {
+			if (input == null) throw new IOException("Cannot open Steam archive");
+			install(context, input, new CancellationSignal(), null);
 		} catch (IOException | IllegalArgumentException | SecurityException | UnsatisfiedLinkError error) {
 			// A provider exception may include its URI or other private information.
 			throw new BionicSteamMode.Failure(context, R.string.bionic_steam_import_failed);
+		}
+	}
+
+	private static synchronized void install(Context context, InputStream input, CancellationSignal cancel, LongConsumer progress)
+			throws IOException {
+		cancel.throwIfCanceled();
+		File root = context.getNoBackupFilesDir();
+		File stage = new File(root, ".steam-import");
+		ExtraSettingsRepository.deleteTreeNoFollow(stage);
+		if (!stage.mkdir()) throw new IOException("Cannot create Steam staging directory");
+		try {
+			File archive = new File(stage, ARCHIVE_NAME);
+			try (FileOutputStream copy = new FileOutputStream(archive)) {
+				if (!matches(input, copy, ARCHIVE_BYTES, ARCHIVE_SHA256, new byte[BUFFER_SIZE], progress)) {
+					throw new IOException("Wrong Steam archive");
+				}
+			}
+			cancel.throwIfCanceled();
+			// A valid install is immutable. Do not replace it under a running client.
+			File live = new File(root, BUILD);
+			if (verified(live)) return;
+			Set<String> entries = new HashSet<>();
+			for (Library library : LIBRARIES) entries.add("usr/lib/" + library.name());
+			ArchiveExtractor.extract(archive, stage, null, cancel::throwIfCanceled, entries);
+			File ready = new File(stage, "usr/lib");
+			for (Library library : LIBRARIES) {
+				if (!new File(ready, library.name()).setReadOnly()) throw new IOException("Cannot protect Steam component");
+			}
+			if (!verified(ready)) throw new IOException("Wrong Steam components");
+			cancel.throwIfCanceled();
+			// Only invalid remnants can be displaced. A single same-filesystem rename publishes all five.
+			if (ModInstallStore.modeNoFollow(live) != 0 && !live.renameTo(new File(stage, "invalid"))) {
+				throw new IOException("Cannot move invalid Steam install");
+			}
+			if (!ready.renameTo(live)) throw new IOException("Cannot publish Steam install");
+		} finally {
+			ExtraSettingsRepository.deleteTreeNoFollow(stage);
 		}
 	}
 
@@ -98,7 +155,7 @@ final class BionicSteamRuntime {
 			File file = new File(directory, library.name());
 			if (!OsConstants.S_ISREG(ModInstallStore.modeNoFollow(file)) || file.length() != library.length()) return false;
 			try (InputStream input = new FileInputStream(file)) {
-				if (!matches(input, null, library.length(), library.sha256(), buffer)) return false;
+				if (!matches(input, null, library.length(), library.sha256(), buffer, null)) return false;
 			}
 		}
 		return true;
@@ -109,7 +166,7 @@ final class BionicSteamRuntime {
 		try {
 			if (OsConstants.S_ISREG(ModInstallStore.modeNoFollow(wrapper))) {
 				try (InputStream input = new FileInputStream(wrapper)) {
-					if (matches(input, null, wrapper.length(), STEAMWORKS_SHA256, new byte[BUFFER_SIZE])) return;
+					if (matches(input, null, wrapper.length(), STEAMWORKS_SHA256, new byte[BUFFER_SIZE], null)) return;
 				}
 			}
 		} catch (IOException | SecurityException unreadable) {
@@ -118,7 +175,9 @@ final class BionicSteamRuntime {
 		throw new BionicSteamMode.Failure(context, R.string.bionic_steam_need_wrapper);
 	}
 
-	private static boolean matches(InputStream input, OutputStream copy, long remaining, String expected, byte[] buffer) throws IOException {
+	private static boolean matches(InputStream input, OutputStream copy, long length, String expected, byte[] buffer,
+			LongConsumer progress) throws IOException {
+		long remaining = length;
 		MessageDigest digest;
 		try {
 			digest = MessageDigest.getInstance("SHA-256");
@@ -131,6 +190,7 @@ final class BionicSteamRuntime {
 			remaining -= count;
 			digest.update(buffer, 0, count);
 			if (copy != null) copy.write(buffer, 0, count);
+			if (progress != null) progress.accept(length - remaining);
 		}
 		return remaining == 0 && expected.equals(Hex.toHexString(digest.digest()));
 	}

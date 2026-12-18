@@ -3,6 +3,8 @@ package com.godot.game;
 import android.app.Application;
 import android.content.Context;
 import android.net.Uri;
+import android.os.CancellationSignal;
+import android.os.OperationCanceledException;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -17,7 +19,16 @@ import java.io.InputStream;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
+import okhttp3.Call;
+import okhttp3.ResponseBody;
+import okio.Buffer;
+import okio.Okio;
+
+import static com.godot.game.CompatPackReleaseSecurityTest.StubTransport;
+import static com.godot.game.CompatPackReleaseSecurityTest.response;
 import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 
@@ -65,6 +76,62 @@ public class BionicSteamRuntimeTest {
 		shadowOf(context.getContentResolver()).registerInputStream(uri, oversized);
 		assertEquals(R.string.bionic_steam_import_failed,
 			assertThrows(BionicSteamMode.Failure.class, () -> BionicSteamRuntime.install(context, uri)).reason);
+		assertFalse(live.exists());
+	}
+
+	@Test public void tamperedDownloadOfExpectedSizeCannotReplaceExistingComponents() throws Exception {
+		Files.createDirectories(live.toPath());
+		File sentinel = new File(live, "libsteamclient.so");
+		Files.write(sentinel.toPath(), new byte[] {1, 2, 3});
+		File invalid = new File(context.getCacheDir(), "invalid.tzst");
+		try (RandomAccessFile file = new RandomAccessFile(invalid, "rw")) {
+			file.setLength(BionicSteamRuntime.ARCHIVE_BYTES);
+		}
+		StubTransport transport = new StubTransport();
+		transport.add((request, call) -> response(request, 200, new byte[0])
+			.body(ResponseBody.create(Okio.buffer(Okio.source(invalid)), null, -1)).build());
+		AtomicLong received = new AtomicLong();
+		BionicSteamMode.Failure failure = assertThrows(BionicSteamMode.Failure.class, () ->
+			BionicSteamRuntime.downloadAndInstall(context, transport.client, new CancellationSignal(), received::set));
+		assertEquals(R.string.bionic_steam_download_failed, failure.reason);
+		assertEquals(invalid.length(), received.get());
+		assertArrayEquals(new byte[] {1, 2, 3}, Files.readAllBytes(sentinel.toPath()));
+		assertFalse(new File(root, ".steam-import").exists());
+		assertNull(ExtraSettingsPreferences.getBionicSteamId(context));
+	}
+
+	@Test public void cancellingDuringDownloadCancelsTheCallAndDiscardsPartialData() {
+		StubTransport transport = new StubTransport();
+		AtomicReference<Call> requestCall = new AtomicReference<>();
+		transport.add((request, call) -> {
+			requestCall.set(call);
+			return response(request, 200, new byte[0]).body(ResponseBody.create(new Buffer().writeByte(1), null, -1)).build();
+		});
+		CancellationSignal cancel = new CancellationSignal();
+		assertThrows(OperationCanceledException.class, () -> BionicSteamRuntime.downloadAndInstall(context,
+			transport.client, cancel, received -> cancel.cancel()));
+		assertTrue(requestCall.get().isCanceled());
+		assertFalse(new File(root, ".steam-import").exists());
+		assertFalse(live.exists());
+		assertNull(ExtraSettingsPreferences.getBionicSteamId(context));
+	}
+
+	@Test public void rejectedHttpResponsesDoNotStartInstallationOrTransmitAccountDetails() {
+		StubTransport transport = new StubTransport();
+		transport.add((request, call) -> response(request, 302, new byte[0]).header("Location", "http://untrusted.invalid/file").build());
+		transport.reply(200, new byte[] {1});
+		ExtraSettingsPreferences.setBionicSteamId(context, "76561198000000001");
+		for (int i = 0; i < 2; i++) {
+			assertEquals(R.string.bionic_steam_download_failed, assertThrows(BionicSteamMode.Failure.class, () ->
+				BionicSteamRuntime.downloadAndInstall(context, transport.client, new CancellationSignal(),
+					bytes -> fail("Rejected response must not be staged"))).reason);
+		}
+		assertEquals(2, transport.requests.size());
+		for (okhttp3.Request request : transport.requests) {
+			assertEquals("https://downloads.gamenative.app/steam-androidarm64-20260709.tzst", request.url().toString());
+			assertNull(request.header("Authorization"));
+			assertNull(request.header("Cookie"));
+		}
 		assertFalse(live.exists());
 	}
 

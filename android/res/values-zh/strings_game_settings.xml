@@ -337,7 +337,11 @@
     <string name="bionic_steam_title">原版 Steam 联机（仅供测试）</string>
     <string name="bionic_steam_help">本设备默认使用本地联机。开启后使用 Steam 中心账号，暂停本地联机补丁并保留其设置。切换后请完全退出并重启游戏。</string>
     <string name="bionic_steam_import">导入 Steam 原生组件</string>
-    <string name="bionic_steam_import_help">请自行准备本机文件 steam-androidarm64-20260709.tzst。导入只会校验并安装组件，不会登录或自动开启联机。</string>
+    <string name="bionic_steam_import_help">首次开启时可直接下载组件。已有 steam-androidarm64-20260709.tzst？也可以从本机导入，无需解压。</string>
+    <string name="bionic_steam_download_title">下载 Steam 原生组件？</string>
+    <string name="bionic_steam_download_prompt">原版 Steam 联机需要额外组件（%1$s）。启动器将从第三方站点 GameNative（downloads.gamenative.app）下载，校验通过后安装。\n\n下载不会发送 Steam 登录凭据。安装后仍需单独授权账号才能开启联机。</string>
+    <string name="bionic_steam_downloading">正在下载 Steam 原生组件</string>
+    <string name="bionic_steam_download_failed">未能下载、校验或安装 Steam 原生组件。请检查网络和剩余空间后重试，或取消后选择“导入 Steam 原生组件”。</string>
     <string name="bionic_steam_consent">仅供测试。是否授权游戏在每次启动时，使用 Steam 中心账号（SteamID：%1$s）的已保存登录凭据登录 Steam？该账号须拥有本游戏，登录可能中断其他设备上的会话。Steam 可能显示在线状态和游戏活动，好友可看到房间。换号后需重新授权。\n\n第三方 MOD 和原生组件与游戏在同一进程运行，可能读取登录凭据、危及账号安全。请只使用可信来源的内容。\n\n需要已校验的组件和支持此模式的新版完整兼容包。失败时不会自动切回本地联机。可随时关闭开关，完全退出并重启游戏后生效。</string>
     <string name="bionic_steam_authorize">授权并启用</string>
     <string name="bionic_steam_enabled">已授权原版 Steam 联机，重启游戏后生效。</string>
@@ -348,7 +352,7 @@
     <string name="bionic_steam_import_failed">无法校验或安装组件。请确认空间足够，并选择完整、未经修改的 steam-androidarm64-20260709.tzst。</string>
     <string name="bionic_steam_need_login">请先在 Steam 中心登录拥有本游戏的账号。登录凭据缺失、无效或过期时需重新登录。</string>
     <string name="bionic_steam_changed">当前账号未获授权或联机模式已更改。请在“设置 → 系统”关闭原版 Steam 联机，再为当前账号重新授权，或保留本地联机。</string>
-    <string name="bionic_steam_need_runtime">Steam 组件缺失或未通过校验。请在“设置 → 系统”导入 steam-androidarm64-20260709.tzst，或切回本地联机。</string>
+    <string name="bionic_steam_need_runtime">Steam 组件缺失或未通过校验。请在“设置 → 系统”关闭再开启原版 Steam 联机以重新下载，也可从本机导入组件或切回本地联机。</string>
     <string name="bionic_steam_need_compat">请启用并选择与游戏版本匹配、支持原版 Steam 联机的新版完整兼容包。旧版或离线兜底包不支持此模式，也可切回本地联机。</string>
     <string name="bionic_steam_need_wrapper">游戏的 Steamworks.NET.dll 缺失或版本不受支持。请重新导入受支持的 Windows 版游戏，或切回本地联机。</string>
     <string name="bionic_steam_starting">Steam 联机：正在登录…</string>

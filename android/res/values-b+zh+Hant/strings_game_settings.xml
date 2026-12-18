@@ -337,7 +337,11 @@
     <string name="bionic_steam_title">原版 Steam 連線（僅供測試）</string>
     <string name="bionic_steam_help">本裝置預設使用區域網路連線。開啟後使用 Steam 中心帳號，暫停區域網路連線補丁並保留其設定。切換後請完全退出並重新啟動遊戲。</string>
     <string name="bionic_steam_import">匯入 Steam 原生元件</string>
-    <string name="bionic_steam_import_help">請自行準備本機檔案 steam-androidarm64-20260709.tzst。匯入只會驗證並安裝元件，不會登入或自動開啟連線。</string>
+    <string name="bionic_steam_import_help">首次開啟時可直接下載元件。已有 steam-androidarm64-20260709.tzst？也可以從本機匯入，無需解壓縮。</string>
+    <string name="bionic_steam_download_title">下載 Steam 原生元件？</string>
+    <string name="bionic_steam_download_prompt">原版 Steam 連線需要額外元件（%1$s）。啟動器將從第三方網站 GameNative（downloads.gamenative.app）下載，通過驗證後安裝。\n\n下載不會傳送 Steam 登入憑證。安裝後仍需另行授權帳號才能開啟連線。</string>
+    <string name="bionic_steam_downloading">正在下載 Steam 原生元件</string>
+    <string name="bionic_steam_download_failed">無法下載、驗證或安裝 Steam 原生元件。請檢查網路和剩餘空間後重試，或取消後選擇「匯入 Steam 原生元件」。</string>
     <string name="bionic_steam_consent">僅供測試。是否授權遊戲在每次啟動時，使用 Steam 中心帳號（SteamID：%1$s）已儲存的登入憑證登入 Steam？此帳號須擁有本遊戲，登入可能中斷其他裝置上的工作階段。Steam 可能顯示上線狀態與遊戲動態，好友可看到房間。更換帳號後需重新授權。\n\n第三方 MOD 和原生元件與遊戲在同一處理程序執行，可能讀取登入憑證、危及帳號安全。請只使用可信來源的內容。\n\n需要已驗證的元件和支援此模式的新版完整相容套件。失敗時不會自動切回區域網路連線。可隨時關閉開關，完全退出並重新啟動遊戲後生效。</string>
     <string name="bionic_steam_authorize">授權並啟用</string>
     <string name="bionic_steam_enabled">已授權原版 Steam 連線，重新啟動遊戲後生效。</string>
@@ -348,7 +352,7 @@
     <string name="bionic_steam_import_failed">無法驗證或安裝元件。請確認空間足夠，並選擇完整、未經修改的 steam-androidarm64-20260709.tzst。</string>
     <string name="bionic_steam_need_login">請先在 Steam 中心登入擁有本遊戲的帳號。登入憑證遺失、無效或過期時需重新登入。</string>
     <string name="bionic_steam_changed">目前帳號未獲授權或連線模式已變更。請在「設定 → 系統」關閉原版 Steam 連線，再為目前帳號重新授權，或保留區域網路連線。</string>
-    <string name="bionic_steam_need_runtime">Steam 元件遺失或未通過驗證。請在「設定 → 系統」匯入 steam-androidarm64-20260709.tzst，或切回區域網路連線。</string>
+    <string name="bionic_steam_need_runtime">Steam 元件遺失或未通過驗證。請在「設定 → 系統」關閉再開啟原版 Steam 連線以重新下載，也可從本機匯入元件或切回區域網路連線。</string>
     <string name="bionic_steam_need_compat">請啟用並選擇與遊戲版本相符、支援原版 Steam 連線的新版完整相容套件。舊版或離線備援套件不支援此模式，也可切回區域網路連線。</string>
     <string name="bionic_steam_need_wrapper">遊戲的 Steamworks.NET.dll 遺失或版本不受支援。請重新匯入受支援的 Windows 版遊戲，或切回區域網路連線。</string>
     <string name="bionic_steam_starting">Steam 連線：正在登入…</string>

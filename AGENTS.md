@@ -392,6 +392,7 @@ tools/git/report-heads.sh
 
 - 原版 Steam 联机实验：测试 APK 使用[独立 matrix family](doc/build/building-and-packaging.md#bionic-steam)，保留 `--force-steam off`。设备开关默认关，授权 SteamID 与一次性启动凭据绑定；`--sts2-bionic-steam` 只由启动器签发，不接受外部指定。仅匹配的 schema 2 full `bionic_steam_api=1` + 锁定 Steamworks.NET 和私有导入的五库可用。不可打包 Valve 原生库或重用其他账号、未通过许可的会话。JNI 全局登录管道与游戏单线程回调管道分开；不得伪造 PC 平台、跳过订阅、用 LAN 伪装或重写消息/握手。legacy 共享源码保持 `BionicSteamApi.cs`、`BionicSteamMultiplayer.cs`、`LanMultiplayerBootstrapPatches.cs` 和 `LanMultiplayerPatches.cs` 一起注入，但 schema 1 不宣称支持。回归 `BionicSteamModeTest`、`BionicSteamRuntimeTest`、`CompatLaunchReadinessTest`；联网仍须用真实手机和同版本 PC 好友双向验证，离线合成回调不能当作公网实测。
 
+- 原版 Steam 联机开关先在后台校验五个库，缺失或损坏时才提示下载，不能用“已提示”偏好替代。用户明确确认后从 `https://downloads.gamenative.app/steam-androidarm64-20260709.tzst` 直接下载，不带 Steam 凭据、不跟随重定向，与本地导入共用固定长度、SHA-256、解压白名单及原子安装。取消和销毁要中止请求；安装不代表授权，之后仍须按 SteamID 明确确认。
 - Steam 原版联机离线回归 `tools/android/test-bionic-steam.sh --matrix` 使用实验 matrix 的各 target、真实游戏程序集与 Godot 4.5.1 .NET。`tools/android/tests/BionicSteam.Tests/pipe.c` 仅模拟 SDK 接口边界，不得放入 APK 或替代原版握手。
 
 ### 8.2 构建入口
