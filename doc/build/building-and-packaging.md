@@ -92,8 +92,10 @@ v0.111.1 与 v0.111.0 复用现有 V1110 引用、`ReferenceFlavor=original-v0.1
 - flavor：`mono`
 - 默认 build type：`release`，脚本执行 `assembleMonoRelease`
 - ABI：`arm64-v8a`
-- applicationId：`com.megacrit.sts2re`
+- applicationId：本性能分支为 `com.megacrit.sts2re.perf`，与主线 `com.megacrit.sts2re` 独立安装。
 - versionName/versionCode：`v0.1.15` / `117`
+
+性能版用 `COMPAT_PACK_BUILD_MODE=matrix tools/package/build_importer_apk.sh` 打包。DEX 不压缩，便于 Android 从 APK 直接映射并回收未使用的代码页，代价是 APK 更大；不改变原生库装载方式。复测和卸载见[实机性能测试](adb-automation-debugging.md#gameplay-benchmark)。
 
 `release` build type 当前保留 `debuggable true`，便于本地 sideload 和 `run-as` 验证。package 脚本使用 `RELEASE_KEYSTORE_*` 或 `local.properties` 中的签名配置；本地测试默认可使用 Android debug keystore。**已发布过 APK 后，更新必须保留原 keystore 中的同一私钥和证书**；即使原来使用 debug 证书，也不能直接换成新 release key 或重新生成同名 debug keystore，否则旧用户不能正常覆盖安装。正式发布的安全策略需单独规划，不能把更换签名 key 当作补齐签名方案。
 

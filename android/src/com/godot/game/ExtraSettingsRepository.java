@@ -180,7 +180,7 @@ public final class ExtraSettingsRepository {
 		settings.put("aspect_ratio", "auto");
 		settings.put("target_display", -1);
 		settings.put("resize_windows", true);
-		settings.put("fps_limit", 60);
+		settings.put("fps_limit", 120);
 		settings.put("msaa", 0);
 		settings.put("shader_compatibility_mode", false);
 		settings.put("vsync", "off");
@@ -200,7 +200,7 @@ public final class ExtraSettingsRepository {
 		settings.put("preload_combat_animation_warmup_mode", "off");
 		settings.put("preload_combat_animation_warmup_frames", 1);
 		settings.put("preload_combat_hit_effect_warmup_enabled", false);
-		settings.put("preload_combat_code_enabled", false);
+		settings.put("preload_combat_code_enabled", true);
 		settings.put("preload_shader_mode", "off");
 		settings.put("preload_runtime_enabled", true);
 		settings.put("preload_protect_warm_cache_enabled", true);
@@ -265,7 +265,7 @@ public final class ExtraSettingsRepository {
 		changed |= putIfMissing(settings, "preload_combat_animation_warmup_mode", "off");
 		changed |= putIfMissing(settings, "preload_combat_animation_warmup_frames", 1);
 		changed |= putIfMissing(settings, "preload_combat_hit_effect_warmup_enabled", false);
-		changed |= putIfMissing(settings, "preload_combat_code_enabled", false);
+		changed |= putIfMissing(settings, "preload_combat_code_enabled", true);
 		changed |= putIfMissing(settings, "preload_shader_mode", "off");
 		changed |= putIfMissing(settings, "preload_runtime_enabled", true);
 		changed |= putIfMissing(settings, "preload_protect_warm_cache_enabled", true);
@@ -631,7 +631,7 @@ public final class ExtraSettingsRepository {
 			settings.put("preload_combat_animation_warmup_mode", "off");
 			settings.put("preload_combat_animation_warmup_frames", 1);
 			settings.put("preload_combat_hit_effect_warmup_enabled", false);
-			settings.put("preload_combat_code_enabled", false);
+			settings.put("preload_combat_code_enabled", true);
 			settings.put("preload_shader_mode", "off");
 			settings.put("preload_runtime_enabled", true);
 			settings.put("preload_protect_warm_cache_enabled", true);

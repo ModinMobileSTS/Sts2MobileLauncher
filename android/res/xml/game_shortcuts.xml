@@ -8,7 +8,7 @@
         android:shortcutLongLabel="@string/shortcut_launch_game_long">
         <intent
             android:action="android.intent.action.VIEW"
-            android:targetPackage="com.megacrit.sts2re"
+            android:targetPackage="com.megacrit.sts2re.perf"
             android:targetClass="com.godot.game.GodotApp" />
     </shortcut>
 
@@ -20,7 +20,7 @@
         android:shortcutLongLabel="@string/shortcut_open_settings_long">
         <intent
             android:action="android.intent.action.VIEW"
-            android:targetPackage="com.megacrit.sts2re"
+            android:targetPackage="com.megacrit.sts2re.perf"
             android:targetClass="com.godot.game.GameSettingsActivity" />
     </shortcut>
 </shortcuts>

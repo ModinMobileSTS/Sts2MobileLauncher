@@ -116,6 +116,11 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/RenderReplicaWarmup.cs" \
     "STS2AndroidPortCompat/Patches/RenderWarmupPatches.cs" \
     "STS2AndroidPortCompat/Patches/LifecycleAndPerformancePatches.cs" \
+    "STS2AndroidPortCompat/Patches/FirstRunCodeWarmup.cs" \
+    "STS2AndroidPortCompat/Patches/MapSegmentPatches.cs" \
+    "STS2AndroidPortCompat/Patches/FloorParticlePatches.cs" \
+    "STS2AndroidPortCompat/Patches/IdleFramePacingPatches.cs" \
+    "STS2AndroidPortCompat/Patches/IdleFramePacingPolicy.cs" \
     "STS2AndroidPortCompat/Patches/AndroidAudioLifecyclePatches.cs" \
     "STS2AndroidPortCompat/Patches/ShaderCompatibilityPatches.cs" \
     "STS2AndroidPortCompat/Patches/AndroidStartupLoadingScreen.cs" \

@@ -1120,14 +1120,14 @@
     <string name="preload_combat_hit_effect_warmup_switch">战斗命中特效预热</string>
     <string name="preload_combat_hit_effect_warmup_hint">每个战斗房间内，在预热遮罩后短暂渲染真实伤害数字、命中火花和常见攻击特效，并以 0 音量预热受击音效；不会造成伤害。</string>
     <string name="preload_combat_code_switch">战斗代码预热</string>
-    <string name="preload_combat_code_hint">提前准备常见攻击、伤害、VFX 托管方法。默认关闭以保持旧版行为。</string>
+    <string name="preload_combat_code_hint">在启动时编译常用地图、卡牌和战斗代码，减少首次使用时的停顿。可能延长启动时间。</string>
     <string name="preload_shader_mode_title">Shader 预热</string>
     <string name="preload_shader_mode_off">关闭</string>
     <string name="preload_shader_mode_load_resources">加载已知 Shader 资源</string>
     <string name="preload_runtime_switch">跑图 / 房间预加载</string>
     <string name="preload_runtime_hint">进入 run、act、房间时保留原版预加载。默认开启。</string>
     <string name="preload_protect_warm_cache_switch">保护已预热缓存</string>
-    <string name="preload_protect_warm_cache_hint">把移动端已预热资源固定在缓存中，降低进房间切换时被卸载的概率。</string>
+    <string name="preload_protect_warm_cache_hint">切换房间时保留已预热的通用和实战资源。进入对局后可释放菜单专用资源。</string>
     <string name="preload_gameplay_assets_switch">实战资源补全包</string>
     <string name="preload_gameplay_assets_hint">额外预热能力、遗物、药水、意图、角色、Act 和遭遇资源。内存占用较高。</string>
     <string name="preload_learned_assets_switch">学习漏载资源</string>

@@ -486,7 +486,7 @@ final class DebugAutomationRunner {
 				settings.put("preload_combat_animation_warmup_mode", "off");
 				settings.put("preload_combat_animation_warmup_frames", 1);
 				settings.put("preload_combat_hit_effect_warmup_enabled", false);
-				settings.put("preload_combat_code_enabled", false);
+				settings.put("preload_combat_code_enabled", true);
 				settings.put("preload_shader_mode", "off");
 				settings.put("preload_runtime_enabled", true);
 				settings.put("preload_protect_warm_cache_enabled", true);

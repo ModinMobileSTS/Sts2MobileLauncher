@@ -1120,14 +1120,14 @@
     <string name="preload_combat_hit_effect_warmup_switch">Combat hit effect warmup</string>
     <string name="preload_combat_hit_effect_warmup_hint">In each combat room, briefly render real damage numbers, hit sparks and common attack effects, and prime hit audio at zero volume behind the warmup mask. No damage is dealt.</string>
     <string name="preload_combat_code_switch">Combat code warmup</string>
-    <string name="preload_combat_code_hint">Prepare common attack/damage/VFX managed methods. Disabled by default to match the old behavior.</string>
+    <string name="preload_combat_code_hint">Compile common map, card and combat methods at startup to reduce first-use pauses. May increase startup time.</string>
     <string name="preload_shader_mode_title">Shader warmup</string>
     <string name="preload_shader_mode_off">Off</string>
     <string name="preload_shader_mode_load_resources">Load known shader resources</string>
     <string name="preload_runtime_switch">Run/room preloading</string>
     <string name="preload_runtime_hint">Keep original preloading when entering runs, acts and rooms. Enabled by default.</string>
     <string name="preload_protect_warm_cache_switch">Protect warmed cache</string>
-    <string name="preload_protect_warm_cache_hint">Pin warmed Android cache entries so room changes are less likely to unload them.</string>
+    <string name="preload_protect_warm_cache_hint">Keep shared and gameplay assets warm across rooms. Menu-only assets can be released during a run.</string>
     <string name="preload_gameplay_assets_switch">Gameplay resource pack</string>
     <string name="preload_gameplay_assets_hint">Also warm powers, relics, potions, intents, character, act and encounter assets. Heavy memory use.</string>
     <string name="preload_learned_assets_switch">Learn missed resources</string>
