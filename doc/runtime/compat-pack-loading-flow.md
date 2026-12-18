@@ -316,7 +316,7 @@ STS2Mobile.ModEntry
    - `preload_combat_animation_warmup_mode`：战斗动画预热，默认 `off`；当前房间实际出场的角色逐个通过 `ClassDB.Instantiate("SpineSprite")` 构造独立原生预览，复用只读 skeleton data/material，复制当前 skin 的 attachment map 与必要渲染属性，由 Spine 自己创建、持有并释放 skeleton、animation state 和网格子节点。不使用 `Duplicate()`，不复制角色脚本、信号连接、音频或粒子子树，也不逐个移除/释放 Spine 的网格子节点。`safe` 只采样按名称筛选的安全 clip；`all` 采样全部可用 clip，每个角色最多 128 项。预览在临时全屏遮罩后绘制，只在 Godot 主线程调用原生 API；临时 Variant/binding 当场释放，预览退出树时先释放其专属 binding 并阻止后续采样，最终只释放预览根节点。不 Dispose 活体角色或共享资源的借用 binding，不修改活体角色 animation state、不调用 `SetAnimationTrigger()`、不执行状态图条件或游戏事件回调；Spine API 不支持时跳过该角色，不回落到活体预热。代价是 trigger 附带的 VFX/音效不由动画预热覆盖；独立命中特效选项及两个选项的默认值保持不变。
    - `preload_combat_animation_warmup_frames`：每个独立 Spine clip 的采样帧数，默认 `1`，启动器提供 `1/2/3/6`；只处理当前战斗房间，不在启动页实例化全游戏所有怪物。
    - `preload_combat_hit_effect_warmup_enabled`：战斗命中特效预热，默认 `false`；开启后在当前战斗房间遮罩后走真实命中渲染路径，实例化伤害数字、命中火花、斩击/钝击 VFX，并以 0 音量触发当前怪物和常见敌人受击 FMOD 事件来预热 sample data，不会改血量、出牌或战斗历史。
-   - `preload_combat_code_enabled`：性能分支默认开启，已保存的选择优先。模型和主菜单初始化后，在 Godot 主线程分批编译常用地图、手牌、战斗和奖励的脚本分派，以及攻击、伤害和特效的方法。提前编译会增加启动工作量，不能保证消除所有按需编译。
+   - `preload_combat_code_enabled`：性能分支默认开启，已保存的选择优先。模型和主菜单初始化后，在 Godot 主线程分批编译常用地图、手牌、战斗和奖励的脚本分派，以及攻击、伤害和特效的方法。OpenGL ES 同时开启 Common 预加载时，还会提前准备已缓存战斗、卡牌与特效场景中的原生 2D 粒子材质。不实例化场景、不播放特效、不给资源额外续期。提前准备会增加启动工作量，不代表 GPU 编译已完成，不能保证消除所有首次卡顿。
    - `preload_shader_mode`：`off` / `load_resources`，默认 `off`；仅加载已知 shader 资源，不保证 GPU pipeline 已完成编译。
    - `preload_protect_warm_cache_enabled`：保护已预热缓存，默认 `true`；compat 层会过滤原版 `AssetCache.UnloadAssets()` / `UnloadMissedCacheAssets()` 对 Android warm cache 的卸载，降低房间/战斗资源集切换后重复首次加载的概率。卡牌 banner/frame 与卡面 blur/mask `ShaderMaterial` 额外作为 Android runtime pinned assets 固定保护，即使运行时预加载关闭、这些资源先通过 missed-cache 路径加载，也不能被房间切换 cleanup 释放，否则后续 `NCard.Reload()` 复用材质时会抛 `ObjectDisposedException: Godot.ShaderMaterial`。
    - `preload_gameplay_assets_enabled`：实战资源补全包，默认 `false`；额外收集并加载能力/遗物/药水图标、意图、角色、Act、遭遇/怪物和保留的 VFX 资源，内存占用更高，主要供“尽量全热完”测试使用。
@@ -341,7 +341,7 @@ STS2Mobile.ModEntry
 
    主菜单和可通行且未选路的地图在无输入 5 秒后可暂时降到 24 FPS。触摸、鼠标、键盘、手柄、转场、战斗或离开页面时释放临时上限，保留更低上限和运行中其他来源的变更。此策略不修改 `settings.save`、画面、系统刷新率请求或 Surface。
 
-   性能包在可用处理器不少于 4 个且没有外部指定收集策略时，使用 Mono SGen 并行回收，可能增加短时 CPU 负载。v0.115.0 角色资源回收后，若同线程在 500 毫秒内完成首次章节加载且期间没有再次回收，则合并这次重复的全堆回收；独立换章及进房仍保留完整回收。章节和房间的异步加载期间若发生完整回收，推迟到下一处理帧再建场景，避免将这两份开销叠在同一帧；加载失败直接返回。战斗代码预热还覆盖顶部栏、悬停提示、富文本、出牌和战斗结束，关闭该选项后保持按需编译。
+   性能包在可用处理器不少于 4 个且没有外部指定收集策略时，向 Mono SGen 请求并行回收；这不代表显式全堆回收也并行。v0.115.0 角色资源回收后，若同线程在 500 毫秒内完成首次章节加载且期间没有再次回收，则合并这次重复的全堆回收；独立换章及进房仍保留完整回收。章节和房间的异步加载期间若发生完整回收，给引擎一次绘制机会再建场景；若任务在绘制后完成，最多等两个处理帧，不无限等待渲染。加载失败直接返回。战斗代码预热还覆盖顶部栏、悬停提示、富文本、出牌和战斗结束，关闭该选项后保持按需编译。
 
    首次菜单预加载结束前，尝试把 Android 分配器的空闲页归还系统，并向 Linux 分批请求换出已缓存的简中字库原始数据和预烘焙距离场图集的 CPU 副本。只处理完整内存页，不碰动态光栅图集，不改字形、GPU 纹理或文字显示；后续增补字形可能调回部分页面。旧内核、不支持换出或未加载相应字体时不保证生效。此策略以加载工作和可能的交换空间换取较低常驻内存，不能将 RSS 减少量当作完整释放量。
 

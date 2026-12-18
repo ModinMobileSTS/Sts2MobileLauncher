@@ -47,7 +47,7 @@ index c74c5c12e..99da1c21d 100644
  		if (is_valid_family_access (access_klass, member_klass, context_klass))
  			return TRUE;
 diff --git a/src/mono/mono/mini/method-to-ir.c b/src/mono/mono/mini/method-to-ir.c
-index 97985da73..f813ed008 100644
+index 97985da73..7c1fa73f9 100644
 --- a/src/mono/mono/mini/method-to-ir.c
 +++ b/src/mono/mono/mini/method-to-ir.c
 @@ -1521,6 +1521,8 @@ mono_compile_get_interface_var (MonoCompile *cfg, int slot, MonoInst *ins)
@@ -59,7 +59,57 @@ index 97985da73..f813ed008 100644
  		if ((vnum = cfg->intvars [pos]))
  			return cfg->varinfo [vnum];
  		res = mono_compile_create_var (cfg, type, OP_LOCAL);
-@@ -12942,7 +12944,7 @@ mono_handle_global_vregs (MonoCompile *cfg)
+@@ -4860,7 +4862,7 @@ inline_method (MonoCompile *cfg, MonoMethod *cmethod, MonoMethodSignature *fsig,
+ 	if (ip && *ip == CEE_CALLVIRT && !(cmethod->flags & METHOD_ATTRIBUTE_STATIC))
+ 		virtual_ = TRUE;
+ 
+-	costs = mono_method_to_ir (cfg, cmethod, sbblock, ebblock, rvar, sp, real_offset, virtual_);
++	costs = mono_method_to_ir (cfg, cmethod, cheader, sbblock, ebblock, rvar, sp, real_offset, virtual_);
+ 
+ 	ret_var_set = cfg->ret_var_set;
+ 
+@@ -6379,6 +6381,8 @@ branch_target:
+  *
+  * Translate the .net IL into linear IR.
+  *
++ * @header: the checked header used to allocate locals. The caller owns it
++ * through compilation, including aborted inline attempts.
+  * @start_bblock: if not NULL, the starting basic block, used during inlining.
+  * @end_bblock: if not NULL, the ending basic block, used during inlining.
+  * @return_var: if not NULL, the place where the return value is stored, used during inlining.
+@@ -6395,7 +6399,7 @@ branch_target:
+  * Returns: the inline cost, or -1 if there was an error processing this method.
+  */
+ int
+-mono_method_to_ir (MonoCompile *cfg, MonoMethod *method, MonoBasicBlock *start_bblock, MonoBasicBlock *end_bblock,
++mono_method_to_ir (MonoCompile *cfg, MonoMethod *method, MonoMethodHeader *header, MonoBasicBlock *start_bblock, MonoBasicBlock *end_bblock,
+ 		   MonoInst *return_var, MonoInst **inline_args,
+ 		   guint inline_offset, gboolean is_virtual_call)
+ {
+@@ -6408,7 +6412,6 @@ mono_method_to_ir (MonoCompile *cfg, MonoMethod *method, MonoBasicBlock *start_b
+ 	MonoSimpleBasicBlock *bb = NULL, *original_bb = NULL;
+ 	MonoMethod *method_definition;
+ 	MonoInst **arg_array;
+-	MonoMethodHeader *header;
+ 	MonoImage *image;
+ 	guint32 token, ins_flag;
+ 	MonoClass *klass;
+@@ -6452,14 +6455,6 @@ mono_method_to_ir (MonoCompile *cfg, MonoMethod *method, MonoBasicBlock *start_b
+ 	dont_verify_stloc |= method->wrapper_type == MONO_WRAPPER_NATIVE_TO_MANAGED;
+ 	dont_verify_stloc |= method->wrapper_type == MONO_WRAPPER_STELEMREF;
+ 
+-	header = mono_method_get_header_checked (method, cfg->error);
+-	if (!header) {
+-		mono_cfg_set_exception (cfg, MONO_EXCEPTION_MONO_ERROR);
+-		goto exception_exit;
+-	} else {
+-		cfg->headers_to_free = g_slist_prepend_mempool (cfg->mempool, cfg->headers_to_free, header);
+-	}
+-
+ 	generic_container = mono_method_get_generic_container (method);
+ 	sig = mono_method_signature_internal (method);
+ 	num_args = sig->hasthis + sig->param_count;
+@@ -12942,7 +12937,7 @@ mono_handle_global_vregs (MonoCompile *cfg)
  	gint32 *vreg_to_bb;
  	MonoBasicBlock *bb;
  
@@ -68,6 +118,22 @@ index 97985da73..f813ed008 100644
  
  	/* Find local vregs used in more than one bb */
  	for (bb = cfg->bb_entry; bb; bb = bb->next_bb) {
+diff --git a/src/mono/mono/mini/mini-arm64.c b/src/mono/mono/mini/mini-arm64.c
+index c42684ce6..f16cdcd3b 100644
+--- a/src/mono/mono/mini/mini-arm64.c
++++ b/src/mono/mono/mini/mini-arm64.c
+@@ -2659,6 +2659,11 @@ mono_arch_flush_icache (guint8 *code, gint size)
+ #ifndef MONO_CROSS_COMPILE
+ #if __APPLE__
+ 	sys_icache_invalidate (code, size);
++#elif defined(__ANDROID__)
++	/* Use the NDK's AArch64 code publication primitive. It handles both cache
++	 * levels and instruction synchronization, without guessing a CPU model
++	 * or issuing a pair of maintenance instructions per 4-byte opcode. */
++	__builtin___clear_cache ((char *)code, (char *)code + size);
+ #else
+ 	/* Don't rely on GCC's __clear_cache implementation, as it caches
+ 	 * icache/dcache cache line sizes, that can vary between cores on
 diff --git a/src/mono/mono/mini/mini-codegen.c b/src/mono/mono/mini/mini-codegen.c
 index 210c1619f..d666b63af 100644
 --- a/src/mono/mono/mini/mini-codegen.c
@@ -92,7 +158,7 @@ index 210c1619f..d666b63af 100644
  		cfg->reginfo = reginfo;
  	}
 diff --git a/src/mono/mono/mini/mini.c b/src/mono/mono/mini/mini.c
-index 395a869ab..af0769bf9 100644
+index 395a869ab..33a6012df 100644
 --- a/src/mono/mono/mini/mini.c
 +++ b/src/mono/mono/mini/mini.c
 @@ -623,9 +623,10 @@ set_vreg_to_inst (MonoCompile *cfg, int vreg, MonoInst *inst)
@@ -172,6 +238,78 @@ index 395a869ab..af0769bf9 100644
  	if (cfg->verbose_level > 0) {
  		char *method_name;
  
+@@ -3507,7 +3517,7 @@ mini_method_compile (MonoMethod *method, guint32 opts, JitFlags flags, int parts
+ 	mono_cfg_dump_begin_group (cfg);
+ 
+ 	int inline_cost;
+-	MONO_TIME_TRACK (mono_jit_stats.jit_method_to_ir, inline_cost = mono_method_to_ir (cfg, method_to_compile, NULL, NULL, NULL, NULL, 0, FALSE));
++	MONO_TIME_TRACK (mono_jit_stats.jit_method_to_ir, inline_cost = mono_method_to_ir (cfg, method_to_compile, header, NULL, NULL, NULL, NULL, 0, FALSE));
+ 	mono_cfg_dump_ir (cfg, "method-to-ir");
+ 
+ 	if (cfg->gdump_ctx != NULL) {
+diff --git a/src/mono/mono/mini/mini.h b/src/mono/mono/mini/mini.h
+index 97196e7e1..5a6089a5d 100644
+--- a/src/mono/mono/mini/mini.h
++++ b/src/mono/mono/mini/mini.h
+@@ -2381,7 +2381,7 @@ void              mono_tramp_info_register (MonoTrampInfo *info, MonoMemoryManag
+ int               mini_exception_id_by_name (const char *name);
+ gboolean          mini_type_is_hfa (MonoType *t, int *out_nfields, int *out_esize);
+ 
+-int               mono_method_to_ir (MonoCompile *cfg, MonoMethod *method, MonoBasicBlock *start_bblock, MonoBasicBlock *end_bblock,
++int               mono_method_to_ir (MonoCompile *cfg, MonoMethod *method, MonoMethodHeader *header, MonoBasicBlock *start_bblock, MonoBasicBlock *end_bblock,
+ 									 MonoInst *return_var, MonoInst **inline_args,
+ 									 guint inline_offset, gboolean is_virtual_call);
+ 
+@@ -2830,6 +2830,15 @@ void mono_cfg_set_exception_invalid_program (MonoCompile *cfg, const char *msg);
+ 		(phase) ; \
+ 		a = 0; \
+ 	}
++#elif defined(__ANDROID__)
++/* The Android VM has no per-pass counter consumer without --stats. Keep the
++ * per-method JIT total (including discarded code) independent of this switch. */
++#define MONO_TIME_TRACK(a, phase) \
++	{ \
++		gint64 start = mono_atomic_load_i32 ((gint32*)&mono_jit_stats.enabled) ? mono_time_track_start () : 0; \
++		(phase); \
++		if (start) mono_time_track_end (&(a), start); \
++	}
+ #else
+ #define MONO_TIME_TRACK(a, phase) \
+ 	{ \
+diff --git a/src/mono/mono/sgen/sgen-gc.c b/src/mono/mono/sgen/sgen-gc.c
+index 8ca983771..8d322ef16 100644
+--- a/src/mono/mono/sgen/sgen-gc.c
++++ b/src/mono/mono/sgen/sgen-gc.c
+@@ -962,7 +962,12 @@ precisely_scan_objects_from (void** start_root, void** end_root, char* n_start,
+ 	case ROOT_DESC_VECTOR: {
+ 		void **p;
+ 
++		/* Large vectors of precise roots point into scattered heap pages. In
++		 * a stopped serial major, overlap a later header fetch with scanning
++		 * this slot. Always re-read each slot when forwarding its reference. */
+ 		for (p = start_root; p < end_root; p++) {
++			if (ctx.ops == &sgen_major_collector.major_ops_serial && end_root - p > 8 && p [8])
++				PREFETCH_READ (p [8]);
+ 			if (*p)
+ 				scan_field_func (NULL, (GCObject**)p, queue);
+ 		}
+diff --git a/src/mono/mono/sgen/sgen-marksweep-drain-gray-stack.h b/src/mono/mono/sgen/sgen-marksweep-drain-gray-stack.h
+index f926ee6d3..1d28bfb5b 100644
+--- a/src/mono/mono/sgen/sgen-marksweep-drain-gray-stack.h
++++ b/src/mono/mono/sgen/sgen-marksweep-drain-gray-stack.h
+@@ -344,6 +344,12 @@ DRAIN_GRAY_STACK_FUNCTION_NAME (SgenGrayQueue *queue)
+ 		if (!obj)
+ 			return TRUE;
+ 
++#if !defined(COPY_OR_MARK_PARALLEL) && !defined(COPY_OR_MARK_CONCURRENT) && !defined(COPY_OR_MARK_CONCURRENT_WITH_EVACUATION)
++		/* Only the stopped serial collector owns the whole stack. Look
++		 * ahead inside this live section, without changing pop order. */
++		if (queue->first && queue->cursor >= GRAY_FIRST_CURSOR_POSITION (queue->first) + 2)
++			PREFETCH_READ (queue->cursor [-2].obj);
++#endif
+ 		SCAN_OBJECT_FUNCTION_NAME (obj, desc, queue);
+ 	}
+ 	return FALSE;
 diff --git a/src/mono/mono/sgen/sgen-marksweep.c b/src/mono/mono/sgen/sgen-marksweep.c
 index a8160dbee..41adbdd70 100644
 --- a/src/mono/mono/sgen/sgen-marksweep.c

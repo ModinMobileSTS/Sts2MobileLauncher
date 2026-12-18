@@ -175,6 +175,9 @@ STS2_NATIVE_MODE=full tools/package/build_importer_apk.sh
 `godot` 模式仅替换引擎，`full` 另替换 Mono 和四个配套组件。`template`（默认）重跑同步即恢复原模板。三者均复用相同的 Java 输入适配、兼容包选择、BCL 和图形设置。用 `adb install -r dist/sts2-re-perf-template.apk` 回滚，不清数据或卸载主应用。**不要**同时启用 `MONO_MEMORY_STATS_FIX=1`。只用可信本机构建目录；配方与库的 SHA-256 用于发现陈旧或混用产物，不是远端签名。升级配方后需从对应干净版本重新应用补丁。输出不入库。
 
 - Godot `f62fdbde15035c5576dad93e586201f4d41ef0cb`，按固定 SHA 获取 Swappy。仅修改 release AAR 内的引擎与许可声明；保留模板 Java、C++ 运行库和原插件。GLES 3.1 及以上复用画布顶点布局，3.0 仍逐批指定指针；缓存只在当前绘制批次范围内有效，繁忙缓冲区可换存储，可能增加瞬时显存。既不降渲染分辨率也不删特效。普通游戏节点缓存缺失的通知处理器，保留销毁回调。Mono 直接打开启动器已准备的程序集文件；更新改用临时文件原子替换，避免截断旧映射。
+- 着色器编译时复用关键字和内置函数索引，减少首次显示粒子时的解析开销；不保留已无人使用的材质。节点回池时按信号查询连接，不改断开规则。GLES 对反复刷新的小型 2D 网格按字节比对颜色和 UV，最多保留 256 KiB 属性数据；只对完整替换的 2D 顶点流允许驱动另用存储，局部改动保留其他顶点。
+- 自编引擎复用内置控件和窗口的主题继承链，不缓存主题值；变体优先级、动态改色、重新挂接和扩展类仍按当前主题解析。自编 Mono 在串行全堆回收时预取即将扫描的对象，不改变根、标记顺序、转移或回收条件。真机对照须覆盖主题变更与重挂、跨代引用、固定对象和多次完整回收。
+- 在 GLES 上，战斗代码预热与 Common 预加载共同开启时会提前准备已缓存场景的 2D 粒子材质。可关闭战斗代码预热对照；这部分不要求自编引擎。自编 Mono 复用已检查的 JIT 方法头，正常运行只统计整次编译耗时，`--stats` 仍可计时各阶段；ARM64 使用 Android NDK 的指令缓存同步。真机需要同时覆盖首次编译、嵌套内联与正常出牌，桌面 .NET 不代表此运行时。
 - 游戏和 BCL 使用文件映射，只有可替换的兼容入口 `STS2Mobile.dll` 使用带原始路径的内存快照。`Assembly.Location` 与 `getFilesDir()` 必须和启动配置的路径拼写一致，避免 `/data/user/0` 与 `/data/data` 指向同一目录时误用全局存档。系统语言使用 `Locale.toLanguageTag()`，保留文字和地区。真机检查简中环境能进入菜单，隔离配置的存档只写到该配置下，不能有 `Account root is outside` 或 `CultureNotFoundException`。
 - Mono `3c298d9f00936d651cc47d221762474e25277672`，按需分配 JIT 临时表、优化 SGen 脏卡扫描；物理总量按总页数计算，不改堆上限。Harmony 生成的程序集访问受保护成员和嵌套类型时，按 `IgnoresAccessChecksTo` 指定的目标程序集执行，与私有成员一致；没有关闭全局访问检查，不能据此保证依赖旧定制 VM 的第三方 MOD 兼容。升级引擎/运行时后跑 `CompatLaunchReadinessTest`、`AndroidRuntimeEnvironmentTest`，按[实战基准](adb-automation-debugging.md#gameplay-benchmark)对比冷启动、原画质出牌、帧尾、放电整机功率、进程 RSS 与换出量，并实测无 MOD 菜单和触摸唤醒。
 

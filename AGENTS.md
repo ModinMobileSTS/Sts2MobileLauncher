@@ -7,7 +7,12 @@
 
 `perf/android-120` 原生实验见 [构建说明](doc/build/building-and-packaging.md#native-perf)。在仓库外独立 checkout 构建，仅 `STS2_NATIVE_MODE=godot/full` 显式替换 release ARM64 工件；`template` 为默认和同签名回滚路径。必须先走引用库、输入补丁、MonoMod 安全校验，再按配方/整组 SHA 导入自编包；自编 Mono 不套用旧库二进制偏移或全局放宽访问检查。文件映射要求 publish 的 DLL 同目录写临时文件再 rename，禁止截断活动映射。核对 JNI、全套 Mono 组件、原版启动和同条件实战，不把 ABI 导出等同于 MOD 兼容。只提交构建脚本、补丁和说明，不提交仓库外源码/产物。
 
-`perf/android-120` 的 Mono 在至少 4 个可用处理器且未继承 `MONO_GC_PARAMS` 时请求并行收集，不改堆上限。只在已核对的 v0.115.0 合并紧邻角色加载的首次章节回收，保留后续章节和房间回收；异步加载期间若有完整回收，下一处理帧才继续场景构建，失败直接传递。首次预加载后尝试归还 bionic 空闲页。Godot 已缓存简中字库原始数据和预烘焙 MSDF 图集只对缓冲区内整页分批请求可恢复的 `MADV_PAGEOUT`，不处理动态光栅图集，不能丢弃数据、释放共享图像或把提示字节当作降幅。legacy 共享注入包含 `StartupMemory.cs`、`RunEntryCollection.cs` 和 `Directory.Build.targets`。回归 `FramePreparation.Tests`、`AndroidRuntimeEnvironmentTest`、`IdleFramePacing.Tests`。真机同时检查 RSS、交换量、战斗最长帧及断电整机功率。
+原生 Godot 的着色器词法/重载表保持区分大小写、原重载顺序与 `dus_` 还原；不要跨材质保留失去引用的着色器。信号查询只遍历指定槽，返回的字典仍独立可变。GLES 只对整段重写的 2D 顶点更换存储；属性缓存单块最大 16 KiB，总数据上限 256 KiB，完整更新后才可按字节跳过相同写入。局部更新、销毁和同槽重建必须验证，不能凭指针或哈希判定内容一致。
+
+战斗代码与 Common 预加载同时开启时，只在 GLES 启动阶段为已缓存场景中明确关闭 Z、没有脚本的 2D 粒子过程材质取 RID，不能实例化场景或提前执行游戏脚本。Mono JIT 复用同一次编译中用于分配 locals 的已检查方法头（含内联，所有权仍在调用方），保留总耗时和 `--stats` 分阶段统计；Android ARM64 使用 NDK 的指令缓存同步，不假定设备缓存行大小，不跳过屏障。
+自编 Godot 只共享内置 Control/Window 派生类型的不可变继承链，不缓存扩展类或主题值。Mono 对显式全堆回收仅在串行路径做有界预取，不改变转发、固定和回收顺序；并行参数不是显式 GC 并行执行的证据。v0.115.0 异步载入章节或房间后如有全堆回收，等待一次绘制机会，包含帧末完成的路径；最多两个 ProcessFrame，不能无限等待 FramePostDraw。回归 `FramePreparation.Tests` 和真机原画质跑局。
+
+`perf/android-120` 的 Mono 在至少 4 个可用处理器且未继承 `MONO_GC_PARAMS` 时请求并行收集，不改堆上限。只在已核对的 v0.115.0 合并紧邻角色加载的首次章节回收，保留后续章节和房间回收，失败直接传递。首次预加载后尝试归还 bionic 空闲页。Godot 已缓存简中字库原始数据和预烘焙 MSDF 图集只对缓冲区内整页分批请求可恢复的 `MADV_PAGEOUT`，不处理动态光栅图集，不能丢弃数据、释放共享图像或把提示字节当作降幅。legacy 共享注入包含 `StartupMemory.cs`、`RunEntryCollection.cs` 和 `Directory.Build.targets`。回归 `FramePreparation.Tests`、`AndroidRuntimeEnvironmentTest`、`IdleFramePacing.Tests`。真机同时检查 RSS、交换量、战斗最长帧及断电整机功率。
 
 性能实验包用未压缩 DEX 换取可回收映射。`STS2_TARGET_1130` 的 `MapSegmentPatches` 仅对核对过的 MVID 优化重复段查找，保留原版遍历、比较与 RNG 顺序；第三方改动剪枝方法时回退，回归 `port-mod/tests/MapSegment.Tests`。`FloorParticlePatches` 只在 Android GLES 已核对的场景、shader 和材质开关上合并未启用的采样器，不修改共享资源或降低特效。两文件与 `FirstRunCodeWarmup` 一同加入 legacy 注入。存档代码预热仅能读取已冻结的 Json 选项，不主动冻结、不造存档、不绕过 MOD 注册。
 

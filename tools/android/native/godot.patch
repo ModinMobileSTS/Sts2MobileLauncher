@@ -1,3 +1,163 @@
+diff --git a/core/object/object.cpp b/core/object/object.cpp
+index 265c2f1..0faff93 100644
+--- a/core/object/object.cpp
++++ b/core/object/object.cpp
+@@ -83,13 +83,16 @@ struct _ObjectSignalLock {
+ #define OBJ_SIGNAL_LOCK _ObjectSignalLock _signal_lock(this);
+ 
+ PropertyInfo::operator Dictionary() const {
++	// Reflection returns fresh, mutable dictionaries. Share only the string keys.
++	static const Variant key_name("name"), key_class("class_name"), key_type("type");
++	static const Variant key_hint("hint"), key_hint_string("hint_string"), key_usage("usage");
+ 	Dictionary d;
+-	d["name"] = name;
+-	d["class_name"] = class_name;
+-	d["type"] = type;
+-	d["hint"] = hint;
+-	d["hint_string"] = hint_string;
+-	d["usage"] = usage;
++	d[key_name] = name;
++	d[key_class] = class_name;
++	d[key_type] = type;
++	d[key_hint] = hint;
++	d[key_hint_string] = hint_string;
++	d[key_usage] = usage;
+ 	return d;
+ }
+ 
+@@ -142,18 +145,19 @@ TypedArray<Dictionary> convert_property_list(const Vector<PropertyInfo> &p_vecto
+ }
+ 
+ MethodInfo::operator Dictionary() const {
++	static const Variant key_name("name"), key_args("args"), key_defaults("default_args");
++	static const Variant key_flags("flags"), key_id("id"), key_return("return");
+ 	Dictionary d;
+-	d["name"] = name;
+-	d["args"] = convert_property_list(arguments);
++	d[key_name] = name;
++	d[key_args] = convert_property_list(arguments);
+ 	Array da;
+ 	for (int i = 0; i < default_arguments.size(); i++) {
+ 		da.push_back(default_arguments[i]);
+ 	}
+-	d["default_args"] = da;
+-	d["flags"] = flags;
+-	d["id"] = id;
+-	Dictionary r = return_val;
+-	d["return"] = r;
++	d[key_defaults] = da;
++	d[key_flags] = flags;
++	d[key_id] = id;
++	d[key_return] = Dictionary(return_val);
+ 	return d;
+ }
+ 
+@@ -1380,14 +1384,11 @@ TypedArray<Dictionary> Object::_get_signal_list() const {
+ 
+ TypedArray<Dictionary> Object::_get_signal_connection_list(const StringName &p_signal) const {
+ 	List<Connection> conns;
+-	get_all_signal_connections(&conns);
++	get_signal_connection_list(p_signal, &conns);
+ 
+ 	TypedArray<Dictionary> ret;
+-
+ 	for (const Connection &c : conns) {
+-		if (c.signal.get_name() == p_signal) {
+-			ret.push_back(c);
+-		}
++		ret.push_back(c);
+ 	}
+ 
+ 	return ret;
+diff --git a/drivers/gles3/storage/mesh_storage.cpp b/drivers/gles3/storage/mesh_storage.cpp
+index 2d9b371..05811b4 100644
+--- a/drivers/gles3/storage/mesh_storage.cpp
++++ b/drivers/gles3/storage/mesh_storage.cpp
+@@ -462,6 +462,7 @@ void MeshStorage::_mesh_surface_clear(Mesh *mesh, int p_surface) {
+ 		}
+ 	}
+ 
++	cached_attribute_bytes -= s.last_2d_attributes.size();
+ 	if (s.attribute_buffer != 0) {
+ 		GLES3::Utilities::get_singleton()->buffer_free_data(s.attribute_buffer);
+ 		s.attribute_buffer = 0;
+@@ -539,12 +540,16 @@ void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, i
+ 	ERR_FAIL_NULL(mesh);
+ 	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
+ 
+-	uint64_t data_size = p_data.size();
+-	ERR_FAIL_COND(p_offset + data_size > mesh->surfaces[p_surface]->vertex_buffer_size);
+-	const uint8_t *r = p_data.ptr();
+-
+-	glBindBuffer(GL_ARRAY_BUFFER, mesh->surfaces[p_surface]->vertex_buffer);
+-	glBufferSubData(GL_ARRAY_BUFFER, p_offset, data_size, r);
++	Mesh::Surface &s = *mesh->surfaces[p_surface];
++	const uint64_t data_size = p_data.size();
++	ERR_FAIL_COND(p_offset < 0 || p_offset + data_size > s.vertex_buffer_size);
++	glBindBuffer(GL_ARRAY_BUFFER, s.vertex_buffer);
++	if ((s.format & RS::ARRAY_FLAG_USE_2D_VERTICES) && data_size == s.vertex_buffer_size) {
++		// Replacing the full stream lets the driver keep an in-flight store.
++		glBufferData(GL_ARRAY_BUFFER, data_size, p_data.ptr(), GL_STREAM_DRAW);
++	} else {
++		glBufferSubData(GL_ARRAY_BUFFER, p_offset, data_size, p_data.ptr());
++	}
+ 	glBindBuffer(GL_ARRAY_BUFFER, 0);
+ }
+ 
+@@ -554,11 +559,30 @@ void MeshStorage::mesh_surface_update_attribute_region(RID p_mesh, int p_surface
+ 	ERR_FAIL_NULL(mesh);
+ 	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
+ 
+-	uint64_t data_size = p_data.size();
+-	ERR_FAIL_COND(p_offset + data_size > mesh->surfaces[p_surface]->attribute_buffer_size);
++	Mesh::Surface &s = *mesh->surfaces[p_surface];
++	const uint64_t data_size = p_data.size();
++	ERR_FAIL_COND(p_offset < 0 || p_offset + data_size > s.attribute_buffer_size);
++	if (data_size == 0) {
++		return;
++	}
+ 	const uint8_t *r = p_data.ptr();
+ 
+-	glBindBuffer(GL_ARRAY_BUFFER, mesh->surfaces[p_surface]->attribute_buffer);
++	// Animated 2D meshes often resend identical UVs/colors with new positions.
++	// Track only small, fully initialized streams; never alias a caller's buffer.
++	Vector<uint8_t> &previous = s.last_2d_attributes;
++	if (!previous.is_empty()) {
++		if (memcmp(previous.ptr() + p_offset, r, data_size) == 0) {
++			return;
++		}
++		memcpy(previous.ptrw() + p_offset, r, data_size);
++	} else if ((s.format & RS::ARRAY_FLAG_USE_2D_VERTICES) && data_size == s.attribute_buffer_size &&
++			data_size <= 16384 && cached_attribute_bytes + data_size <= 256 * 1024) {
++		previous.resize(data_size);
++		memcpy(previous.ptrw(), r, data_size);
++		cached_attribute_bytes += data_size;
++	}
++
++	glBindBuffer(GL_ARRAY_BUFFER, s.attribute_buffer);
+ 	glBufferSubData(GL_ARRAY_BUFFER, p_offset, data_size, r);
+ 	glBindBuffer(GL_ARRAY_BUFFER, 0);
+ }
+diff --git a/drivers/gles3/storage/mesh_storage.h b/drivers/gles3/storage/mesh_storage.h
+index 06684e2..bb080d0 100644
+--- a/drivers/gles3/storage/mesh_storage.h
++++ b/drivers/gles3/storage/mesh_storage.h
+@@ -66,6 +66,7 @@ struct Mesh {
+ 		uint32_t vertex_buffer_size = 0;
+ 		uint32_t attribute_buffer_size = 0;
+ 		uint32_t skin_buffer_size = 0;
++		Vector<uint8_t> last_2d_attributes;
+ 
+ 		// Cache vertex arrays so they can be created
+ 		struct Version {
+@@ -238,6 +239,7 @@ private:
+ 	/* Mesh */
+ 
+ 	mutable RID_Owner<Mesh, true> mesh_owner;
++	uint32_t cached_attribute_bytes = 0;
+ 
+ 	void _mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, MeshInstance::Surface *mis = nullptr);
+ 	void _mesh_surface_clear(Mesh *mesh, int p_surface);
 diff --git a/modules/mono/csharp_script.cpp b/modules/mono/csharp_script.cpp
 index 1ef2a0e..a3dc541 100644
 --- a/modules/mono/csharp_script.cpp
@@ -304,6 +464,154 @@ index 2f495b1..083838a 100644
  		return data_dir_cache;
  	}
  	return ".";
+diff --git a/scene/theme/theme_db.cpp b/scene/theme/theme_db.cpp
+index 7ceb89a..7235544 100644
+--- a/scene/theme/theme_db.cpp
++++ b/scene/theme/theme_db.cpp
+@@ -200,6 +200,15 @@ void ThemeDB::get_native_type_dependencies(const StringName &p_base_type, Vector
+ 		return;
+ 	}
+ 
++	// Native chains are immutable. Share the COW buffer only when there is
++	// no variation prefix to preserve; extension classes may be reloaded.
++	if (r_result.is_empty()) {
++		if (const Vector<StringName> *chain = native_theme_chains.getptr(p_base_type)) {
++			r_result = *chain;
++			return;
++		}
++	}
++
+ 	// TODO: It may make sense to stop at Control/Window, because their parent classes cannot be used in
+ 	// a meaningful way.
+ 	if (!ClassDB::get_inheritance_chain_nocheck(p_base_type, r_result)) {
+@@ -265,6 +274,19 @@ void ThemeDB::_propagate_theme_context(Node *p_from_node, ThemeContext *p_contex
+ }
+ 
+ void ThemeDB::_init_default_theme_context() {
++	// Populate once, after class registration and before threaded loading.
++	// Cache class names only, never a theme, binding, instance or lookup result.
++	LocalVector<StringName> types;
++	types.push_back(Control::get_class_static());
++	types.push_back(Window::get_class_static());
++	ClassDB::get_inheriters_from_class(Control::get_class_static(), types);
++	ClassDB::get_inheriters_from_class(Window::get_class_static(), types);
++	for (const StringName &type : types) {
++		if (ClassDB::get_api_type(type) == ClassDB::API_CORE) {
++			ClassDB::get_inheritance_chain_nocheck(type, native_theme_chains[type]);
++		}
++	}
++
+ 	default_theme_context = memnew(ThemeContext);
+ 
+ 	Vector<Ref<Theme>> themes;
+@@ -284,6 +306,7 @@ void ThemeDB::_init_default_theme_context() {
+ }
+ 
+ void ThemeDB::_finalize_theme_contexts() {
++	native_theme_chains.clear();
+ 	if (default_theme_context) {
+ 		memdelete(default_theme_context);
+ 		default_theme_context = nullptr;
+@@ -357,16 +380,14 @@ void ThemeDB::update_class_instance_items(Node *p_instance) {
+ 
+ 	// Use the hierarchy to initialize all inherited theme caches. Setters carry the necessary
+ 	// context and will set the values appropriately.
+-	StringName class_name = p_instance->get_class();
+-	while (class_name != StringName()) {
+-		HashMap<StringName, HashMap<StringName, ThemeItemBind>>::Iterator E = theme_item_binds.find(class_name);
+-		if (E) {
+-			for (const KeyValue<StringName, ThemeItemBind> &F : E->value) {
++	Vector<StringName> chain;
++	get_native_type_dependencies(p_instance->get_class_name(), chain);
++	for (const StringName &class_name : chain.span()) {
++		if (const auto *items = theme_item_binds.getptr(class_name)) {
++			for (const KeyValue<StringName, ThemeItemBind> &F : *items) {
+ 				F.value.setter(p_instance, F.value.item_name, F.value.type_name);
+ 			}
+ 		}
+-
+-		class_name = ClassDB::get_parent_class_nocheck(class_name);
+ 	}
+ }
+ 
+diff --git a/scene/theme/theme_db.h b/scene/theme/theme_db.h
+index e9d7f5f..da2128e 100644
+--- a/scene/theme/theme_db.h
++++ b/scene/theme/theme_db.h
+@@ -117,6 +117,7 @@ public:
+ 	};
+ 
+ private:
++	HashMap<StringName, Vector<StringName>> native_theme_chains;
+ 	HashMap<StringName, HashMap<StringName, ThemeItemBind>> theme_item_binds;
+ 	HashMap<StringName, List<ThemeItemBind>> theme_item_binds_list; // Used for listing purposes.
+ 
+diff --git a/scene/theme/theme_owner.cpp b/scene/theme/theme_owner.cpp
+index b3d51e7..e3b64e6 100644
+--- a/scene/theme/theme_owner.cpp
++++ b/scene/theme/theme_owner.cpp
+@@ -201,10 +201,10 @@ void ThemeOwner::propagate_theme_changed(Node *p_to_node, Node *p_owner_node, bo
+ 
+ void ThemeOwner::get_theme_type_dependencies(const Node *p_for_node, const StringName &p_theme_type, Vector<StringName> &r_result) const {
+ 	const Control *for_c = Object::cast_to<Control>(p_for_node);
+-	const Window *for_w = Object::cast_to<Window>(p_for_node);
++	const Window *for_w = for_c ? nullptr : Object::cast_to<Window>(p_for_node);
+ 	ERR_FAIL_COND_MSG(!for_c && !for_w, "Only Control and Window nodes and derivatives can be polled for theming.");
+ 
+-	StringName type_name = p_for_node->get_class_name();
++	const StringName &type_name = p_for_node->get_class_name();
+ 	StringName type_variation;
+ 	if (for_c) {
+ 		type_variation = for_c->get_theme_type_variation();
+@@ -214,6 +214,12 @@ void ThemeOwner::get_theme_type_dependencies(const Node *p_for_node, const Strin
+ 
+ 	// If we are looking for dependencies of the current class (or a variation of it), check relevant themes.
+ 	if (p_theme_type == StringName() || p_theme_type == type_name || p_theme_type == type_variation) {
++		// Theme::set_type_variation rejects an empty variation name.
++		if (type_variation == StringName()) {
++			ThemeDB::get_singleton()->get_native_type_dependencies(type_name, r_result);
++			return;
++		}
++
+ 		// We need one theme that can give us a valid dependency chain. It must be complete
+ 		// (i.e. variations can depend on other variations, but only within the same theme,
+ 		// and eventually the chain must lead to native types).
+@@ -258,11 +264,12 @@ Variant ThemeOwner::get_theme_item_in_types(Theme::DataType p_data_type, const S
+ 
+ 	while (owner_node) {
+ 		// For each theme resource check the theme types provided and see if p_name exists with any of them.
+-		for (const StringName &E : p_theme_types) {
+-			Ref<Theme> owner_theme = _get_owner_node_theme(owner_node);
+-
+-			if (owner_theme.is_valid() && owner_theme->has_theme_item(p_data_type, p_name, E)) {
+-				return owner_theme->get_theme_item(p_data_type, p_name, E);
++		Ref<Theme> owner_theme = _get_owner_node_theme(owner_node);
++		if (owner_theme.is_valid()) {
++			for (const StringName &E : p_theme_types) {
++				if (owner_theme->has_theme_item(p_data_type, p_name, E)) {
++					return owner_theme->get_theme_item(p_data_type, p_name, E);
++				}
+ 			}
+ 		}
+ 
+@@ -294,11 +301,12 @@ bool ThemeOwner::has_theme_item_in_types(Theme::DataType p_data_type, const Stri
+ 
+ 	while (owner_node) {
+ 		// For each theme resource check the theme types provided and see if p_name exists with any of them.
+-		for (const StringName &E : p_theme_types) {
+-			Ref<Theme> owner_theme = _get_owner_node_theme(owner_node);
+-
+-			if (owner_theme.is_valid() && owner_theme->has_theme_item(p_data_type, p_name, E)) {
+-				return true;
++		Ref<Theme> owner_theme = _get_owner_node_theme(owner_node);
++		if (owner_theme.is_valid()) {
++			for (const StringName &E : p_theme_types) {
++				if (owner_theme->has_theme_item(p_data_type, p_name, E)) {
++					return true;
++				}
+ 			}
+ 		}
+ 
 diff --git a/scu_builders.py b/scu_builders.py
 index 0a98d85..5dc409b 100644
 --- a/scu_builders.py
@@ -317,3 +625,129 @@ index 0a98d85..5dc409b 100644
  
      process_folder(["editor"], [], 32)
      process_folder(["editor/animation"])
+diff --git a/servers/rendering/shader_language.cpp b/servers/rendering/shader_language.cpp
+index 7e87645..9966b84 100644
+--- a/servers/rendering/shader_language.cpp
++++ b/servers/rendering/shader_language.cpp
+@@ -743,9 +743,9 @@ ShaderLanguage::Token ShaderLanguage::_get_token() {
+ 						}
+ 					}
+ 
+-					String str;
+ 					int i = 0;
+ 					bool digit_after_exp = false;
++					bool needs_lowercase = false;
+ 
+ 					while (true) {
+ 						const char32_t symbol = String::char_lowercase(GETCHAR(i));
+@@ -808,10 +808,14 @@ ShaderLanguage::Token ShaderLanguage::_get_token() {
+ 							}
+ 							return _make_token(TK_ERROR, "Invalid (integer) numeric constant");
+ 						}
+-						str += symbol;
++						needs_lowercase |= symbol != GETCHAR(i);
+ 						i++;
+ 					}
+ 
++					String str = code.substr(char_idx, i);
++					if (needs_lowercase) {
++						str = str.to_lower();
++					}
+ 					char32_t last_char = str[str.length() - 1];
+ 
+ 					if (hexa_found) { // Integer (hex).
+@@ -901,28 +905,24 @@ ShaderLanguage::Token ShaderLanguage::_get_token() {
+ 				}
+ 
+ 				if (is_ascii_identifier_char(GETCHAR(0))) {
+-					// parse identifier
+-					String str;
+-
+-					while (is_ascii_identifier_char(GETCHAR(0))) {
+-						str += char32_t(GETCHAR(0));
++					// Lookahead can tokenize an identifier several times. Slice it once
++					// instead of growing a UTF-32 buffer one character at a time.
++					const int start = char_idx;
++					do {
+ 						char_idx++;
+-					}
+-
+-					//see if keyword
+-					//should be converted to a static map
+-					int idx = 0;
+-
+-					while (keyword_list[idx].text) {
+-						if (str == keyword_list[idx].text) {
+-							return _make_token(keyword_list[idx].token);
++					} while (is_ascii_identifier_char(GETCHAR(0)));
++					const String str = code.substr(start, char_idx - start);
++					static const HashMap<String, TokenType> keywords = [] {
++						HashMap<String, TokenType> table;
++						for (int i = 0; keyword_list[i].text; i++) {
++							table.insert(keyword_list[i].text, keyword_list[i].token);
+ 						}
+-						idx++;
++						return table;
++					}();
++					if (const TokenType *keyword = keywords.getptr(str)) {
++						return _make_token(*keyword);
+ 					}
+-
+-					str = str.replace("dus_", "_");
+-
+-					return _make_token(TK_IDENTIFIER, str);
++					return _make_token(TK_IDENTIFIER, str.replace("dus_", "_"));
+ 				}
+ 
+ 				if (GETCHAR(0) > 32) {
+@@ -3560,8 +3560,9 @@ bool ShaderLanguage::_validate_function_call(BlockNode *p_block, const FunctionI
+ 
+ 	ERR_FAIL_COND_V(p_func->arguments[0]->type != Node::NODE_TYPE_VARIABLE, false);
+ 
+-	StringName name = static_cast<VariableNode *>(p_func->arguments[0])->name.operator String();
+-	StringName rname = static_cast<VariableNode *>(p_func->arguments[0])->rname.operator String();
++	const VariableNode *callee = static_cast<VariableNode *>(p_func->arguments[0]);
++	const StringName &name = callee->name;
++	const StringName &rname = callee->rname;
+ 
+ 	for (int i = 1; i < p_func->arguments.size(); i++) {
+ 		args.push_back(p_func->arguments[i]->get_datatype());
+@@ -3605,16 +3606,19 @@ bool ShaderLanguage::_validate_function_call(BlockNode *p_block, const FunctionI
+ 	int builtin_idx = 0;
+ 
+ 	if (argcount <= 4) {
+-		// test builtins
+-		int idx = 0;
+-
+-		while (builtin_func_defs[idx].name) {
+-			if (completion_class != builtin_func_defs[idx].tag) {
+-				idx++;
+-				continue;
+-			}
+-
+-			if (name == builtin_func_defs[idx].name) {
++		// Preserve declaration order for implicit conversions and diagnostics.
++		static const HashMap<String, LocalVector<int>> overloads = [] {
++			HashMap<String, LocalVector<int>> table;
++			for (int i = 0; builtin_func_defs[i].name; i++) {
++				table[builtin_func_defs[i].name].push_back(i);
++			}
++			return table;
++		}();
++		if (const LocalVector<int> *matches = overloads.getptr(String(name))) {
++			for (int idx : *matches) {
++				if (completion_class != builtin_func_defs[idx].tag) {
++					continue;
++				}
+ 				failed_builtin = true;
+ 				bool fail = false;
+ 				for (int i = 0; i < argcount; i++) {
+@@ -3803,8 +3807,6 @@ bool ShaderLanguage::_validate_function_call(BlockNode *p_block, const FunctionI
+ 					return true;
+ 				}
+ 			}
+-
+-			idx++;
+ 		}
+ 	}
+ 
