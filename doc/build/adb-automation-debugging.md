@@ -169,7 +169,7 @@ tools/debug/sts2-adb-debug.sh --help
 ```bash
 COMPAT_PACK_BUILD_MODE=matrix tools/package/build_importer_apk.sh
 adb install -r dist/sts2-re-importer.apk
-# 确认导入、隔离与提示后，传入所选配置 ID。可选 TRACE_PROCESSOR_SHELL 提供 RSS。
+# 确认导入、隔离与提示后，传入所选配置 ID。可选 TRACE_PROCESSOR_SHELL 提供 RSS、交换量和断电整机功率。
 TRACE_PROCESSOR_SHELL=/path/to/trace_processor_shell tools/debug/benchmark-gameplay.sh PROFILE_ID 110
 ```
 
@@ -178,6 +178,8 @@ TRACE_PROCESSOR_SHELL=/path/to/trace_processor_shell tools/debug/benchmark-gamep
 性能版本与主应用不共用数据。复测结束后切回主应用即可；若不再使用，先导出想保留的测试数据，卸载 `com.megacrit.sts2re.perf` 会删除测试包的本体副本、隔离存档和设置。不要卸载 `com.megacrit.sts2re`。
 
 `tools/debug/game-frame-stats.py <结果目录>/game` 读取 `game.surf` 和 `game.godot`，可用 `--processor` 读取 `game.pftrace` 的进程 RSS。SurfaceView 的实际呈现时间来自 SurfaceFlinger `--latency` 第二列，不用面板 Hz、`FramePostDraw` 或系统合成帧代替；按启动时钟和单调时钟配对，历史窗口断档或缺少完整两战时报错。`run` 包括开局、转场、奖励和两战，`idle_tail` 只取开始前 5 秒。KGSL 忙碌比是设备计数器；CPU 秒、GPU 忙碌比和渲染器内存都不是瓦数，USB 充电中的电池读数不能当作应用耗电。部分 ROM 不提供该图层或 KGSL 计数器。
+
+`game.power` 记录采集前后的供电状态。提供 trace processor 且两端都在放电、没有外接供电、采样电量没有回升并且窗口内功率采样连续时，`device_battery_w` 为 Perfetto 电池功率的时间加权均值（瓦），包含屏幕和系统，不是应用独占功耗。保持亮度与温度相近，短窗口不宜推断续航。`swap_mean_mib` / `swap_peak_mib` 是进程换出量，不是压缩后占用；同时阅读 RSS。探针不在出牌时遍历 Mono 堆。
 
 ## 产物位置
 

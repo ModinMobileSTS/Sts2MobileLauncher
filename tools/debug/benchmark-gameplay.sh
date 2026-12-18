@@ -36,6 +36,8 @@ debug --run-id "$id" run --profile "$profile" --launch --mods-only GameplayProbe
     --performance-overlay-mode off --log-level info --settings-json \
     "'{\"fps_limit\":120,\"vsync\":\"off\",\"skip_intro_logo\":true,\"mobile_selection_confirmation\":false,\"preload_enabled\":true,\"preload_combat_code_enabled\":true}'" > "$out/launch.log"
 trace="/data/misc/perfetto-traces/$id.pftrace"
+battery() { phone shell 'dumpsys battery' | grep -E 'powered:|Charge counter:|status:|level:|temperature:' || true; }
+battery > "$out/game.power"
 { cat "$ROOT/tools/debug/gameplay.pbtxt"; echo "duration_ms: ${seconds}000"; } | \
     phone shell -T "perfetto --txt -c - -o $trace" > "$out/perfetto.log" 2>&1 &
 tracing=$!
@@ -55,6 +57,7 @@ while [ "$(date +%s)" -lt "$end" ]; do
 done
 DEVICE
 wait "$tracing"
+battery >> "$out/game.power"
 phone pull "$trace" "$out/game.pftrace"
 phone shell rm "$trace"
 private cat "$dir/logs/godot.log" > "$out/game.godot"

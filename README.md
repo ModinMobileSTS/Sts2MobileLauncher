@@ -22,7 +22,7 @@
   <img src="https://img.shields.io/badge/Godot-4.5_Mono-478CBF.svg" alt="Godot">
 </p>
 
-**Performance test branch** (`com.megacrit.sts2re.perf`): install alongside the normal app, import your own game and use the local full pack (`COMPAT_PACK_BUILD_MODE=matrix tools/package/build_importer_apk.sh`). New settings target 120 FPS without lowering resolution, effects or animation quality. The main menu and interactive map can drop to 30 FPS after five seconds without input. Existing FPS limits remain in force on wake. Combat code warmup trades startup work for fewer first-use stalls. A 120 Hz display and a 120 FPS cap do not guarantee 120 presented frames/s. [Device benchmark](doc/build/adb-automation-debugging.md#gameplay-benchmark).
+**Performance test branch** (`com.megacrit.sts2re.perf`): install alongside the normal app, import your own game and use the local full pack (`COMPAT_PACK_BUILD_MODE=matrix tools/package/build_importer_apk.sh`). New settings target 120 FPS without lowering resolution, effects or animation quality. The main menu and interactive map can drop to 24 FPS after five seconds without input. Existing FPS limits remain in force on wake. Combat code warmup trades startup work for fewer first-use stalls. On supported kernels, cold Simplified Chinese font data can move to swap without reducing text quality. This reduces residency, not the size of the data. A 120 Hz display and a 120 FPS cap do not guarantee 120 presented frames/s. [Device benchmark](doc/build/adb-automation-debugging.md#gameplay-benchmark).
 
 ## Screenshots
 

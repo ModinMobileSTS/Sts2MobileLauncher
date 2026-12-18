@@ -42,13 +42,38 @@ def read_fences(path):
     return sorted(times), gpu, holes
 
 
-def rss_samples(trace, processor):
-    query = """SELECT c.ts, c.value FROM counter c JOIN process_counter_track t
+def trace_samples(base, processor):
+    query = """SELECT c.ts, t.name, c.value FROM counter c JOIN process_counter_track t
         ON t.id=c.track_id JOIN process p USING(upid)
-        WHERE t.name='mem.rss' AND p.name='com.megacrit.sts2re.perf' ORDER BY c.ts;"""
-    output = subprocess.run([processor, '-q', '/dev/stdin', str(trace)], input=query,
+        WHERE t.name IN ('mem.rss','mem.swap') AND p.name='com.megacrit.sts2re.perf'
+        UNION ALL SELECT c.ts, t.name, c.value FROM counter c JOIN counter_track t ON t.id=c.track_id
+        WHERE t.name IN ('batt.power_mw','batt.charge_uah') ORDER BY 1;"""
+    output = subprocess.run([processor, '-q', '/dev/stdin', str(base.with_suffix('.pftrace'))], input=query,
                             check=True, text=True, stdout=subprocess.PIPE).stdout
-    return [(int(row['ts']), float(row['value']) / 2**20) for row in csv.DictReader(io.StringIO(output))]
+    samples = {'mem.rss': [], 'mem.swap': [], 'batt.power_mw': [], 'batt.charge_uah': []}
+    for row in csv.DictReader(io.StringIO(output)):
+        samples[row['name']].append((int(row['ts']), float(row['value'])))
+    path = base.with_suffix('.power')
+    state = path.read_text() if path.is_file() else ''
+    charge = samples['batt.charge_uah']
+    # The battery counter covers the whole device. USB input, missing status
+    # or a rising counter makes it unsuitable even if Perfetto reports watts.
+    if (re.findall(r'^\s*status:\s*(\d+)', state, re.M) != ['3', '3'] or 'powered: true' in state
+            or len(charge) < 2 or any(b[1] > a[1] for a, b in zip(charge, charge[1:]))):
+        samples['batt.power_mw'].clear()
+    return samples
+
+
+def device_watts(samples, start, end):
+    # Integrate the last reported value until the next sample. Don't extrapolate
+    # missing edges or gaps larger than three 500 ms sampling periods.
+    total = covered = 0
+    for (a, mw), (b, _) in zip(samples, samples[1:]):
+        interval = min(b, end) - max(a, start)
+        if interval > 0 and b - a <= 1.5 * NS:
+            total += interval * abs(mw)
+            covered += interval
+    return round(total / covered / 1000, 3) if covered == end - start else None
 
 
 def frame_stats(times, start, end):
@@ -88,7 +113,8 @@ def analyze(base, processor):
     start, end = phases[0][0] + offset, phases[-1][0] + offset
     if not times or times[0] > start or times[-1] < end or any(a < end and b > start for a, b in holes):
         raise ValueError('incomplete SurfaceFlinger history; use a longer capture or sample more often')
-    rss = rss_samples(base.with_suffix('.pftrace'), processor) if processor else []
+    samples = trace_samples(base, processor) if processor else {}
+    rss = samples.get('mem.rss', [])
     if processor and (not rss or rss[0][0] > phases[0][0] or rss[-1][0] < phases[-1][0] - NS):
         raise ValueError('missing process RSS coverage')
     result = {'cards': sum(e[1] == 'card' for e in events), 'windows': {}}
@@ -104,10 +130,14 @@ def analyze(base, processor):
         loads = [(busy, total) for ts, busy, total in gpu if a <= ts < b]
         if loads:
             stats['gpu_busy_pct'] = round(100 * sum(g for g, _ in loads) / sum(d for _, d in loads), 1)
-        memory = [mb for ts, mb in rss if a <= ts < b]
-        if memory:
-            stats['rss_mean_mib'] = round(statistics.mean(memory), 1)
-            stats['rss_peak_mib'] = round(max(memory), 1)
+        for kind in ('rss', 'swap'):
+            memory = [value for ts, value in samples.get('mem.' + kind, ()) if a <= ts < b]
+            if memory:
+                stats[kind + '_mean_mib'] = round(statistics.mean(memory) / 2**20, 1)
+                stats[kind + '_peak_mib'] = round(max(memory) / 2**20, 1)
+        watts = device_watts(samples.get('batt.power_mw', ()), a, b)
+        if watts is not None:
+            stats['device_battery_w'] = watts
         stats['renderer_end_mib'] = round(last['vram'] / 2**20, 1)
         stats['end_fps_limit'] = last['fpsCap']
         result['windows'][name] = stats
@@ -118,6 +148,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('base', type=Path, help='capture path without .godot/.surf/.pftrace suffix')
     parser.add_argument('--processor', default=os.getenv('TRACE_PROCESSOR_SHELL'),
-                        help='Perfetto trace_processor_shell executable for process RSS')
+                        help='Perfetto trace_processor_shell for process RSS, swap and unplugged device power')
     args = parser.parse_args()
     print(json.dumps(analyze(args.base, args.processor), indent=2))

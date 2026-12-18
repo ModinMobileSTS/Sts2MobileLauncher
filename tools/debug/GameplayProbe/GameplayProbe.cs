@@ -46,8 +46,9 @@ public sealed class GameplayProbe : IRoomHandler
         return t.Seconds * 1_000_000_000 + t.Nanos;
     }
 
-    // Perfetto uses BOOTTIME, SurfaceFlinger --latency uses MONOTONIC.
-    private static void Mark(string message) => GD.Print($"PERFPROBE {Ns(7)} cpu={Ns(2)} {message} fpsCap={Engine.MaxFps} mono={Ns(1)} gc={GC.CollectionCount(0)}/{GC.CollectionCount(2)} managed={GC.GetTotalMemory(false)} vram={RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.VideoMemUsed)}");
+    // Perfetto uses BOOTTIME, SurfaceFlinger --latency uses MONOTONIC. Even the
+    // non-collecting GetTotalMemory walks the Mono heap; sample RSS externally.
+    private static void Mark(string message) => GD.Print($"PERFPROBE {Ns(7)} cpu={Ns(2)} {message} fpsCap={Engine.MaxFps} mono={Ns(1)} gc={GC.CollectionCount(0)}/{GC.CollectionCount(2)} vram={RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.VideoMemUsed)}");
 
     public static void Initialize()
     {

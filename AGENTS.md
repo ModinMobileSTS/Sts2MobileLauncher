@@ -5,9 +5,11 @@
 
 ## 0. 总原则
 
+`perf/android-120` 的 Mono 在至少 4 个可用处理器且未继承 `MONO_GC_PARAMS` 时请求并行收集，不改堆上限。只在已核对的 v0.115.0 合并紧邻角色加载的首次章节回收，保留后续章节和房间回收；异步加载期间若有完整回收，下一处理帧才继续场景构建，失败直接传递。首次预加载后尝试归还 bionic 空闲页。Godot 已缓存简中字库原始数据和预烘焙 MSDF 图集只对缓冲区内整页分批请求可恢复的 `MADV_PAGEOUT`，不处理动态光栅图集，不能丢弃数据、释放共享图像或把提示字节当作降幅。legacy 共享注入包含 `StartupMemory.cs`、`RunEntryCollection.cs` 和 `Directory.Build.targets`。回归 `FramePreparation.Tests`、`AndroidRuntimeEnvironmentTest`、`IdleFramePacing.Tests`。真机同时检查 RSS、交换量、战斗最长帧及断电整机功率。
+
 性能实验包用未压缩 DEX 换取可回收映射。`STS2_TARGET_1130` 的 `MapSegmentPatches` 仅对核对过的 MVID 优化重复段查找，保留原版遍历、比较与 RNG 顺序；第三方改动剪枝方法时回退，回归 `port-mod/tests/MapSegment.Tests`。`FloorParticlePatches` 只在 Android GLES 已核对的场景、shader 和材质开关上合并未启用的采样器，不修改共享资源或降低特效。两文件与 `FirstRunCodeWarmup` 一同加入 legacy 注入。存档代码预热仅能读取已冻结的 Json 选项，不主动冻结、不造存档、不绕过 MOD 注册。
 
-**`perf/android-120` 工作树特例（优先于下文主线默认值）**：只用 `com.megacrit.sts2re.perf` 和 matrix importer，不替换主线或内置商业游戏。新建设置 `fps_limit=120`、战斗代码预热默认开；原分辨率和特效不变，静置 5 秒仅菜单/可操作地图临时降至 30。`IdleFramePacingPatches` / `IdleFramePacingPolicy` / `FirstRunCodeWarmup` 随 legacy 注入。首次菜单保留原版默认图集准备和缓存淘汰，只把 `Common` 加载交给主线程分批执行一次，不能再并发启动原版后台脚本加载；返回菜单与局内异步策略不变。菜单专用资源不再常驻；勿把旧版全 pin 和重复加载带回此分支。`tools/debug/benchmark-gameplay.sh` 只在 v0.115.0 双隔离测试配置中启动单独编译的 GameplayProbe；验收看 SurfaceView 实际 present、进程 RSS 和工作负载，不以面板 Hz 或充电电流推算游戏 FPS 或功耗。详见 `doc/build/adb-automation-debugging.md`。
+**`perf/android-120` 工作树特例（优先于下文主线默认值）**：只用 `com.megacrit.sts2re.perf` 和 matrix importer，不替换主线或内置商业游戏。新建设置 `fps_limit=120`、战斗代码预热默认开；原分辨率和特效不变，静置 5 秒仅菜单/可操作地图临时降至 24。`IdleFramePacingPatches` / `IdleFramePacingPolicy` / `FirstRunCodeWarmup` 随 legacy 注入。首次菜单保留原版默认图集准备和缓存淘汰，只把 `Common` 加载交给主线程分批执行一次，不能再并发启动原版后台脚本加载；返回菜单与局内异步策略不变。菜单专用资源不再常驻；勿把旧版全 pin 和重复加载带回此分支。`tools/debug/benchmark-gameplay.sh` 只在 v0.115.0 双隔离测试配置中启动单独编译的 GameplayProbe；验收看 SurfaceView 实际 present、进程 RSS 和工作负载，不以面板 Hz 或充电电流推算游戏 FPS 或功耗。详见 `doc/build/adb-automation-debugging.md`。
 
 - 本工程是 **Slay the Spire 2 Android 重构移植/启动器工程**，不是完整游戏源码仓库。
 - 仓库只维护 Android shell、导入/版本管理逻辑、兼容包构建脚本、Android 兼容补丁源码与通用离线启动层源码；**不提交用户游戏 zip、解压后的完整游戏 payload、大型 Godot/Mono runtime、keystore**。

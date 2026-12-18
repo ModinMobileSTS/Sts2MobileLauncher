@@ -117,6 +117,8 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/RenderWarmupPatches.cs" \
     "STS2AndroidPortCompat/Patches/LifecycleAndPerformancePatches.cs" \
     "STS2AndroidPortCompat/Patches/FirstRunCodeWarmup.cs" \
+    "STS2AndroidPortCompat/Patches/StartupMemory.cs" \
+    "STS2AndroidPortCompat/Patches/RunEntryCollection.cs" \
     "STS2AndroidPortCompat/Patches/MapSegmentPatches.cs" \
     "STS2AndroidPortCompat/Patches/FloorParticlePatches.cs" \
     "STS2AndroidPortCompat/Patches/IdleFramePacingPatches.cs" \
