@@ -128,15 +128,29 @@ public class CompatLaunchReadinessTest {
 		assertNull(host.takePreparedLaunch(previousProfile));
 	}
 
+	@Test public void steamOnAnotherProfileDoesNotBlockLocalPreparationWithTheSameModsAndSaves() throws Exception {
+		String local = profiles.getSelectedProfileId();
+		String steam = profiles.createProfile("fixture-payload", "Steam", "global", "global", "fixture-working", "",
+			LaunchProfileManager.COMPAT_SELECTION_MANUAL, true).id;
+		ExtraSettingsPreferences.setBionicSteamId(context, steam, "12345");
+		profiles.selectProfile(local);
+		GameLaunchPreparationManager prep = new GameLaunchPreparationManager(context);
+		prep.prepareForLaunch();
+		Intent intent = prep.preparedIntent(new Intent(context, GodotApp.class));
+		assertNull(prep.takePreparedLaunch(intent).steamId());
+		profiles.selectProfile(steam);
+		assertEquals(R.string.bionic_steam_need_compat, assertThrows(BionicSteamMode.Failure.class, prep::prepareForLaunch).reason);
+	}
+
 	@Test public void localTicketCannotStartSteamAfterModeChanged() throws Exception {
 		GameLaunchPreparationManager preparation = new GameLaunchPreparationManager(context);
 		preparation.prepareForLaunch();
 		Intent local = preparation.preparedIntent(new Intent(context, GodotApp.class));
 		try {
-			ExtraSettingsPreferences.setBionicSteamId(context, "12345");
+			ExtraSettingsPreferences.setBionicSteamId(context, profiles.getSelectedProfileId(), "12345");
 			assertNull(new GameLaunchPreparationManager(context).takePreparedLaunch(local));
 		} finally {
-			ExtraSettingsPreferences.setBionicSteamId(context, null);
+			ExtraSettingsPreferences.setBionicSteamId(context, profiles.getSelectedProfileId(), null);
 		}
 	}
 
@@ -144,7 +158,7 @@ public class CompatLaunchReadinessTest {
 	@Config(shadows = {AndroidLinuxTestShadow.class, SteamAuthPreferencesShadow.class}, instrumentedPackages = "com.godot.game.steam.auth")
 	public void steamRequiresEnabledMatchingFullPackAndIntegerRootCapabilityBeforeLogin() throws Exception {
 		GameLaunchPreparationManager preparation = new GameLaunchPreparationManager(context);
-		ExtraSettingsPreferences.setBionicSteamId(context, "12345");
+		ExtraSettingsPreferences.setBionicSteamId(context, profiles.getSelectedProfileId(), "12345");
 		try {
 			assertEquals(R.string.bionic_steam_need_compat,
 				assertThrows(BionicSteamMode.Failure.class, preparation::verifyPreparedFiles).reason);
@@ -182,7 +196,7 @@ public class CompatLaunchReadinessTest {
 				assertThrows(BionicSteamMode.Failure.class, preparation::prepareForLaunch).reason);
 			assertThrows(IllegalStateException.class, () -> preparation.preparedIntent(new Intent()));
 		} finally {
-			ExtraSettingsPreferences.setBionicSteamId(context, null);
+			ExtraSettingsPreferences.setBionicSteamId(context, profiles.getSelectedProfileId(), null);
 		}
 	}
 

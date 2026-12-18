@@ -693,16 +693,17 @@ public final class SettingsPage {
 		});
 		addSwitchRow(content, R.drawable.ic_ms_edit_24, R.string.dev_inspector_writable_switch, R.string.dev_inspector_writable_hint, settings.optBoolean(ExtraSettingsRepository.KEY_DEV_INSPECTOR_WRITABLE, false), checked -> repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_DEV_INSPECTOR_WRITABLE, checked)));
 		addSwitchRow(content, R.drawable.ic_extension_24, R.string.android_compat_pack_enabled_switch, R.string.android_compat_pack_enabled_hint, settings.optBoolean(ExtraSettingsRepository.KEY_ANDROID_COMPAT_PACK_ENABLED, true), checked -> repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_ANDROID_COMPAT_PACK_ENABLED, checked)));
+		String profileId = new LaunchProfileManager(context).getSelectedProfileId();
 		MaterialSwitch steam = addSwitchRow(content, R.drawable.ic_groups_24, R.string.bionic_steam_title,
-			R.string.bionic_steam_help, ExtraSettingsPreferences.getBionicSteamId(context) != null);
+			R.string.bionic_steam_help, ExtraSettingsPreferences.getBionicSteamId(context, profileId) != null);
 		steam.setContentDescription(context.getString(R.string.bionic_steam_title));
 		steam.setOnCheckedChangeListener((button, checked) -> {
 			if (checked) {
 				// Leave the switch off until the user confirms the specific Steam Center account.
 				button.setChecked(false);
-				actions.requestBionicSteamConsent();
+				actions.requestBionicSteamConsent(profileId);
 			} else {
-				ExtraSettingsPreferences.setBionicSteamId(context, null);
+				ExtraSettingsPreferences.setBionicSteamId(context, profileId, null);
 				actions.showMessage(context.getString(R.string.bionic_steam_local_saved));
 			}
 		});

@@ -334,15 +334,15 @@
     <string name="lan_compatibility_mod_list_required">MOD name cannot be empty.</string>
     <string name="lan_compatibility_mod_list_duplicate">That MOD entry is already in the list.</string>
     <string name="edit">Edit</string>
-    <string name="bionic_steam_title">Original Steam multiplayer (testing only)</string>
-    <string name="bionic_steam_help">This device uses local multiplayer by default. Turning this on uses your Steam Center account and suspends the local patch without changing its settings. Fully exit and restart the game to switch modes.</string>
+    <string name="bionic_steam_title">Original Steam multiplayer</string>
+    <string name="bionic_steam_help">Off by default. Applies only to the current launch profile. Uses your Steam Center account and suspends the local multiplayer patch without changing its settings. Fully exit and restart the game to switch modes.</string>
     <string name="bionic_steam_import">Import native Steam components</string>
     <string name="bionic_steam_import_help">You can download the components when you first turn on Steam multiplayer. If you already have steam-androidarm64-20260709.tzst, import it here without extracting it.</string>
     <string name="bionic_steam_download_title">Download native Steam components?</string>
     <string name="bionic_steam_download_prompt">Steam multiplayer needs additional components (%1$s). The launcher will download them from a third-party site, GameNative (downloads.gamenative.app), and verify them before installation.\n\nThe download does not send Steam credentials. Enabling multiplayer still requires separate account approval.</string>
     <string name="bionic_steam_downloading">Downloading native Steam components</string>
     <string name="bionic_steam_download_failed">Could not download, verify or install native Steam components. Check your connection and free space, then retry. You can also cancel and choose “Import native Steam components”.</string>
-    <string name="bionic_steam_consent">For testing only. Allow the game to sign in to Steam on every launch using the saved credentials for your Steam Center account (SteamID: %1$s)? This account must own the game. Sign-in may interrupt sessions on other devices. Steam may show your online status and game activity, and friends can see your lobby. Switching accounts requires new consent.\n\nThird-party MODs and native components run in the game process. They may read sign-in credentials and compromise your account. Only use content you trust.\n\nRequires verified components and a recent full compatibility pack that supports this mode. Failures will not switch you to local multiplayer automatically. Turn this off any time, then fully exit and restart the game.</string>
+    <string name="bionic_steam_consent">Allow the game to sign in to Steam every time you launch this profile using the saved credentials for your Steam Center account (SteamID: %1$s)? This account must own the game. Sign-in may interrupt sessions on other devices. Steam may show your online status and game activity, and friends can see your lobby. Switching accounts requires new consent.\n\nThird-party MODs and native components run in the game process. They may read sign-in credentials and compromise your account. Only use content you trust.\n\nRequires verified components and a recent full compatibility pack that supports this mode. Failures will not switch you to local multiplayer automatically. Turn this off any time, then fully exit and restart the game.</string>
     <string name="bionic_steam_authorize">Allow and enable</string>
     <string name="bionic_steam_enabled">Steam multiplayer authorized. Restart the game to apply.</string>
     <string name="bionic_steam_local">Switch to local</string>
@@ -351,7 +351,7 @@
     <string name="bionic_steam_imported">Steam components verified and installed.</string>
     <string name="bionic_steam_import_failed">Could not verify or install the components. Check free space and select an unmodified, complete steam-androidarm64-20260709.tzst.</string>
     <string name="bionic_steam_need_login">Sign in to Steam Center with an account that owns the game. Sign in again if the saved credentials are missing, invalid or expired.</string>
-    <string name="bionic_steam_changed">The current account is not authorized or the mode has changed. Turn off Steam multiplayer in Settings → System, then authorize the current account or stay in local mode.</string>
+    <string name="bionic_steam_changed">The current account is not authorized, or the launch profile or multiplayer mode has changed. Turn off Steam multiplayer in Settings → System, then authorize the current account or stay in local mode.</string>
     <string name="bionic_steam_need_runtime">Steam components are missing or failed verification. In Settings → System, turn Steam multiplayer off and back on to download again, import a local file, or switch to local multiplayer.</string>
     <string name="bionic_steam_need_compat">Enable and select a matching full compatibility pack with Steam multiplayer support. Older packs and the offline fallback do not support this mode. You can also switch to local multiplayer.</string>
     <string name="bionic_steam_need_wrapper">Steamworks.NET.dll is missing or unsupported. Reimport a supported Windows game build or switch to local multiplayer.</string>

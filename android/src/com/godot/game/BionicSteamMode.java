@@ -71,10 +71,7 @@ final class BionicSteamMode {
 
 	static void requireCompatible(Context context, CompatPackManager manager, CompatPackManager.CompatPack pack,
 			JSONObject payload) throws Failure {
-		if (!BuildConfig.FLAVOR.equals("mono") || pack == null || pack.targetId.isEmpty()
-				|| pack.manifest.optInt("schema", 0) != 2 || manager.isOfflineBootstrapPack(pack)
-				|| CompatPackManager.MATCH_MODE_OFFLINE_WILDCARD.equals(pack.matchMode)
-				|| !Integer.valueOf(1).equals(pack.manifest.opt("bionic_steam_api"))
+		if (!BuildConfig.FLAVOR.equals("mono") || pack == null || !pack.supportsSteamMultiplayer()
 				|| !manager.isPackCompatibleWithPayload(pack, payload)) {
 			throw new Failure(context, R.string.bionic_steam_need_compat);
 		}
@@ -97,9 +94,18 @@ final class BionicSteamMode {
 		return signedIn(context).steamId64;
 	}
 
-	static void authorize(Context context, String displayedId) throws Failure {
+	static void requireProfile(Context context, String profileId) throws Failure {
+		if (profileId.isEmpty()) throw new Failure(context, R.string.launch_profiles_empty);
+		if (!profileId.equals(new LaunchProfileManager(context).getSelectedProfileId())) {
+			throw new Failure(context, R.string.bionic_steam_changed);
+		}
+		requireSelectedCompat(context);
+	}
+
+	static void authorize(Context context, String profileId, String displayedId) throws Failure {
 		requireAccount(context, displayedId);
-		ExtraSettingsPreferences.setBionicSteamId(context, displayedId);
+		requireProfile(context, profileId);
+		ExtraSettingsPreferences.setBionicSteamId(context, profileId, displayedId);
 	}
 
 	static SteamAuthStore.SavedAuthMaterial requireAccount(Context context, String approvedId) throws Failure {

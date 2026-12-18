@@ -460,7 +460,13 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 				}
 				return;
 			}
-			boolean steam = ExtraSettingsPreferences.getBionicSteamId(this) != null;
+			boolean steam = selectedProfile != null && ExtraSettingsPreferences.getBionicSteamId(this, selectedProfile.id) != null;
+			// An in-place upgrade may still be replacing the full family or migrating a test binding.
+			if (steam && !bundledCompatPackBootstrapFinished) {
+				pendingCompatRecommendationLaunch = true;
+				showMessage(getString(R.string.status_checking_compat_recommendation));
+				return;
+			}
 			if (!compatPackManager.isCompatPackEnabled()) {
 				if (steam) throw new BionicSteamMode.Failure(this, R.string.bionic_steam_need_compat);
 				showCompatDisabledLaunchWarning();
@@ -562,11 +568,11 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	}
 
 	@Override
-	public void requestBionicSteamConsent() {
-		prepareBionicSteam(false);
+	public void requestBionicSteamConsent(String profileId) {
+		prepareBionicSteam(profileId, false);
 	}
 
-	private void prepareBionicSteam(boolean download) {
+	private void prepareBionicSteam(String profileId, boolean download) {
 		if (busy || !resumed || isFinishing() || isDestroyed()) return;
 		busy = true;
 		long foreground = compatForegroundGeneration;
@@ -584,10 +590,11 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 					progress.cancellation.throwIfCanceled();
 				}
 				String id = BionicSteamMode.currentSteamId(this);
-				next = () -> showBionicSteamConsent(id);
+				BionicSteamMode.requireProfile(this, profileId);
+				next = () -> showBionicSteamConsent(profileId, id);
 			} catch (BionicSteamMode.Failure error) {
 				if (error.reason == R.string.bionic_steam_need_runtime || error.reason == R.string.bionic_steam_download_failed) {
-					next = () -> showBionicSteamDownload(error.reason == R.string.bionic_steam_download_failed);
+					next = () -> showBionicSteamDownload(profileId, error.reason == R.string.bionic_steam_download_failed);
 				} else {
 					next = () -> showBionicSteamError(error, download);
 				}
@@ -608,24 +615,24 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 		}, "sts2-steam-consent").start();
 	}
 
-	private void showBionicSteamDownload(boolean retry) {
+	private void showBionicSteamDownload(String profileId, boolean retry) {
 		new MaterialAlertDialogBuilder(this)
 			.setTitle(R.string.bionic_steam_download_title)
 			.setMessage(retry ? getString(R.string.bionic_steam_download_failed)
 				: getString(R.string.bionic_steam_download_prompt, Formatter.formatFileSize(this, BionicSteamRuntime.ARCHIVE_BYTES)))
 			.setNegativeButton(android.R.string.cancel, null)
 			.setPositiveButton(retry ? R.string.mod_install_retry : R.string.compat_online_download,
-				(dialog, which) -> prepareBionicSteam(true))
+				(dialog, which) -> prepareBionicSteam(profileId, true))
 			.show();
 	}
 
-	private void showBionicSteamConsent(String id) {
+	private void showBionicSteamConsent(String profileId, String id) {
 		new MaterialAlertDialogBuilder(this)
 			.setTitle(R.string.bionic_steam_title)
 			.setMessage(getString(R.string.bionic_steam_consent, id))
 			.setNegativeButton(android.R.string.cancel, null)
 			.setPositiveButton(R.string.bionic_steam_authorize, (dialog, which) -> runAsyncOperation(null, () -> {
-				BionicSteamMode.authorize(this, id);
+				BionicSteamMode.authorize(this, profileId, id);
 				return getString(R.string.bionic_steam_enabled);
 			}))
 			.show();
@@ -3103,9 +3110,10 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 		if (failure.reason == R.string.bionic_steam_need_login) {
 			prompt.setNeutralButton(R.string.steam_cloud_open_center, (dialog, which) -> openSteamAccount());
 		}
-		if (ExtraSettingsPreferences.getBionicSteamId(this) != null) {
+		String profileId = launchProfileManager.getSelectedProfileId();
+		if (ExtraSettingsPreferences.getBionicSteamId(this, profileId) != null) {
 			prompt.setNegativeButton(R.string.bionic_steam_local, (dialog, which) -> {
-				ExtraSettingsPreferences.setBionicSteamId(this, null);
+				ExtraSettingsPreferences.setBionicSteamId(this, profileId, null);
 				refreshCurrentScreen();
 				showMessage(getString(R.string.bionic_steam_local_saved));
 			});

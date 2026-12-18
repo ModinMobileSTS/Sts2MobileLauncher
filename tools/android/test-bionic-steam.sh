@@ -8,7 +8,7 @@ sts2_init_env
 : "${GODOT_BIN:?Set GODOT_BIN to the Godot 4.5.1 .NET executable}"
 project="$ROOT/tools/android/tests/BionicSteam.Tests"
 cpp="$ROOT/android/src/main/cpp"
-variants="$ROOT/port-mod/dist/compat-matrix/${COMPAT_MATRIX_PACK_ID:-sts2-android-compat-bionic}/variants"
+variants="$ROOT/port-mod/dist/compat-matrix/${COMPAT_MATRIX_PACK_ID:-sts2-android-compat}/variants"
 temp=$(mktemp -d)
 trap 'rm -rf "$temp"' EXIT
 cc -std=gnu17 -fPIC -shared -I"$cpp" "$cpp/bionic_steam_api.c" "$project/pipe.c" -o "$temp/libsts2_steam.so"

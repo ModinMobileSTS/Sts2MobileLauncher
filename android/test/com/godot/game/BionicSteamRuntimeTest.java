@@ -59,7 +59,7 @@ public class BionicSteamRuntimeTest {
 		assertFalse(Files.isSymbolicLink(stage.toPath()));
 		assertFalse(stage.exists());
 		assertArrayEquals(old, Files.readAllBytes(sentinel.toPath()));
-		assertNull(ExtraSettingsPreferences.getBionicSteamId(context));
+		assertNull(ExtraSettingsPreferences.getBionicSteamId(context, "fixture"));
 	}
 
 	@Test public void oversizedStreamIsBoundedBeforeArchiveParsing() {
@@ -97,7 +97,7 @@ public class BionicSteamRuntimeTest {
 		assertEquals(invalid.length(), received.get());
 		assertArrayEquals(new byte[] {1, 2, 3}, Files.readAllBytes(sentinel.toPath()));
 		assertFalse(new File(root, ".steam-import").exists());
-		assertNull(ExtraSettingsPreferences.getBionicSteamId(context));
+		assertNull(ExtraSettingsPreferences.getBionicSteamId(context, "fixture"));
 	}
 
 	@Test public void cancellingDuringDownloadCancelsTheCallAndDiscardsPartialData() {
@@ -113,14 +113,14 @@ public class BionicSteamRuntimeTest {
 		assertTrue(requestCall.get().isCanceled());
 		assertFalse(new File(root, ".steam-import").exists());
 		assertFalse(live.exists());
-		assertNull(ExtraSettingsPreferences.getBionicSteamId(context));
+		assertNull(ExtraSettingsPreferences.getBionicSteamId(context, "fixture"));
 	}
 
 	@Test public void rejectedHttpResponsesDoNotStartInstallationOrTransmitAccountDetails() {
 		StubTransport transport = new StubTransport();
 		transport.add((request, call) -> response(request, 302, new byte[0]).header("Location", "http://untrusted.invalid/file").build());
 		transport.reply(200, new byte[] {1});
-		ExtraSettingsPreferences.setBionicSteamId(context, "76561198000000001");
+		ExtraSettingsPreferences.setBionicSteamId(context, "fixture", "76561198000000001");
 		for (int i = 0; i < 2; i++) {
 			assertEquals(R.string.bionic_steam_download_failed, assertThrows(BionicSteamMode.Failure.class, () ->
 				BionicSteamRuntime.downloadAndInstall(context, transport.client, new CancellationSignal(),

@@ -55,7 +55,8 @@ final class BionicSteam {
 				BionicSteamRuntime.verifySteamworks(context);
 				File libraries = BionicSteamRuntime.verifiedDirectory(context);
 				SteamAuthStore.SavedAuthMaterial account = BionicSteamMode.requireAccount(context, steamId);
-				if (!steamId.equals(ExtraSettingsPreferences.getBionicSteamId(context))) {
+				String profileId = new LaunchProfileManager(context).getSelectedProfileId();
+				if (!steamId.equals(ExtraSettingsPreferences.getBionicSteamId(context, profileId))) {
 					throw new BionicSteamMode.Failure(context, R.string.bionic_steam_changed);
 				}
 				if (stopped) return;

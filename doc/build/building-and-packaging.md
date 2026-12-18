@@ -294,20 +294,18 @@ REFERENCE_FLAVOR=original tools/android/build-port-mod.sh
 脚本会从 `.env` 解析对应的 `STS2_ORIGINAL_*_REFERENCE_DIR`，并通过 MSBuild 属性 `CompatReferenceDir` 传入，不依赖 `port-mod/refs` 中的个人 symlink。
 
 <a id="bionic-steam"></a>
-### 5.1 原版 Steam 联机实验包
+### 5.1 原版 Steam 联机与同版本覆盖测试
 
-使用 `arm64-v8a` 导入版与当前本地矩阵。实验包单独命名，不覆盖官方 family、不提高正式 revision，也不改 release pin：
+本地 `matrix` 用同一个 `sts2-android-compat` 完整包支持本地和 Steam 联机，不再设置单独的包 ID 或名称。要在已安装内置 `0.8.1` 的设备上测试，使用相同的版本号；默认开发版 `0.8.1-dev.1` 会被防降级规则拦截：
 
 ```bash
-COMPAT_PACK_BUILD_MODE=matrix \
-COMPAT_MATRIX_PACK_ID=sts2-android-compat-bionic \
-COMPAT_MATRIX_DISPLAY_NAME='Bionic Steam (test)' \
-COMPAT_MATRIX_VERSION=0.8.1-bionic.1 \
-IMPORTER_DIST_APK=dist/sts2-re-bionic-steam.apk \
+COMPAT_PACK_BUILD_MODE=matrix COMPAT_MATRIX_VERSION=0.8.1 \
 tools/package/build_importer_apk.sh
 ```
 
-覆盖安装不会重新绑定已选的官方包。在“版本 → 启动配置”选择 `Bionic Steam (test)` 下与本体一致的目标。新版矩阵清单顶层声明 `bionic_steam_api=1`；旧签名包 `v0.8.1`、legacy、offline bootstrap 和关闭兼容包均不能启用此实验。不要把客户端 `.tzst` 或解压库放入 APK、兼容包或仓库。组件要求、开关与联机验证见[启动流程](../runtime/compat-pack-loading-flow.md#bionic-steam)。
+这是本地构建，不声明官方 revision，不覆盖已发布的 ZIP，也不改 `release` 的固定 tag。相同版本的旧内置包会按 ZIP 摘要刷新；同版在线安装或手动导入的完整包不会自动覆盖。如需在这类设备上测试，可先备份自装包，再在“版本 → 兼容包”移除旧完整包并安装内置包。旧实验版内置包绑定会在主线包具备相同目标和联机能力后自动迁移，手动导入的包不按实验版处理。
+
+已发布的签名 `v0.8.1`、legacy、offline bootstrap 和关闭兼容包的路径不支持原版 Steam 联机。不要把客户端 `.tzst` 或解压库放入 APK、兼容包或仓库。组件要求、开关与联机验证见[启动流程](../runtime/compat-pack-loading-flow.md#bionic-steam)。
 
 ## 6. 构建内置兼容包
 

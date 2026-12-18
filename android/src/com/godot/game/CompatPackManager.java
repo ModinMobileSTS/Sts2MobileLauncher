@@ -26,6 +26,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.Enumeration;
 import java.util.HashSet;
@@ -49,6 +50,7 @@ public final class CompatPackManager {
 	public static final String PACK_KIND_OFFLINE_BOOTSTRAP = "offline-bootstrap";
 	public static final String MATCH_MODE_OFFLINE_WILDCARD = "offline-wildcard";
 	static final int MAX_MANIFEST_SCHEMA = 2;
+	static final String LEGACY_STEAM_PACK_ID = CompatPackReleaseTrust.PACK_ID + "-bionic";
 
 	private static final String PREFS_NAME = "sts2_version_manager";
 	private static final String KEY_SELECTED_COMPAT_PACK_ID = "selected_compat_pack_id";
@@ -75,23 +77,50 @@ public final class CompatPackManager {
 	}
 
 	public List<CompatPack> listInstalledPacks() {
+		return installedCatalog().packs();
+	}
+
+	record InstalledCatalog(List<CompatPack> packs, Set<String> mergedSteamTargets) {}
+
+	InstalledCatalog installedCatalog() {
 		List<CompatPack> packs = new ArrayList<>();
+		List<CompatPack> testBundle = null;
 		synchronized (PACK_STORAGE_LOCK) {
 			File[] children = getCompatPacksRootDir().listFiles(File::isDirectory);
-			if (children == null) {
-				return packs;
-			}
+			if (children == null) return new InstalledCatalog(packs, Collections.emptySet());
 			for (File child : children) {
 				try {
-					packs.addAll(readPacks(child));
+					List<CompatPack> family = readPacks(child);
+					if (LEGACY_STEAM_PACK_ID.equals(child.getName()) && !family.isEmpty()) {
+						JSONObject source = family.get(0).manifest.optJSONObject("installed_source");
+						if (source != null && "bundled_asset".equals(source.optString("kind"))) {
+							testBundle = family;
+							continue;
+						}
+					}
+					packs.addAll(family);
 				} catch (Exception ignored) {
 				}
+			}
+		}
+		// Discovery and profile migration must agree. Keep the original files for rollback,
+		// and never hide an imported pack or a target the main family cannot replace.
+		Set<String> merged = Collections.emptySet();
+		if (testBundle != null) {
+			merged = new HashSet<>();
+			for (CompatPack pack : packs) {
+				if (CompatPackReleaseTrust.PACK_ID.equals(pack.packId) && pack.supportsSteamMultiplayer()) {
+					merged.add(pack.targetId);
+				}
+			}
+			for (CompatPack pack : testBundle) {
+				if (!merged.contains(pack.targetId)) packs.add(pack);
 			}
 		}
 		packs.sort(Comparator
 			.comparing((CompatPack pack) -> pack.displayName, String.CASE_INSENSITIVE_ORDER)
 			.thenComparing(pack -> pack.targetLabel(), String.CASE_INSENSITIVE_ORDER));
-		return packs;
+		return new InstalledCatalog(packs, merged);
 	}
 
 	public CompatPack getSelectedPack() {
@@ -542,7 +571,7 @@ public final class CompatPackManager {
 				copyStreamToFile(inputStream, tempZip);
 			}
 			CompatPack installed = installFromZipFile(tempZip, "saf_zip", displayName, InstallPolicy.DEFAULT, passwords).pack;
-			new LaunchProfileManager(context).refreshAutomaticOfflineCompatSelection();
+			refreshCompatSelections(true);
 			return installed;
 		} finally {
 			FileBrowserSupport.deleteRecursively(tempZip);
@@ -1576,6 +1605,12 @@ public final class CompatPackManager {
 			this.overlayPckFile = overlayPckFile;
 			this.manifest = manifest;
 			this.ready = ready;
+		}
+
+		boolean supportsSteamMultiplayer() {
+			return ready && !targetId.isEmpty() && manifest.optInt("schema", 0) == 2
+				&& !PACK_KIND_OFFLINE_BOOTSTRAP.equals(packKind) && !MATCH_MODE_OFFLINE_WILDCARD.equals(matchMode)
+				&& Integer.valueOf(1).equals(manifest.opt("bionic_steam_api"));
 		}
 
 		public boolean isOfflineWildcard() {

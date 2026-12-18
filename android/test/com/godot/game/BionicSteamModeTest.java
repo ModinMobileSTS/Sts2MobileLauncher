@@ -14,6 +14,7 @@ import androidx.appcompat.app.AlertDialog;
 import com.godot.game.steam.auth.SteamAuthPreferencesShadow;
 import com.google.android.material.materialswitch.MaterialSwitch;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
@@ -26,6 +27,7 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.LooperMode;
 import org.robolectric.shadows.ShadowDialog;
 
+import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
@@ -47,17 +49,37 @@ public class BionicSteamModeTest {
 	private static final String SECOND = "76561198000000002";
 	private Context context;
 	private SharedPreferences auth;
+	private LaunchProfileManager profiles;
+	private String profileId;
 
-	@Before public void setup() {
+	@Before public void setup() throws Exception {
 		context = RuntimeEnvironment.getApplication();
 		auth = context.getSharedPreferences("sts2_steam_auth", Context.MODE_PRIVATE);
+		profiles = new LaunchProfileManager(context);
+		File game = profiles.getPayloadGameDir("game");
+		write(game, ".payload_manifest.json", "{\"identity\":{\"version\":\"v1\"}}");
+		write(game, "SlayTheSpire2.pck", "GDPCfixture");
+		write(game, "data_sts2_windows_x86_64/sts2.dll", "fixture");
+		File pack = new File(new CompatPackManager(context).getCompatPacksRootDir(), CompatPackReleaseTrust.PACK_ID);
+		write(pack, "compat_manifest.json", new JSONObject().put("pack_id", pack.getName()).put("schema", 2)
+			.put("bionic_steam_api", 1).put("targets", new JSONArray().put(new JSONObject()
+				.put("target_id", "v1").put("version", "v1"))).toString());
+		write(pack, "variants/v1/STS2Mobile.dll", "fixture");
+		write(pack, "variants/v1/port_compat.pck", "GDPCfixture");
+		profileId = profiles.createProfile("game", "First", "global", "global", true).id;
+	}
+
+	private static void write(File root, String path, String value) throws Exception {
+		File file = new File(root, path);
+		FileBrowserSupport.ensureDirectory(file.getParentFile());
+		FileBrowserSupport.writeTextFile(file, value);
 	}
 
 	@After public void clear() {
 		Dialog dialog = ShadowDialog.getLatestDialog();
 		if (dialog != null) dialog.dismiss();
 		auth.edit().clear().commit();
-		ExtraSettingsPreferences.setBionicSteamId(context, null);
+		context.getSharedPreferences("sts2_extra_settings", Context.MODE_PRIVATE).edit().clear().commit();
 	}
 
 	@Test public void firstToggleOffersDownloadBeforeLoginAndCancelAllowsAnotherAttempt() throws Exception {
@@ -87,7 +109,7 @@ public class BionicSteamModeTest {
 			shadowOf(Looper.getMainLooper()).idle();
 			assertFalse(prompt.isShowing());
 			assertFalse(control.isChecked());
-			assertNull(ExtraSettingsPreferences.getBionicSteamId(context));
+			assertNull(ExtraSettingsPreferences.getBionicSteamId(context, profileId));
 		}
 	}
 
@@ -99,23 +121,77 @@ public class BionicSteamModeTest {
 		String before = settings.loadSettingsJson().toString();
 		login(FIRST, token(FIRST, Long.MAX_VALUE));
 		assertFalse(systemSwitch(activity, settings).isChecked());
-		Method prompt = GameSettingsActivity.class.getDeclaredMethod("showBionicSteamConsent", String.class);
+		Method prompt = GameSettingsActivity.class.getDeclaredMethod("showBionicSteamConsent", String.class, String.class);
 		prompt.setAccessible(true);
-		prompt.invoke(activity, BionicSteamMode.currentSteamId(context));
+		prompt.invoke(activity, profileId, BionicSteamMode.currentSteamId(context));
 		AlertDialog dialog = (AlertDialog) ShadowDialog.getLatestDialog();
 		assertTrue(((android.widget.TextView) dialog.findViewById(android.R.id.message)).getText().toString().contains(FIRST));
 		dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick();
 		shadowOf(Looper.getMainLooper()).idle();
-		assertNull(ExtraSettingsPreferences.getBionicSteamId(context));
+		assertNull(ExtraSettingsPreferences.getBionicSteamId(context, profileId));
 
-		BionicSteamMode.authorize(context, FIRST);
+		BionicSteamMode.authorize(context, profileId, FIRST);
 		assertEquals(before, settings.loadSettingsJson().toString());
 		login(SECOND, token(SECOND, Long.MAX_VALUE));
 		MaterialSwitch enabled = systemSwitch(activity, settings);
 		assertTrue(enabled.isChecked());
 		enabled.performClick();
-		assertNull(ExtraSettingsPreferences.getBionicSteamId(context));
+		assertNull(ExtraSettingsPreferences.getBionicSteamId(context, profileId));
 		assertEquals(before, settings.loadSettingsJson().toString());
+	}
+
+	@Test public void sharedSavesDoNotShareSteamModeAndLateConsentCannotEnableAnotherProfile() throws Exception {
+		GameSettingsActivity activity = Robolectric.buildActivity(GameSettingsActivity.class).get();
+		activity.setTheme(R.style.Theme_Sts2ExtraSettings);
+		ExtraSettingsRepository settings = new ExtraSettingsRepository(context);
+		login(FIRST, token(FIRST, Long.MAX_VALUE));
+		String other = profiles.createProfile("game", "Second", "global", "global", true).id;
+		assertEquals(R.string.bionic_steam_changed, assertThrows(BionicSteamMode.Failure.class,
+			() -> BionicSteamMode.authorize(context, profileId, FIRST)).reason);
+		assertFalse(systemSwitch(activity, settings).isChecked());
+		BionicSteamMode.authorize(context, other, FIRST);
+		assertTrue(systemSwitch(activity, settings).isChecked());
+		profiles.selectProfile(profileId);
+		assertFalse(systemSwitch(activity, settings).isChecked());
+		BionicSteamMode.authorize(context, profileId, FIRST);
+		systemSwitch(activity, settings).performClick();
+		profiles.selectProfile(other);
+		assertTrue(systemSwitch(activity, settings).isChecked());
+		profiles.deleteProfile(other);
+		assertNull(ExtraSettingsPreferences.getBionicSteamId(context, other));
+		assertFalse(systemSwitch(activity, settings).isChecked());
+	}
+
+	@Test public void previousDeviceWideApprovalTransfersOnlyOnceToTheSelectedProfile() throws Exception {
+		String other = profiles.createProfile("game", "Second", "global", "global", false).id;
+		SharedPreferences prefs = context.getSharedPreferences("sts2_extra_settings", Context.MODE_PRIVATE);
+		prefs.edit().putString("bionic_steam_approved_steamid_v1", FIRST).commit();
+		ExtraSettingsPreferences.migrateLegacySteamApproval(context);
+		assertEquals(FIRST, ExtraSettingsPreferences.getBionicSteamId(context, profileId));
+		profiles.selectProfile(other);
+		ExtraSettingsPreferences.migrateLegacySteamApproval(context);
+		assertNull(ExtraSettingsPreferences.getBionicSteamId(context, other));
+		assertFalse(profiles.buildSelectedLaunchContextJson().contains(FIRST));
+	}
+
+	@Test public void missingProfileCannotPassDeviceApprovalToItsReplacement() throws Exception {
+		SharedPreferences prefs = context.getSharedPreferences("sts2_extra_settings", Context.MODE_PRIVATE);
+		prefs.edit().putString("bionic_steam_approved_steamid_v1", FIRST).commit();
+		FileBrowserSupport.deleteRecursively(new File(profiles.getProfilesRootDir(), profileId));
+		ExtraSettingsPreferences.migrateLegacySteamApproval(context);
+		profiles.bootstrapIfNeeded();
+		assertNotNull(profiles.getSelectedProfile());
+		assertNull(ExtraSettingsPreferences.getBionicSteamId(context, profileId));
+		assertNull(ExtraSettingsPreferences.getBionicSteamId(context, profiles.getSelectedProfileId()));
+		assertFalse(prefs.contains("bionic_steam_approved_steamid_v1"));
+	}
+
+	@Test public void unsupportedProfileCannotBeArmedEvenWhenSteamCenterIsSignedIn() throws Exception {
+		login(FIRST, token(FIRST, Long.MAX_VALUE));
+		new CompatPackManager(context).selectPack("", "", LaunchProfileManager.COMPAT_SELECTION_MANUAL);
+		assertEquals(R.string.bionic_steam_need_compat, assertThrows(BionicSteamMode.Failure.class,
+			() -> BionicSteamMode.authorize(context, profileId, FIRST)).reason);
+		assertNull(ExtraSettingsPreferences.getBionicSteamId(context, profileId));
 	}
 
 	@Test public void anAccountSwapCannotApproveTheNewUserOrFallBackToLocal() throws Exception {
@@ -123,10 +199,10 @@ public class BionicSteamModeTest {
 		String displayed = BionicSteamMode.currentSteamId(context);
 		login(SECOND, token(SECOND, Long.MAX_VALUE));
 		assertEquals(R.string.bionic_steam_changed,
-			assertThrows(BionicSteamMode.Failure.class, () -> BionicSteamMode.authorize(context, displayed)).reason);
-		assertNull(ExtraSettingsPreferences.getBionicSteamId(context));
-		BionicSteamMode.authorize(context, SECOND);
-		String approved = ExtraSettingsPreferences.getBionicSteamId(context);
+			assertThrows(BionicSteamMode.Failure.class, () -> BionicSteamMode.authorize(context, profileId, displayed)).reason);
+		assertNull(ExtraSettingsPreferences.getBionicSteamId(context, profileId));
+		BionicSteamMode.authorize(context, profileId, SECOND);
+		String approved = ExtraSettingsPreferences.getBionicSteamId(context, profileId);
 		assertEquals(SECOND, approved);
 		login(FIRST, token(FIRST, Long.MAX_VALUE));
 		assertEquals(R.string.bionic_steam_changed,
@@ -134,12 +210,12 @@ public class BionicSteamModeTest {
 		auth.edit().clear().commit();
 		assertEquals(R.string.bionic_steam_need_login,
 			assertThrows(BionicSteamMode.Failure.class, () -> BionicSteamMode.requireAccount(context, approved)).reason);
-		assertEquals(approved, ExtraSettingsPreferences.getBionicSteamId(context));
+		assertEquals(approved, ExtraSettingsPreferences.getBionicSteamId(context, profileId));
 	}
 
 	@Test public void aFreshTokenForTheSameIdIsReadAtLaunchButMixedOrExpiredMaterialIsRejected() throws Exception {
 		login(FIRST, token(FIRST, Long.MAX_VALUE));
-		BionicSteamMode.authorize(context, FIRST);
+		BionicSteamMode.authorize(context, profileId, FIRST);
 		for (String invalid : new String[] {"", "private.bad-token.suffix", token(FIRST, 1), token(SECOND, Long.MAX_VALUE)}) {
 			login(FIRST, invalid);
 			BionicSteamMode.Failure error = assertThrows(BionicSteamMode.Failure.class,

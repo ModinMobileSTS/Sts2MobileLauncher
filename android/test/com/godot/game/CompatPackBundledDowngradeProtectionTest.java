@@ -32,6 +32,7 @@ public class CompatPackBundledDowngradeProtectionTest {
 	private static final String FULL = "sts2-android-compat";
 	private static final String TARGET = "v0.114.0";
 	private static final String LEGACY = FULL + "-" + TARGET;
+	private static final String STEAM_TEST = "sts2-android-compat-bionic";
 	private static final String OFFLINE = "sts2-android-offline-bootstrap";
 	private static final String PAYLOAD = "test-game";
 	private static final String AUTO = LaunchProfileManager.COMPAT_SELECTION_AUTO;
@@ -108,6 +109,73 @@ public class CompatPackBundledDowngradeProtectionTest {
 		assets.zip = fullZip("0.8.1", 801, "signed-release-build");
 		assertEquals(1, packs.installBundledCompatPacks());
 		assertInstalled("bundled_asset", "signed-release-build");
+	}
+
+	@Test public void sameVersionMainFamilyReplacesOldBundledBuildAndConsolidatesTestProfiles() throws Exception {
+		assets.zip = fullZip("0.8.1", 801, "release");
+		packs.installBundledCompatPacks();
+		LaunchProfileManager.LaunchProfile local = profile("Local", FULL, TARGET, AUTO, false);
+		assets.zip = steamZip(STEAM_TEST, TARGET);
+		packs.installBundledCompatPacks();
+		LaunchProfileManager.LaunchProfile test = profile("Steam", STEAM_TEST, TARGET, MANUAL, true);
+		assertEquals(0, packs.installBundledCompatPacks());
+		assertEquals(STEAM_TEST, profiles.getSelectedCompatPackId());
+		assets.zip = steamZip(FULL, TARGET);
+		assertEquals(1, packs.installBundledCompatPacks());
+		assertEquals(0, packs.installBundledCompatPacks());
+		assertInstalled("bundled_asset", "steam");
+		assertEquals(1, packs.listInstalledPacks().size());
+		assertEquals(FULL, profiles.readProfile(local.id).compatPackId);
+		assertEquals(AUTO, profiles.readProfile(local.id).compatSelectionSource);
+		assertEquals(test.id, profiles.getSelectedProfileId());
+		assertEquals(FULL, profiles.getSelectedCompatPackId());
+		assertEquals(MANUAL, profiles.getSelectedProfile().compatSelectionSource);
+		assertEquals(TARGET, profiles.getSelectedCompatTargetId());
+		BionicSteamMode.requireSelectedCompat(context);
+		assertEquals(FULL, json(new File(context.getFilesDir(), "launcher/selected_instance.json")).getString("compat_pack_id"));
+		assertEquals(FULL, json(new File(context.getFilesDir(), "launcher/selected_compat_pack.json")).getString("selected_compat_pack_id"));
+	}
+
+	@Test public void importingTheMainFamilyMigratesBundledSteamBeforeHidingIt() throws Exception {
+		assets.zip = steamZip(STEAM_TEST, TARGET);
+		packs.installBundledCompatPacks();
+		profile("Steam", STEAM_TEST, TARGET, MANUAL, true);
+		packs.importCompatPack(Uri.fromFile(steamZip(FULL, TARGET)));
+		assertEquals(FULL, profiles.getSelectedCompatPackId());
+		assertEquals(TARGET, profiles.getSelectedCompatTargetId());
+		assertEquals(FULL, packs.findBestMatch(profiles.readPayload(PAYLOAD).manifest).packId);
+		BionicSteamMode.requireSelectedCompat(context);
+	}
+
+	@Test public void missingTargetAndExplicitlyImportedTestFamilyAreNotSilentlyRebound() throws Exception {
+		assets.zip = steamZip(STEAM_TEST, TARGET);
+		packs.installBundledCompatPacks();
+		profile("Steam", STEAM_TEST, TARGET, MANUAL, true);
+		assets.zip = steamZip(FULL, "other");
+		packs.installBundledCompatPacks();
+		assertEquals(STEAM_TEST, profiles.getSelectedCompatPackId());
+		assertEquals(STEAM_TEST, packs.findBestMatch(profiles.readPayload(PAYLOAD).manifest).packId);
+		packs.deletePack(STEAM_TEST);
+		packs.importCompatPack(Uri.fromFile(steamZip(STEAM_TEST, TARGET)));
+		assets.zip = steamZip(FULL, TARGET);
+		packs.installBundledCompatPacks();
+		assertEquals(STEAM_TEST, profiles.getSelectedCompatPackId());
+		assertTrue(packs.listInstalledPacks().stream().anyMatch(p -> STEAM_TEST.equals(p.packId)));
+	}
+
+	@Test public void sameVersionSteamBuildDoesNotOverrideOnlineOrImportedMainFamily() throws Exception {
+		assets.zip = steamZip(FULL, TARGET);
+		for (String source : new String[] {"saf_zip", "github_release"}) {
+			installExternal(source, "0.8.1", 801, source);
+			assertEquals(0, packs.installBundledCompatPacks());
+			assertInstalled(source, source);
+		}
+	}
+
+	private File steamZip(String id, String target) throws Exception {
+		JSONObject manifest = new JSONObject().put("schema", 2).put("pack_id", id).put("compat_version", "0.8.1")
+			.put("bionic_steam_api", 1).put("targets", new JSONArray().put(new JSONObject().put("target_id", target).put("version", target)));
+		return zip(manifest, "variants/" + target + "/", "steam", true);
 	}
 
 	@Test public void equalVersionDifferentBundledBytesRefreshTheSameSelectedFamily() throws Exception {

@@ -243,16 +243,16 @@ STS2Mobile.ModEntry
 - `Apply()`：创建 Harmony 实例并应用 Android 兼容 patches。
 
 <a id="bionic-steam"></a>
-### 原版 Steam 联机（实验，默认关闭）
+### 原版 Steam 联机（按启动配置，默认关闭）
 
-1. 使用 [arm64 导入测试包](../build/building-and-packaging.md#bionic-steam)，先备份存档，建议测试用隔离配置、双方关闭 MOD。选择同一 Windows 游戏版本和对应实验完整兼容包。不要使用 `fastmp` 或大厅 MOD；两端分别使用拥有游戏的 Steam 好友账号。
-2. 在“设置 → 系统”开启“原版 Steam 联机（仅供测试）”。缺少组件或校验失败时，点“下载并安装”从第三方 `downloads.gamenative.app` 获取约 13.6 MB 的组件。可随时取消，失败后可重试。也可取消弹窗，选择“导入 Steam 原生组件”导入合法取得的 `steam-androidarm64-20260709.tzst` 原文件（[上游格式与来源](https://github.com/mvscottdev/steamclient-android/blob/main/tools/fetch_steam_client.py)，SHA-256 `791f676ffa0fbe49d3ed3095399a9ad7bdba9374b2212f427c92091acb2fc3d6`）。两种方式都只安装校验通过的五个原生库，已验证的组件不会重复下载。下载不发送 Steam 凭据。
-3. 下载完成后核对 SteamID 并单独授权。若未登录，先到 Steam 中心登录，再打开开关；手动导入后也需打开开关。开关按设备和账号保存，不随存档同步。完全退出再启动游戏。客户端使用已保存的登录凭据，可能中断其他设备会话，并将在线状态和游戏活动展示给好友。原生组件、兼容包及 MOD 与凭据在同一进程，只能使用可信内容。
+1. 使用[包含联机功能的 arm64 导入版](../build/building-and-packaging.md#bionic-steam)，选择要联机的启动配置。Steam 和本地联机共用完整兼容包，无需切换包。建议先备份存档，使用隔离配置。两端使用同一 Windows 游戏版本和各自拥有游戏的 Steam 好友账号，首次联机建议双方关闭 MOD，不用 `fastmp` 或大厅 MOD。
+2. 在“设置 → 系统”开启“原版 Steam 联机”。缺少组件或校验失败时，点“下载并安装”从第三方 `downloads.gamenative.app` 获取约 13.6 MB 的组件。可随时取消，失败后可重试。也可取消弹窗，选择“导入 Steam 原生组件”导入合法取得的 `steam-androidarm64-20260709.tzst` 原文件（[上游格式与来源](https://github.com/mvscottdev/steamclient-android/blob/main/tools/fetch_steam_client.py)，SHA-256 `791f676ffa0fbe49d3ed3095399a9ad7bdba9374b2212f427c92091acb2fc3d6`）。两种方式都只安装校验通过的五个原生库，已验证的组件不会重复下载。下载不发送 Steam 凭据。
+3. 下载完成后核对 SteamID 并单独授权。若未登录，先到 Steam 中心登录，再打开开关；手动导入后也需打开开关。原生组件和 Steam 中心登录在本机共享，联机开关只对当前启动配置和已授权账号生效；即使共享存档，其他配置也不会跟着开启。旧实验版的授权仅迁移到升级时选中的配置。换号后须重新授权。完全退出再启动游戏。客户端使用已保存的登录凭据，可能中断其他设备会话，并将在线状态和游戏活动展示给好友。原生组件、兼容包及 MOD 与凭据在同一进程，只能使用可信内容。
 4. 手机和 PC 分别尝试创建好友房间，另一端从游戏内多人菜单刷新、加入。没有桌面邀请浮层。登录/许可通过不等于取得联机证书，看到好友房间也不代表握手成功；双方进入选角、准备并开始同一局才有实战证据。失败不自动开本地房。关闭开关、完全重启后恢复原来的本地联机补丁设置；两种身份的多人存档不能互换。
 
 `--force-steam off` 始终保留，授权启动仅增加 `--sts2-bionic-steam`，不启用桌面成就、输入、存档或工坊。主菜单改用原版 `SteamHost`、`SteamClient` 和 `JoinFlow`；全局登录与游戏的回调队列独立。SteamID、AppID 2868840、实际订阅与网络证书必须通过，未改写客户端身份、校验或游戏消息表。`sts2.log` 中 `Sts2Steam` 的客户端状态 `-1/-2/-3/-4/-5/-6` 分别表示组件、登录、管道、账号或许可、断线、终止；`Bionic Steam` / `SNS` 记录证书、中继和房间回调。排查时只分享已脱敏的相关行，勿上传完整凭据、账号目录或令牌。
 
-离线回归：完成上面的实验矩阵构建后，在 Linux 设置 `GODOT_BIN` 为 Godot 4.5.1 .NET，运行 `tools/android/test-bionic-steam.sh --matrix`。测试在独立进程加载本机原版程序集、打包的 Harmony 和各目标兼容 DLL；v0.115.0 还用合成的 SDK 回调与收发队列检查原版建房、取消后迟到入房、握手及不匹配拒绝。测试不登录 Steam，不证明公网、证书或 Android 设备兼容性。
+离线回归：完成上面的本地矩阵构建后，在 Linux 设置 `GODOT_BIN` 为 Godot 4.5.1 .NET，运行 `tools/android/test-bionic-steam.sh --matrix`。测试在独立进程加载本机原版程序集、打包的 Harmony 和各目标兼容 DLL；v0.115.0 还用合成的 SDK 回调与收发队列检查原版建房、取消后迟到入房、握手及不匹配拒绝。测试不登录 Steam，不证明公网、证书或 Android 设备兼容性。
 
 ## 8. STS2Mobile patch 顺序
 

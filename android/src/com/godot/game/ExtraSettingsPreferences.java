@@ -3,6 +3,7 @@ package com.godot.game;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.io.File;
 import java.util.Map;
 
 import static com.godot.game.ExtraSettingsRepository.KEY_PERFORMANCE_OVERLAY_MODE;
@@ -17,7 +18,8 @@ public final class ExtraSettingsPreferences {
 
 	private static final String KEY_UPDATE_CHECK_ENABLED = "update_check_enabled";
 	private static final String KEY_LAUNCHER_STARTUP_BEHAVIOR = "launcher_startup_behavior";
-	private static final String KEY_BIONIC_STEAM_ID = "bionic_steam_approved_steamid_v1";
+	private static final String LEGACY_BIONIC_STEAM_ID = "bionic_steam_approved_steamid_v1";
+	private static final String BIONIC_STEAM_PROFILE = "bionic_steam_profile.";
 	private static final String KEY_LOG_LEVEL = "log_level";
 	private static final String KEY_DISPLAY_REFRESH_RATE_MODE = "android_display_refresh_rate_mode";
 	private static final String LEGACY_KEY_HIGH_REFRESH_RATE_ENABLED = "android_high_refresh_rate_enabled";
@@ -49,13 +51,29 @@ public final class ExtraSettingsPreferences {
 		getPreferences(context).edit().putBoolean(KEY_UPDATE_CHECK_ENABLED, enabled).apply();
 	}
 
-	// The consent itself selects Steam. A missing key is local; no profile or save can opt in.
-	static String getBionicSteamId(Context context) {
-		return getPreferences(context).getString(KEY_BIONIC_STEAM_ID, null);
+	// Only the device can grant access. Importing an instance or a save cannot opt it in.
+	static String getBionicSteamId(Context context, String profileId) {
+		return profileId.isEmpty() ? null : getPreferences(context).getString(BIONIC_STEAM_PROFILE + profileId, null);
 	}
 
-	static void setBionicSteamId(Context context, String steamId) {
-		getPreferences(context).edit().putString(KEY_BIONIC_STEAM_ID, steamId).apply();
+	static void setBionicSteamId(Context context, String profileId, String steamId) {
+		getPreferences(context).edit().putString(BIONIC_STEAM_PROFILE + profileId, steamId).apply();
+	}
+
+	// Run before bootstrap can select a different profile. Never grant the old device-wide
+	// approval to every profile, or to a future profile on a device with no selection.
+	static void migrateLegacySteamApproval(Context context) {
+		SharedPreferences prefs = getPreferences(context);
+		String approved = prefs.getString(LEGACY_BIONIC_STEAM_ID, null);
+		if (approved == null) return;
+		LaunchProfileManager profiles = new LaunchProfileManager(context);
+		String profileId = profiles.getSelectedProfileId();
+		SharedPreferences.Editor edit = prefs.edit().remove(LEGACY_BIONIC_STEAM_ID);
+		if (!profileId.isEmpty() && !prefs.contains(BIONIC_STEAM_PROFILE + profileId)
+				&& new File(new File(profiles.getProfilesRootDir(), profileId), LaunchProfileManager.PROFILE_FILE_NAME).isFile()) {
+			edit.putString(BIONIC_STEAM_PROFILE + profileId, approved);
+		}
+		edit.apply();
 	}
 
 	public static String getLauncherStartupBehavior(Context context) {

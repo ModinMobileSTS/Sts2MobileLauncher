@@ -77,7 +77,7 @@ public final class GameLaunchPreparationManager {
 		logLaunchStateSnapshot("after_bundled_compat_refresh");
 		// Bundled-pack migration may legitimately change the selected target before staging.
 		String profile = profileBinding();
-		String steamId = ExtraSettingsPreferences.getBionicSteamId(context);
+		String steamId = selectedSteamId();
 		if (steamId != null) {
 			BionicSteamMode.requireSelectedCompat(context);
 			BionicSteamMode.requireAccount(context, steamId);
@@ -98,7 +98,7 @@ public final class GameLaunchPreparationManager {
 		logLaunchStateSnapshot("after_prepare_assemblies");
 		verifyPreparedFiles();
 		if (steamId != null) BionicSteamRuntime.verifySteamworks(context);
-		if (!Objects.equals(steamId, ExtraSettingsPreferences.getBionicSteamId(context))) {
+		if (!Objects.equals(steamId, selectedSteamId())) {
 			throw new BionicSteamMode.Failure(context, R.string.bionic_steam_changed);
 		}
 		if (!profile.equals(profileBinding()) || !modsRoot.equals(launchProfiles.getSelectedModsRootDir())) {
@@ -106,6 +106,10 @@ public final class GameLaunchPreparationManager {
 		}
 		prepared = new PreparedLaunch(UUID.randomUUID().toString(), modsRoot, profile, steamId);
 		Log.i(TAG, "DIAG prepareForLaunch end elapsed_ms=" + (System.currentTimeMillis() - startedAt));
+	}
+
+	private String selectedSteamId() {
+		return ExtraSettingsPreferences.getBionicSteamId(context, launchProfiles.getSelectedProfileId());
 	}
 
 	private String profileBinding() {
@@ -126,13 +130,13 @@ public final class GameLaunchPreparationManager {
 	PreparedLaunch takePreparedLaunch(Intent intent) {
 		PreparedLaunch ticket = PENDING.get();
 		if (ticket == null || !ticket.id().equals(intent.getStringExtra(EXTRA_HANDOFF)) || !PENDING.compareAndSet(ticket, null)) return null;
-		return Objects.equals(ticket.steamId(), ExtraSettingsPreferences.getBionicSteamId(context))
+		return Objects.equals(ticket.steamId(), selectedSteamId())
 			&& ticket.profile().equals(profileBinding()) && ticket.modsRoot().equals(launchProfiles.getSelectedModsRootDir()) ? ticket : null;
 	}
 
 	void verifyPreparedFiles() throws IOException {
 		CompatPackManager packs = new CompatPackManager(context);
-		if (ExtraSettingsPreferences.getBionicSteamId(context) != null) {
+		if (selectedSteamId() != null) {
 			BionicSteamMode.requireSelectedCompat(context);
 		} else {
 			packs.requireSelectedPackReady();
