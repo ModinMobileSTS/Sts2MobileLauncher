@@ -184,7 +184,7 @@ tools/debug/benchmark-gameplay.sh PROFILE_ID 100 ironclad repeat
 tools/debug/benchmark-gameplay.sh PROFILE_ID 180 silent
 ```
 
-比较 `stats.json` 中各牌从调用前至确认完成后约 2.1 秒的实显间隔、`game.cache` 的文件时间和大小、日志中同窗口的资源漏载。`source` 为源码编译次数，`binary` 为驱动接受的程序数，不是缓存文件数；旧引擎没有这些字段。`request_to_menu_s` 从设备端发起自动化前算起，包含启动准备；提供 trace processor 时另给启动 RSS 采样峰值。对照只清 Godot 磁盘缓存，不能声称清空了厂商驱动缓存。测完还原隔离数据和原有缓存，移除测试 MOD 与一次性授权。
+比较 `stats.json` 中各牌从调用前至确认完成后约 2.1 秒的实显间隔、`game.cache` 的文件时间和大小、日志中同窗口的资源漏载。`source` 为源码编译次数，`binary` 为驱动接受的程序数，不是缓存文件数；旧引擎没有这些字段。`request_to_menu_s` 从设备端发起自动化前算起，包含启动准备；提供 trace processor 时另给启动 RSS 采样峰值。冷启动时进程名可能仍是 `zygote64`，优先按实际游戏 SurfaceView 的 FrameTimeline 归属取 RSS；未记录该图层时才按唯一测试包进程名匹配。对照只清 Godot 磁盘缓存，不能声称清空了厂商驱动缓存。测完还原隔离数据和原有缓存，移除测试 MOD 与一次性授权。
 
 性能版本与主应用不共用数据。复测结束后切回主应用即可；若不再使用，先导出想保留的测试数据，卸载 `com.megacrit.sts2re.perf` 会删除测试包的本体副本、隔离存档和设置。不要卸载 `com.megacrit.sts2re`。
 

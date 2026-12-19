@@ -43,9 +43,20 @@ def read_fences(path):
 
 
 def trace_samples(base, processor):
-    query = """SELECT c.ts, t.name, c.value FROM counter c JOIN process_counter_track t
-        ON t.id=c.track_id JOIN process p USING(upid)
-        WHERE t.name IN ('mem.rss','mem.swap') AND p.name='com.megacrit.sts2re.perf'
+    # Cold traces can catch the fork before Android names the process. Perfetto
+    # then calls it zygote64 even though its FrameTimeline owns the game layer.
+    with base.with_suffix('.surf').open() as src:
+        layer = next(src).strip().replace("'", "''")
+    query = f"""WITH owners AS (
+        SELECT DISTINCT upid FROM actual_frame_timeline_slice
+        WHERE layer_name IN ('{layer}', 'TX - {layer}')
+    ), game AS (
+        SELECT upid FROM owners
+        UNION ALL SELECT upid FROM process
+        WHERE name='com.megacrit.sts2re.perf' AND NOT EXISTS (SELECT 1 FROM owners)
+    )
+        SELECT c.ts, t.name, c.value FROM counter c JOIN process_counter_track t ON t.id=c.track_id
+        WHERE t.name IN ('mem.rss','mem.swap') AND t.upid=(SELECT min(upid) FROM game HAVING count(*)=1)
         UNION ALL SELECT c.ts, t.name, c.value FROM counter c JOIN counter_track t ON t.id=c.track_id
         WHERE t.name IN ('batt.power_mw','batt.charge_uah') ORDER BY 1;"""
     output = subprocess.run([processor, '-q', '/dev/stdin', str(base.with_suffix('.pftrace'))], input=query,
@@ -131,7 +142,10 @@ def first_plays(base, rows, events, processor):
         result['request_to_menu_s'] = round((menu - request) / NS, 3)
         if processor:
             rss = trace_samples(base, processor)['mem.rss']
-            result['startup_rss_peak_mib'] = round(max(v for ts, v in rss if request <= ts <= menu) / 2**20, 1)
+            peak = max((v for ts, v in rss if request <= ts <= menu), default=None)
+            if peak is None:
+                raise ValueError('missing or ambiguous game process RSS during startup')
+            result['startup_rss_peak_mib'] = round(peak / 2**20, 1)
     return result
 
 
