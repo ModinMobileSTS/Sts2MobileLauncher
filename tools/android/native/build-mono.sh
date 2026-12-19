@@ -83,7 +83,7 @@ cmake --build "$build" -j3 --target monosgen-shared "${components[@]}"
 
 stage=$(mktemp -d "$root/out/.mono.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-# Require the single additional profile control on the VM. Everything else
+# Require the two opt-in performance controls on the VM. Everything else
 # must still match the complete stock ARM64 ABI, including component names.
 exports=$build/mono-exports.txt
 : > "$exports"
@@ -94,7 +94,8 @@ for target in monosgen-2.0 "${components[@]}"; do
     if [[ $target == monosgen-2.0 ]]; then
         "$tools/llvm-nm" -D --defined-only -j "$stage/$lib" | sort > "$build/mono-vm-exports.txt"
         grep -Fxq mono_sts2_warm_token_v1 "$build/mono-vm-exports.txt" || fail 'missing JIT profile control'
-        grep -Fxv mono_sts2_warm_token_v1 "$build/mono-vm-exports.txt" >> "$exports"
+        grep -Fxq mono_sts2_collect_step_v1 "$build/mono-vm-exports.txt" || fail 'missing asset GC control'
+        grep -Fxv -e mono_sts2_warm_token_v1 -e mono_sts2_collect_step_v1 "$build/mono-vm-exports.txt" >> "$exports"
     else
         "$tools/llvm-nm" -D --defined-only -j "$stage/$lib" | sort >> "$exports"
     fi

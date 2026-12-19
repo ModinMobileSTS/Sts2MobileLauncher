@@ -123,6 +123,7 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/ReplayBufferPatches.cs" \
     "STS2AndroidPortCompat/Patches/StartupMemory.cs" \
     "STS2AndroidPortCompat/Patches/RunEntryCollection.cs" \
+    "STS2AndroidPortCompat/Patches/RunScenePatches.cs" \
     "STS2AndroidPortCompat/Patches/MapSegmentPatches.cs" \
     "STS2AndroidPortCompat/Patches/FloorParticlePatches.cs" \
     "STS2AndroidPortCompat/Patches/IdleFramePacingPatches.cs" \

@@ -786,7 +786,7 @@ index 0592b5e..b16c0ee 100644
  		}
  		total_line_count += para.lines_rid.size();
 diff --git a/scene/main/node.cpp b/scene/main/node.cpp
-index 7bad977..32b2e23 100644
+index 7bad977..54845c5 100644
 --- a/scene/main/node.cpp
 +++ b/scene/main/node.cpp
 @@ -30,6 +30,7 @@
@@ -797,7 +797,35 @@ index 7bad977..32b2e23 100644
  
  #include "core/config/project_settings.h"
  #include "core/io/resource_loader.h"
-@@ -1984,6 +1985,7 @@ TypedArray<Node> Node::find_children(const String &p_pattern, const String &p_ty
+@@ -1839,12 +1840,13 @@ Node *Node::get_node_or_null(const NodePath &p_path) const {
+ 		return nullptr;
+ 	}
+ 
+-	ERR_FAIL_COND_V_MSG(!data.tree && p_path.is_absolute(), nullptr, "Can't use get_node() with absolute paths from outside the active scene tree.");
++	const bool absolute = p_path.is_absolute();
++	ERR_FAIL_COND_V_MSG(!data.tree && absolute, nullptr, "Can't use get_node() with absolute paths from outside the active scene tree.");
+ 
+ 	Node *current = nullptr;
+ 	Node *root = nullptr;
+ 
+-	if (!p_path.is_absolute()) {
++	if (!absolute) {
+ 		current = const_cast<Node *>(this); //start from this
+ 	} else {
+ 		root = const_cast<Node *>(this);
+@@ -1853,8 +1855,9 @@ Node *Node::get_node_or_null(const NodePath &p_path) const {
+ 		}
+ 	}
+ 
+-	for (int i = 0; i < p_path.get_name_count(); i++) {
+-		StringName name = p_path.get_name(i);
++	// Share the path vector instead of retaining and releasing each segment.
++	const Vector<StringName> names = p_path.get_names();
++	for (const StringName &name : names) {
+ 		Node *next = nullptr;
+ 
+ 		if (name == SNAME(".")) {
+@@ -1984,6 +1987,7 @@ TypedArray<Node> Node::find_children(const String &p_pattern, const String &p_ty
  }
  
  void Node::reparent(Node *p_parent, bool p_keep_global_transform) {
@@ -805,7 +833,90 @@ index 7bad977..32b2e23 100644
  	ERR_THREAD_GUARD
  	ERR_FAIL_NULL(p_parent);
  	ERR_FAIL_NULL_MSG(data.parent, "Node needs a parent to be reparented.");
-@@ -3302,6 +3304,7 @@ Node *Node::get_node_and_resource(const NodePath &p_path, Ref<Resource> &r_res,
+@@ -2093,52 +2097,42 @@ bool Node::is_greater_than(const Node *p_node) const {
+ 	ERR_FAIL_COND_V(data.depth < 0, false);
+ 	ERR_FAIL_COND_V(p_node->data.depth < 0, false);
+ 
+-	_update_children_cache();
+-
+-	int *this_stack = (int *)alloca(sizeof(int) * data.depth);
+-	int *that_stack = (int *)alloca(sizeof(int) * p_node->data.depth);
+-
+-	const Node *n = this;
+-
+-	int idx = data.depth - 1;
+-	while (n) {
+-		ERR_FAIL_INDEX_V(idx, data.depth, false);
+-		this_stack[idx--] = n->get_index();
+-		n = n->data.parent;
++	const Node *a = this;
++	const Node *b = p_node;
++	while (a->data.depth > b->data.depth) {
++		a = a->data.parent;
+ 	}
+-
+-	ERR_FAIL_COND_V(idx != -1, false);
+-	n = p_node;
+-	idx = p_node->data.depth - 1;
+-	while (n) {
+-		ERR_FAIL_INDEX_V(idx, p_node->data.depth, false);
+-		that_stack[idx--] = n->get_index();
+-
+-		n = n->data.parent;
++	while (b->data.depth > a->data.depth) {
++		b = b->data.parent;
+ 	}
+-	ERR_FAIL_COND_V(idx != -1, false);
+-	idx = 0;
+-
+-	bool res;
+-	while (true) {
+-		// using -2 since out-of-tree or nonroot nodes have -1
+-		int this_idx = (idx >= data.depth) ? -2 : this_stack[idx];
+-		int that_idx = (idx >= p_node->data.depth) ? -2 : that_stack[idx];
+ 
+-		if (this_idx > that_idx) {
+-			res = true;
+-			break;
+-		} else if (this_idx < that_idx) {
+-			res = false;
+-			break;
+-		} else if (this_idx == -2) {
+-			res = false; // equal
+-			break;
++	// A descendant follows its ancestor. Otherwise only the two siblings
++	// immediately below the common ancestor determine tree order.
++	bool greater = data.depth > p_node->data.depth;
++	if (a == b) {
++		return greater;
++	}
++	if (likely(data.tree == p_node->data.tree)) {
++		while (a->data.parent != b->data.parent) {
++			a = a->data.parent;
++			b = b->data.parent;
+ 		}
+-		idx++;
++		// Use the same order as the children cache, even when it is dirty.
++		return ComparatorByIndex()(b, a);
+ 	}
+ 
+-	return res;
++	// Separate trees have no common ancestor. Preserve lexicographic index
++	// order by letting each difference closer to the root take precedence.
++	while (a) {
++		const int a_index = a->get_index();
++		const int b_index = b->get_index();
++		if (a_index != b_index) {
++			greater = a_index > b_index;
++		}
++		a = a->data.parent;
++		b = b->data.parent;
++	}
++	return greater;
+ }
+ 
+ void Node::get_owned_by(Node *p_by, List<Node *> *p_owned) {
+@@ -3302,6 +3296,7 @@ Node *Node::get_node_and_resource(const NodePath &p_path, Ref<Resource> &r_res,
  }
  
  void Node::_set_tree(SceneTree *p_tree) {
@@ -813,7 +924,7 @@ index 7bad977..32b2e23 100644
  	SceneTree *tree_changed_a = nullptr;
  	SceneTree *tree_changed_b = nullptr;
  
-@@ -3703,10 +3706,62 @@ RID Node::get_accessibility_element() const {
+@@ -3703,10 +3698,62 @@ RID Node::get_accessibility_element() const {
  	return data.accessibility_element;
  }
  
@@ -877,7 +988,7 @@ index 7bad977..32b2e23 100644
  	ClassDB::bind_static_method("Node", D_METHOD("get_orphan_node_ids"), &Node::get_orphan_node_ids);
  	ClassDB::bind_method(D_METHOD("add_sibling", "sibling", "force_readable_name"), &Node::add_sibling, DEFVAL(false));
 diff --git a/scene/main/scene_tree.cpp b/scene/main/scene_tree.cpp
-index 4c13700..8896f4d 100644
+index 4c13700..129b0c4 100644
 --- a/scene/main/scene_tree.cpp
 +++ b/scene/main/scene_tree.cpp
 @@ -29,6 +29,7 @@
@@ -888,7 +999,47 @@ index 4c13700..8896f4d 100644
  
  #include "core/config/project_settings.h"
  #include "core/input/input.h"
-@@ -673,6 +674,7 @@ void SceneTree::iteration_end() {
+@@ -171,7 +172,12 @@ SceneTree::Group *SceneTree::add_to_group(const StringName &p_group, Node *p_nod
+ 		E = group_map.insert(p_group, Group());
+ 	}
+ 
++#ifdef DEBUG_ENABLED
++	// Node checks its membership map before adding, and registers each
++	// existing membership once on tree entry. Avoid scanning every member
++	// on each insertion in release builds.
+ 	ERR_FAIL_COND_V_MSG(E->value.nodes.has(p_node), &E->value, "Already in group: " + p_group + ".");
++#endif
+ 	E->value.nodes.push_back(p_node);
+ 	E->value.changed = true;
+ 	return &E->value;
+@@ -385,7 +391,7 @@ void SceneTree::call_group_flagsp(uint32_t p_call_flags, const StringName &p_gro
+ 		nodes_copy = g.nodes;
+ 	}
+ 
+-	Node **gr_nodes = nodes_copy.ptrw();
++	Node *const *gr_nodes = nodes_copy.ptr();
+ 	int gr_node_count = nodes_copy.size();
+ 
+ 	{
+@@ -457,7 +463,7 @@ void SceneTree::notify_group_flags(uint32_t p_call_flags, const StringName &p_gr
+ 		nodes_copy = g.nodes;
+ 	}
+ 
+-	Node **gr_nodes = nodes_copy.ptrw();
++	Node *const *gr_nodes = nodes_copy.ptr();
+ 	int gr_node_count = nodes_copy.size();
+ 
+ 	{
+@@ -519,7 +525,7 @@ void SceneTree::set_group_flags(uint32_t p_call_flags, const StringName &p_group
+ 
+ 		nodes_copy = g.nodes;
+ 	}
+-	Node **gr_nodes = nodes_copy.ptrw();
++	Node *const *gr_nodes = nodes_copy.ptr();
+ 	int gr_node_count = nodes_copy.size();
+ 
+ 	{
+@@ -673,6 +679,7 @@ void SceneTree::iteration_end() {
  }
  
  bool SceneTree::process(double p_time) {
@@ -896,7 +1047,7 @@ index 4c13700..8896f4d 100644
  	// First pass of scene tree fixed timestep interpolation.
  	if (get_scene_tree_fti().is_enabled()) {
  		// Special, we need to ensure RenderingServer is up to date
-@@ -810,6 +812,7 @@ void SceneTree::process_timers(double p_delta, bool p_physics_frame) {
+@@ -810,6 +817,7 @@ void SceneTree::process_timers(double p_delta, bool p_physics_frame) {
  }
  
  void SceneTree::process_tweens(double p_delta, bool p_physics) {
@@ -904,7 +1055,16 @@ index 4c13700..8896f4d 100644
  	_THREAD_SAFE_METHOD_
  	// This methods works similarly to how SceneTreeTimers are handled.
  	const List<Ref<Tween>>::Element *L = tweens.back();
-@@ -1214,6 +1217,7 @@ void SceneTree::_process_groups_thread(uint32_t p_index, bool p_physics) {
+@@ -1173,7 +1181,7 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
+ 	Vector<Node *> nodes_copy = nodes;
+ 
+ 	uint32_t node_count = nodes_copy.size();
+-	Node **nodes_ptr = (Node **)nodes_copy.ptr(); // Force cast, pointer will not change.
++	Node *const *nodes_ptr = nodes_copy.ptr();
+ 
+ 	for (uint32_t i = 0; i < node_count; i++) {
+ 		Node *n = nodes_ptr[i];
+@@ -1214,6 +1222,7 @@ void SceneTree::_process_groups_thread(uint32_t p_index, bool p_physics) {
  }
  
  void SceneTree::_process(bool p_physics) {
@@ -912,7 +1072,34 @@ index 4c13700..8896f4d 100644
  	if (process_groups_dirty) {
  		{
  			// First, remove dirty groups.
-@@ -1599,6 +1603,7 @@ void SceneTree::get_nodes_in_group(const StringName &p_group, List<Node *> *p_li
+@@ -1421,7 +1430,7 @@ void SceneTree::_call_input_pause(const StringName &p_group, CallInputType p_cal
+ 	}
+ 
+ 	int gr_node_count = nodes_copy.size();
+-	Node **gr_nodes = nodes_copy.ptrw();
++	Node *const *gr_nodes = nodes_copy.ptr();
+ 
+ 	{
+ 		_THREAD_SAFE_METHOD_
+@@ -1540,7 +1549,7 @@ TypedArray<Node> SceneTree::_get_nodes_in_group(const StringName &p_group) {
+ 
+ 	ret.resize(nc);
+ 
+-	Node **ptr = E->value.nodes.ptrw();
++	Node *const *ptr = E->value.nodes.ptr();
+ 	for (int i = 0; i < nc; i++) {
+ 		ret[i] = ptr[i];
+ 	}
+@@ -1591,7 +1600,7 @@ void SceneTree::get_nodes_in_group(const StringName &p_group, List<Node *> *p_li
+ 	if (nc == 0) {
+ 		return;
+ 	}
+-	Node **ptr = E->value.nodes.ptrw();
++	Node *const *ptr = E->value.nodes.ptr();
+ 	for (int i = 0; i < nc; i++) {
+ 		p_list->push_back(ptr[i]);
+ 	}
+@@ -1599,6 +1608,7 @@ void SceneTree::get_nodes_in_group(const StringName &p_group, List<Node *> *p_li
  
  void SceneTree::_flush_delete_queue() {
  	_THREAD_SAFE_METHOD_

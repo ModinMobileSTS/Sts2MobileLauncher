@@ -46,6 +46,30 @@ index c74c5c12e..99da1c21d 100644
  	case FIELD_ATTRIBUTE_FAM_OR_ASSEM:
  		if (is_valid_family_access (access_klass, member_klass, context_klass))
  			return TRUE;
+diff --git a/src/mono/mono/metadata/sgen-mono.c b/src/mono/mono/metadata/sgen-mono.c
+index a650acb6e..588d198dc 100644
+--- a/src/mono/mono/metadata/sgen-mono.c
++++ b/src/mono/mono/metadata/sgen-mono.c
+@@ -2360,6 +2360,19 @@ mono_gc_collect (int generation)
+ 	MONO_EXIT_GC_UNSAFE;
+ }
+ 
++#ifdef __ANDROID__
++MONO_API int mono_sts2_collect_step_v1 (int ticket, int finish);
++int
++mono_sts2_collect_step_v1 (int ticket, int finish)
++{
++	int result;
++	MONO_ENTER_GC_UNSAFE;
++	result = sgen_sts2_collect_step (ticket, finish);
++	MONO_EXIT_GC_UNSAFE;
++	return result;
++}
++#endif
++
+ int
+ mono_gc_collection_count (int generation)
+ {
 diff --git a/src/mono/mono/mini/CMakeLists.txt b/src/mono/mono/mini/CMakeLists.txt
 index af9987869..9de32b48d 100644
 --- a/src/mono/mono/mini/CMakeLists.txt
@@ -403,7 +427,7 @@ index 97196e7e1..5a6089a5d 100644
  #define MONO_TIME_TRACK(a, phase) \
  	{ \
 diff --git a/src/mono/mono/sgen/sgen-gc.c b/src/mono/mono/sgen/sgen-gc.c
-index 8ca983771..00207e1bc 100644
+index 8ca983771..c3a7a7913 100644
 --- a/src/mono/mono/sgen/sgen-gc.c
 +++ b/src/mono/mono/sgen/sgen-gc.c
 @@ -180,6 +180,9 @@
@@ -453,6 +477,57 @@ index 8ca983771..00207e1bc 100644
  }
  
  #ifdef HOST_BROWSER
+@@ -3232,6 +3250,35 @@ sgen_gc_collect (int generation)
+ 	UNLOCK_GC;
+ }
+ 
++#ifdef __ANDROID__
++// Loading screens can yield to the renderer between SGen's normal concurrent
++// start and finishing pauses. No change to GC.Collect, allocation-triggered
++// collections, barriers or the heap governor. Called in GC-unsafe mode.
++int
++sgen_sts2_collect_step (int ticket, int finish)
++{
++	int result = 0;
++	LOCK_GC;
++	if (!ticket) {
++		if (!sgen_major_collector.is_concurrent || disable_major_collections || sgen_concurrent_collection_in_progress) {
++			result = -1; // Preserve the original synchronous request.
++		} else {
++			sgen_perform_collection (0, GENERATION_OLD, "asset boundary", FALSE, TRUE);
++			if (sgen_concurrent_collection_in_progress)
++				result = sgen_gc_collection_count (GENERATION_OLD);
++		}
++	} else if (sgen_concurrent_collection_in_progress && ticket == sgen_gc_collection_count (GENERATION_OLD)) {
++		if (finish || major_should_finish_concurrent_collection ())
++			// forced_serial=TRUE would request a second full collection.
++			sgen_perform_collection (0, GENERATION_OLD, "asset finish", FALSE, TRUE);
++		else
++			result = ticket;
++	}
++	UNLOCK_GC;
++	return result;
++}
++#endif
++
+ int
+ sgen_gc_collection_count (int generation)
+ {
+diff --git a/src/mono/mono/sgen/sgen-gc.h b/src/mono/mono/sgen/sgen-gc.h
+index 3e4d2086b..52411d9d8 100644
+--- a/src/mono/mono/sgen/sgen-gc.h
++++ b/src/mono/mono/sgen/sgen-gc.h
+@@ -930,6 +930,10 @@ void sgen_perform_collection (size_t requested_size, int generation_to_collect,
+ 	MONO_PERMIT (need (sgen_gc_locked, sgen_stop_world));
+ 
+ int sgen_gc_collection_count (int generation);
++#ifdef __ANDROID__
++int sgen_sts2_collect_step (int ticket, int finish)
++	MONO_PERMIT (need (sgen_lock_gc, sgen_stop_world));
++#endif
+ /* FIXME: what exactly does this return? */
+ size_t sgen_gc_get_used_size (void)
+ 	MONO_PERMIT (need (sgen_lock_gc));
 diff --git a/src/mono/mono/sgen/sgen-marksweep-drain-gray-stack.h b/src/mono/mono/sgen/sgen-marksweep-drain-gray-stack.h
 index f926ee6d3..1d28bfb5b 100644
 --- a/src/mono/mono/sgen/sgen-marksweep-drain-gray-stack.h
