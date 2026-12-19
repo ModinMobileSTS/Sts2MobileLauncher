@@ -97,14 +97,57 @@ def frame_stats(times, *windows):
     }
 
 
+def first_plays(base, rows, events, processor):
+    actor = rows[0][2]['actor']
+    sequence = {'IRONCLAD': ['STRIKE_IRONCLAD', 'DEFEND_IRONCLAD', 'BASH'],
+                'SILENT': ['STRIKE_SILENT', 'DEFEND_SILENT', 'NEUTRALIZE']}[actor]
+    if rows[-1][1] != 'complete' or any(k == 'failed' or d['actor'] != actor for _, k, d in rows):
+        raise ValueError('incomplete first-play probe')
+    actions = [(t, k, d) for t, k, d in rows if k in ('try', 'effect', 'settled')]
+    if [(k, d['id']) for _, k, d in actions] != [(k, card) for card in sequence for k in ('try', 'effect', 'settled')]:
+        raise ValueError('missing or unexpected confirmed play')
+    times, _, holes = read_fences(base.with_suffix('.surf'))
+    offsets = [data['mono'] - t for t, _, data in events]
+    if not offsets or max(offsets) - min(offsets) > 5_000_000:
+        raise ValueError('missing or unstable clock offset')
+    offset = int(statistics.median(offsets))
+    start = actions[0][0] + offset
+    end = actions[-1][0] + offset
+    if not times or times[0] >= start or times[-1] < end or any(a < end and b > start for a, b in holes):
+        raise ValueError('incomplete SurfaceFlinger coverage of first plays')
+    result = {'actor': actor, 'seed': rows[0][2]['seed'], 'plays': {}}
+    for i, card in enumerate(sequence):
+        (a, _, first), (effect, _, _), (z, _, last) = actions[3*i:3*i+3]
+        stats = frame_stats(times, (a + offset, z + offset))
+        stats['effect_ms'] = round((effect - a) / 1e6, 2)
+        stats['turn'] = int(first['turn'])
+        for count in ('source', 'binary', 'failed', 'rejected'):
+            if count in first:
+                stats[count] = int(last[count]) - int(first[count])
+        result['plays'][card] = stats
+    if base.with_suffix('.start').exists():
+        request = round(float(base.with_suffix('.start').read_text().split()[0]) * NS)
+        menu = next(t for t, k, _ in rows if k == 'menu')
+        result['request_to_menu_s'] = round((menu - request) / NS, 3)
+        if processor:
+            rss = trace_samples(base, processor)['mem.rss']
+            result['startup_rss_peak_mib'] = round(max(v for ts, v in rss if request <= ts <= menu) / 2**20, 1)
+    return result
+
+
 def analyze(base, processor, native=False):
-    events = []
+    events, cold = [], []
     for line in base.with_suffix('.godot').read_text(errors='replace').splitlines():
+        if line.startswith('COLDCASE '):
+            _, ts, kind, *fields = line.split()
+            cold.append((int(ts), kind, dict(item.split('=', 1) for item in fields if '=' in item)))
         if not line.startswith('PERFPROBE '):
             continue
         _, ts, cpu, event, *fields = line.split()
         data = dict(item.split('=', 1) for item in [cpu, *fields] if '=' in item)
         events.append((int(ts), event, {key: int(data[key]) for key in ('mono', 'cpu', 'vram', 'fpsCap')}))
+    if cold:
+        return first_plays(base, cold, events, processor)
     phases = [row for row in events if row[1] not in ('room', 'card')]
     if [e[1] for e in phases] != ['menu', 'begin', 'fight', 'endfight', 'fight', 'endfight', 'complete']:
         raise ValueError('incomplete two-combat run; inspect game.godot')

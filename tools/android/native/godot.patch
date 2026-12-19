@@ -1,24 +1,33 @@
 diff --git a/core/core_bind.cpp b/core/core_bind.cpp
-index f585564..4e89fa1 100644
+index f585564..f712e3a 100644
 --- a/core/core_bind.cpp
 +++ b/core/core_bind.cpp
-@@ -41,6 +41,9 @@
+@@ -41,6 +41,12 @@
  #include "core/os/keyboard.h"
  #include "core/os/thread_safe.h"
  #include "core/variant/typed_array.h"
 +#ifdef ANDROID_ENABLED
 +#include "platform/android/sts2_swap_work.h"
++#ifdef GLES3_ENABLED
++#include "drivers/gles3/shader_gles3.h"
++#endif
 +#endif
  
  namespace CoreBind {
  
-@@ -2091,6 +2094,10 @@ void Engine::_bind_methods() {
+@@ -2091,6 +2097,16 @@ void Engine::_bind_methods() {
  	ClassDB::bind_method(D_METHOD("get_frames_per_second"), &Engine::get_frames_per_second);
  	ClassDB::bind_method(D_METHOD("get_physics_frames"), &Engine::get_physics_frames);
  	ClassDB::bind_method(D_METHOD("get_process_frames"), &Engine::get_process_frames);
 +#ifdef ANDROID_ENABLED
 +	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_offer_after_swap", "work"), &Sts2SwapWork::offer);
 +	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_loading_budget_usec"), &Sts2SwapWork::loading_budget);
++#ifdef GLES3_ENABLED
++	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_cache_key"), &ShaderGLES3::warmup_key);
++	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_inputs", "path", "load"), &ShaderGLES3::warmup_inputs);
++	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_prepare", "material", "kind"), &ShaderGLES3::warmup_2d);
++	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_stats"), &ShaderGLES3::warmup_stats);
++#endif
 +#endif
  
  	ClassDB::bind_method(D_METHOD("get_main_loop"), &Engine::get_main_loop);
@@ -296,7 +305,7 @@ index 62dafe8..780b144 100644
  #ifdef TOOLS_ENABLED
  	if (auto_build_solutions) {
 diff --git a/modules/mono/csharp_script.cpp b/modules/mono/csharp_script.cpp
-index 1ef2a0e..3d2203b 100644
+index 1ef2a0e..3d737a2 100644
 --- a/modules/mono/csharp_script.cpp
 +++ b/modules/mono/csharp_script.cpp
 @@ -29,6 +29,7 @@
@@ -315,7 +324,47 @@ index 1ef2a0e..3d2203b 100644
  		GDMonoCache::managed_callbacks.ScriptManagerBridge_FrameCallback();
  	}
  }
-@@ -1665,6 +1667,38 @@ bool CSharpInstance::has_method(const StringName &p_method) const {
+@@ -1270,7 +1272,7 @@ GDExtensionBool CSharpLanguage::_instance_binding_reference_callback(void *p_tok
+ 
+ 	int refcount = rc_owner->get_reference_count();
+ 
+-	if (!script_binding.inited) {
++	if (!script_binding.inited || gchandle.is_released()) {
+ 		return refcount == 0;
+ 	}
+ 
+@@ -1292,7 +1294,10 @@ GDExtensionBool CSharpLanguage::_instance_binding_reference_callback(void *p_tok
+ 					old_gchandle, &new_gchandle, create_weak);
+ 
+ 			if (!target_alive) {
+-				return false; // Called after the managed side was collected, so nothing to do here
++				// Swap consumed the dead weak handle. A cached native resource can
++				// gain another reference before its wrapper is recreated on demand.
++				script_binding.inited = false;
++				return false;
+ 			}
+ 
+ 			gchandle = MonoGCHandleData(new_gchandle, gdmono::GCHandleType::STRONG_HANDLE);
+@@ -1301,7 +1306,7 @@ GDExtensionBool CSharpLanguage::_instance_binding_reference_callback(void *p_tok
+ 		return false;
+ 	} else {
+ 		// Refcount decremented
+-		if (refcount == 1 && !gchandle.is_released() && !gchandle.is_weak()) { // The managed side also holds a reference, hence 1 instead of 0
++		if (refcount == 1 && !gchandle.is_weak()) { // The managed side also holds a reference, hence 1 instead of 0
+ 			// If owner owner is no longer referenced by the unmanaged side,
+ 			// the managed instance takes responsibility of deleting the owner when GCed.
+ 
+@@ -1316,7 +1321,8 @@ GDExtensionBool CSharpLanguage::_instance_binding_reference_callback(void *p_tok
+ 					old_gchandle, &new_gchandle, create_weak);
+ 
+ 			if (!target_alive) {
+-				return refcount == 0; // Called after the managed side was collected, so nothing to do here
++				script_binding.inited = false;
++				return false;
+ 			}
+ 
+ 			gchandle = MonoGCHandleData(new_gchandle, gdmono::GCHandleType::WEAK_HANDLE);
+@@ -1665,6 +1671,38 @@ bool CSharpInstance::has_method(const StringName &p_method) const {
  		return false;
  	}
  
@@ -354,7 +403,7 @@ index 1ef2a0e..3d2203b 100644
  	return GDMonoCache::managed_callbacks.CSharpInstanceBridge_HasMethodUnknownParams(
  			gchandle.get_intptr(), &p_method);
  }
-@@ -1700,10 +1734,38 @@ int CSharpInstance::get_method_argument_count(const StringName &p_method, bool *
+@@ -1700,10 +1738,38 @@ int CSharpInstance::get_method_argument_count(const StringName &p_method, bool *
  Variant CSharpInstance::callp(const StringName &p_method, const Variant **p_args, int p_argcount, Callable::CallError &r_error) {
  	ERR_FAIL_COND_V(script.is_null(), Variant());
  
@@ -394,7 +443,7 @@ index 1ef2a0e..3d2203b 100644
  	return ret;
  }
  
-@@ -1956,6 +2018,22 @@ void CSharpInstance::notification(int p_notification, bool p_reversed) {
+@@ -1956,6 +2022,22 @@ void CSharpInstance::notification(int p_notification, bool p_reversed) {
  }
  
  void CSharpInstance::_call_notification(int p_notification, bool p_reversed) {
@@ -417,7 +466,7 @@ index 1ef2a0e..3d2203b 100644
  	Variant arg = p_notification;
  	const Variant *args[1] = { &arg };
  
-@@ -2270,6 +2348,10 @@ void CSharpScript::update_script_class_info(Ref<CSharpScript> p_script) {
+@@ -2270,6 +2352,10 @@ void CSharpScript::update_script_class_info(Ref<CSharpScript> p_script) {
  			&methods_array, &rpc_functions_dict, &signals_dict, &base_script);
  
  	p_script->type_info = type_info;
@@ -1831,3 +1880,506 @@ index 61eeb06..6a28031 100644
  	glBindTexture(GL_TEXTURE_2D, 0);
  }
  
+diff --git a/drivers/gles3/shader_gles3.cpp b/drivers/gles3/shader_gles3.cpp
+index 02443b0..fb4e77e 100644
+--- a/drivers/gles3/shader_gles3.cpp
++++ b/drivers/gles3/shader_gles3.cpp
+@@ -37,6 +37,16 @@
+ 
+ #include "drivers/gles3/rasterizer_gles3.h"
+ #include "drivers/gles3/storage/config.h"
++#ifdef ANDROID_ENABLED
++#include <EGL/egl.h>
++#include "core/io/resource_loader.h"
++#include "core/os/os.h"
++#include "scene/resources/canvas_item_material.h"
++#include "scene/resources/packed_scene.h"
++
++// Render thread only. No work or logging on a steady-state bind.
++static uint64_t sts2_source_count, sts2_binary_count, sts2_link_count, sts2_binary_rejected, sts2_source_usec;
++#endif
+ 
+ static String _mkid(const String &p_id) {
+ 	String id = "m_" + p_id.replace("__", "_dus_");
+@@ -302,6 +312,10 @@ void ShaderGLES3::_get_uniform_locations(Version::Specialization &spec, Version
+ }
+ 
+ void ShaderGLES3::_compile_specialization(Version::Specialization &spec, uint32_t p_variant, Version *p_version, uint64_t p_specialization) {
++#ifdef ANDROID_ENABLED
++	const uint64_t started = OS::get_singleton()->get_ticks_usec();
++	sts2_source_count++;
++#endif
+ 	spec.id = glCreateProgram();
+ 	spec.ok = false;
+ 	GLint status;
+@@ -421,6 +435,11 @@ void ShaderGLES3::_compile_specialization(Version::Specialization &spec, uint32_
+ 		}
+ 	}
+ 
++#ifdef ANDROID_ENABLED
++	if (_can_cache()) {
++		glProgramParameteri(spec.id, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
++	}
++#endif
+ 	glLinkProgram(spec.id);
+ 
+ 	glGetProgramiv(spec.id, GL_LINK_STATUS, &status);
+@@ -464,6 +483,10 @@ void ShaderGLES3::_compile_specialization(Version::Specialization &spec, uint32_
+ 	_get_uniform_locations(spec, p_version);
+ 
+ 	spec.ok = true;
++#ifdef ANDROID_ENABLED
++	sts2_link_count++;
++	sts2_source_usec += OS::get_singleton()->get_ticks_usec() - started;
++#endif
+ }
+ 
+ RS::ShaderNativeSourceCode ShaderGLES3::version_get_native_source_code(RID p_version) {
+@@ -570,17 +593,23 @@ bool ShaderGLES3::_load_from_cache(Version *p_version) {
+ 	int cache_variant_count = static_cast<int>(f->get_32());
+ 	ERR_FAIL_COND_V_MSG(cache_variant_count != variant_count, false, "shader cache variant count mismatch, expected " + itos(variant_count) + " got " + itos(cache_variant_count)); //should not happen but check
+ 
+-	LocalVector<AHashMap<uint64_t, Version::Specialization>> variants;
++	// Own partial programs in Version so a late failure can release them all.
++	const uint64_t size = f->get_length();
++	p_version->variants.resize(variant_count);
+ 	for (int i = 0; i < cache_variant_count; i++) {
+ 		uint32_t cache_specialization_count = f->get_32();
+-		AHashMap<uint64_t, Version::Specialization> variant;
++		if (!cache_specialization_count || cache_specialization_count > (1ULL << specialization_count)) {
++			return false;
++		}
++		auto &variant = p_version->variants[i];
+ 		for (uint32_t j = 0; j < cache_specialization_count; j++) {
+ 			uint64_t specialization_key = f->get_64();
+ 			uint32_t variant_size = f->get_32();
+-			if (variant_size == 0) {
+-				continue;
+-			}
+ 			uint32_t variant_format = f->get_32();
++			if (!variant_size || variant_size > INT32_MAX || !variant_format || f->get_position() + variant_size > size ||
++					(specialization_key >> specialization_count) || variant.has(specialization_key)) {
++				return false;
++			}
+ 			Vector<uint8_t> variant_bytes;
+ 			variant_bytes.resize(variant_size);
+ 
+@@ -609,6 +638,10 @@ bool ShaderGLES3::_load_from_cache(Version *p_version) {
+ 			GLint link_status = 0;
+ 			glGetProgramiv(specialization.id, GL_LINK_STATUS, &link_status);
+ 			if (link_status != GL_TRUE) {
++				glDeleteProgram(specialization.id);
++#ifdef ANDROID_ENABLED
++				sts2_binary_rejected++;
++#endif
+ 				WARN_PRINT_ONCE("Failed to load cached shader, recompiling.");
+ 				return false;
+ 			}
+@@ -618,64 +651,62 @@ bool ShaderGLES3::_load_from_cache(Version *p_version) {
+ 			specialization.ok = true;
+ 
+ 			variant.insert(specialization_key, specialization);
++#ifdef ANDROID_ENABLED
++			sts2_binary_count++;
++#endif
++		}
++		if (!variant.has(specialization_default_mask)) {
++			return false;
+ 		}
+-		variants.push_back(variant);
+ 	}
+-	p_version->variants = variants;
+-
+-	return true;
++	return f->get_position() == size;
+ #endif // WEB_ENABLED
+ }
+ 
+-void ShaderGLES3::_save_to_cache(Version *p_version) {
+-#ifdef WEB_ENABLED // not supported in webgl
+-	return;
++bool ShaderGLES3::_save_to_cache(Version *p_version) {
++#ifdef WEB_ENABLED
++	return false;
+ #else
+-	ERR_FAIL_COND(!shader_cache_dir_valid);
+ #if !defined(ANDROID_ENABLED) && !defined(IOS_ENABLED)
+-	if (RasterizerGLES3::is_gles_over_gl() && (glGetProgramBinary == nullptr)) { // ARB_get_program_binary extension not available.
+-		return;
++	if (RasterizerGLES3::is_gles_over_gl() && glGetProgramBinary == nullptr) {
++		return false;
+ 	}
+ #endif
+-	String sha1 = _version_get_sha1(p_version);
+-	String path = shader_cache_dir.path_join(name).path_join(base_sha256).path_join(sha1) + ".cache";
+-
+-	Error error;
+-	Ref<FileAccess> f = FileAccess::open(path, FileAccess::WRITE, &error);
+-	ERR_FAIL_COND(f.is_null());
+-	f->store_buffer((const uint8_t *)shader_file_header, 4);
+-	f->store_32(cache_file_version);
+-	f->store_32(variant_count);
+-
+-	for (int i = 0; i < variant_count; i++) {
+-		int cache_specialization_count = p_version->variants[i].size();
+-		f->store_32(cache_specialization_count);
+-
+-		for (KeyValue<uint64_t, ShaderGLES3::Version::Specialization> &kv : p_version->variants[i]) {
+-			const uint64_t specialization_key = kv.key;
+-			f->store_64(specialization_key);
+-
+-			const Version::Specialization *specialization = &kv.value;
+-			GLint program_size = 0;
+-			glGetProgramiv(specialization->id, GL_PROGRAM_BINARY_LENGTH, &program_size);
+-			if (program_size == 0) {
+-				f->store_32(0);
+-				continue;
++	const String path = shader_cache_dir.path_join(name).path_join(base_sha256).path_join(_version_get_sha1(p_version)) + ".cache";
++	const String temp = path + ".part";
++	Ref<FileAccess> f = FileAccess::open(temp, FileAccess::WRITE);
++	if (f.is_null()) {
++		return false;
++	}
++	bool ok = f->store_buffer((const uint8_t *)shader_file_header, 4) && f->store_32(cache_file_version) && f->store_32(variant_count);
++	PackedByteArray bytes;
++	for (int i = 0; ok && i < variant_count; i++) {
++		const auto &variant = p_version->variants[i];
++		ok = variant.has(specialization_default_mask) && f->store_32(variant.size());
++		for (const auto &kv : variant) {
++			GLint size = 0;
++			if (ok && kv.value.ok && kv.value.id) {
++				glGetProgramiv(kv.value.id, GL_PROGRAM_BINARY_LENGTH, &size);
+ 			}
+-			PackedByteArray compiled_program;
+-			compiled_program.resize(program_size);
+-			GLenum binary_format = 0;
+-			glGetProgramBinary(specialization->id, program_size, nullptr, &binary_format, compiled_program.ptrw());
+-			if (program_size != compiled_program.size()) {
+-				f->store_32(0);
+-				continue;
++			if (size <= 0) {
++				ok = false;
++				break;
+ 			}
+-			f->store_32(program_size);
+-			f->store_32(binary_format);
+-			f->store_buffer(compiled_program.ptr(), compiled_program.size());
++			bytes.resize(size);
++			GLenum format = 0;
++			GLsizei written = 0;
++			glGetProgramBinary(kv.value.id, size, &written, &format, bytes.ptrw());
++			ok = written > 0 && written <= size && format && f->store_64(kv.key) && f->store_32(written) && f->store_32(format) && f->store_buffer(bytes.ptr(), written);
+ 		}
+ 	}
+-#endif // WEB_ENABLED
++	const uint64_t length = f->get_position();
++	f->close();
++	if (ok && FileAccess::get_size(temp) == length && DirAccess::rename_absolute(temp, path) == OK) {
++		return true;
++	}
++	DirAccess::remove_absolute(temp);
++	return false;
++#endif
+ }
+ 
+ void ShaderGLES3::_clear_version(Version *p_version) {
+@@ -697,12 +728,17 @@ void ShaderGLES3::_clear_version(Version *p_version) {
+ 	p_version->variants.clear();
+ }
+ 
+-void ShaderGLES3::_initialize_version(Version *p_version) {
++bool ShaderGLES3::_can_cache() const {
++	return shader_cache_dir_valid && !(feedback_count > 0 && GLES3::Config::get_singleton()->disable_transform_feedback_shader_cache);
++}
++
++void ShaderGLES3::_initialize_version(Version *p_version, bool p_save) {
+ 	ERR_FAIL_COND(p_version->variants.size() > 0);
+-	bool use_cache = shader_cache_dir_valid && !(feedback_count > 0 && GLES3::Config::get_singleton()->disable_transform_feedback_shader_cache);
++	bool use_cache = _can_cache();
+ 	if (use_cache && _load_from_cache(p_version)) {
+ 		return;
+ 	}
++	_clear_version(p_version);
+ 	p_version->variants.reserve(variant_count);
+ 	for (int i = 0; i < variant_count; i++) {
+ 		AHashMap<uint64_t, Version::Specialization> variant;
+@@ -711,11 +747,195 @@ void ShaderGLES3::_initialize_version(Version *p_version) {
+ 		_compile_specialization(spec, i, p_version, specialization_default_mask);
+ 		p_version->variants[i].insert(specialization_default_mask, spec);
+ 	}
+-	if (use_cache) {
++	if (use_cache && p_save) {
+ 		_save_to_cache(p_version);
+ 	}
+ }
+ 
++#ifdef ANDROID_ENABLED
++static bool sts2_gl_ready() {
++	return RS::get_singleton() && RS::get_singleton()->is_on_render_thread() && GLES3::MaterialStorage::get_singleton() && eglGetCurrentContext() != EGL_NO_CONTEXT;
++}
++
++String ShaderGLES3::cache_key() const {
++	return _can_cache() ? base_sha256 : String();
++}
++
++String ShaderGLES3::warmup_key() {
++	if (!sts2_gl_ready()) {
++		return String();
++	}
++	GLint formats = 0;
++	glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &formats);
++	auto &shaders = GLES3::MaterialStorage::get_singleton()->shaders;
++	String canvas = shaders.canvas_shader.cache_key();
++	String particles = shaders.particles_process_shader.cache_key();
++	String copy = GLES3::ParticlesStorage::get_singleton()->copy_cache_key();
++	if (formats <= 0 || canvas.is_empty() || particles.is_empty() || copy.is_empty()) {
++		return String();
++	}
++	// The three base hashes include the raw vendor, renderer, driver version,
++	// built-in GLSL and platform defines. Never use the shortened adapter name.
++	return "GLSC" + itos(cache_file_version) + ":" + canvas + ":" + particles + ":" + copy;
++}
++
++// Return only material references. Wrapping each PackedScene and SceneState
++// in Mono would retain the entire texture graph until managed finalization.
++Variant ShaderGLES3::warmup_inputs(const String &p_path, bool p_load) {
++	if (!sts2_gl_ready() || !p_path.begins_with("res://")) {
++		return Variant();
++	}
++	Ref<Resource> source = p_load ? ResourceLoader::load(p_path) : ResourceCache::get_ref(p_path);
++	if (source.is_null()) {
++		return Variant();
++	}
++	Array materials;
++	Ref<PackedScene> root = source;
++	if (root.is_null()) {
++		if (Object::cast_to<Material>(source.ptr()) || Object::cast_to<Shader>(source.ptr())) {
++			materials.push_back(source);
++		}
++		return materials;
++	}
++	LocalVector<Ref<PackedScene>> pending;
++	HashSet<ObjectID> visited;
++	pending.push_back(root);
++	for (uint32_t index = 0; index < pending.size(); ++index) {
++		const Ref<SceneState> state = pending[index]->get_state();
++		if (visited.has(state->get_instance_id())) {
++			continue;
++		}
++		visited.insert(state->get_instance_id());
++		for (int i = 0; i < state->get_node_count(); i++) {
++			const StringName type = state->get_node_type(i);
++			if (type == SNAME("GPUParticles3D")) {
++				continue;
++			}
++			// Instance-local overrides live on this state, not the template.
++			if (type.is_empty()) {
++				Ref<PackedScene> nested = state->get_node_instance(i);
++				if (nested.is_valid()) {
++					pending.push_back(nested);
++				}
++			}
++			for (int p = 0; p < state->get_node_property_count(i); ++p) {
++				const StringName name = state->get_node_property_name(i, p);
++				if (name == SNAME("process_material") || name == SNAME("material") || name == SNAME("normal_material") ||
++						name == SNAME("additive_material") || name == SNAME("multiply_material") || name == SNAME("screen_material")) {
++					const Variant value = state->get_node_property_value(i, p);
++					if (value.get_type() == Variant::OBJECT && Object::cast_to<Material>(value.operator Object *())) {
++						materials.push_back(value);
++					}
++				}
++			}
++		}
++	}
++	return materials;
++}
++
++String ShaderGLES3::warmup_stats() {
++	if (!sts2_gl_ready()) {
++		return String();
++	}
++	return "source=" + itos(sts2_source_count) + " binary=" + itos(sts2_binary_count) + " failed=" + itos(sts2_source_count - sts2_link_count) +
++			" rejected=" + itos(sts2_binary_rejected) + " source_us=" + itos(sts2_source_usec) +
++			" parallel_khr=" + itos(GLES3::Config::get_singleton()->extensions.has("GL_KHR_parallel_shader_compile") && eglGetProcAddress("glMaxShaderCompilerThreadsKHR"));
++}
++
++String ShaderGLES3::warmup_version(RID p_version, std::initializer_list<uint64_t> p_masks) {
++	Version *version = version_owner.get_or_null(p_version);
++	if (!version || variant_count != 1 || !_can_cache()) {
++		return String();
++	}
++	const uint64_t before = sts2_source_count;
++	if (version->variants.is_empty()) {
++		_initialize_version(version, false);
++	}
++	auto &variant = version->variants[0];
++	// Adding a specialization can relocate AHashMap storage, unlike a bind
++	// which immediately resets current_shader to the new active program.
++	uint64_t active_mask = 0;
++	bool active = false;
++	for (const auto &kv : variant) {
++		if (&kv.value == current_shader) {
++			active = true;
++			active_mask = kv.key;
++			break;
++		}
++	}
++	for (uint64_t mask : p_masks) {
++		if (!variant.has(mask)) {
++			Version::Specialization spec;
++			_compile_specialization(spec, 0, version, mask);
++			if (!spec.ok) {
++				return String();
++			}
++			variant.insert(mask, spec);
++			if (active) {
++				current_shader = variant.getptr(active_mask);
++			}
++		}
++		if (!variant.getptr(mask)->ok) {
++			return String();
++		}
++	}
++	if (before != sts2_source_count && !_save_to_cache(version)) {
++		return String();
++	}
++	return name.path_join(base_sha256).path_join(_version_get_sha1(version)) + ".cache";
++}
++
++String ShaderGLES3::warmup_2d(RID p_rid, int p_kind) {
++	if (!sts2_gl_ready()) {
++		return String();
++	}
++	// Called synchronously between frames, never from a loader thread. No
++	// uniform binding, transform feedback, simulation or draw is submitted.
++	GLint previous = 0;
++	glGetIntegerv(GL_CURRENT_PROGRAM, &previous);
++	auto *ms = GLES3::MaterialStorage::get_singleton();
++	String result;
++	if (p_kind == 2) {
++		result = GLES3::ParticlesStorage::get_singleton()->warmup_copy_2d();
++	} else {
++		GLES3::Shader *shader = nullptr;
++		if (p_kind == 0) {
++			CanvasItemMaterial::flush_changes();
++			auto *material = ms->get_material(p_rid);
++			shader = material ? material->shader : nullptr;
++		} else if (p_kind == 1) {
++			shader = ms->get_shader(p_rid);
++		}
++		if (p_kind == 3 || (shader && shader->data && shader->mode == RS::SHADER_CANVAS_ITEM)) {
++			auto *data = shader ? static_cast<GLES3::CanvasShaderData *>(shader->data) : nullptr;
++			if (!data || data->valid) {
++				RID version = data ? data->version : RasterizerCanvasGLES3::get_singleton()->data.canvas_shader_default_version;
++				uint64_t base = CanvasShaderGLES3::DISABLE_LIGHTING;
++				if (!GLES3::Config::get_singleton()->float_texture_supported) {
++					base |= CanvasShaderGLES3::USE_RGBA_SHADOWS;
++				}
++				result = ms->shaders.canvas_shader.warmup_version(version, { base, base | CanvasShaderGLES3::USE_NINEPATCH, base | CanvasShaderGLES3::USE_ATTRIBUTES, base | CanvasShaderGLES3::USE_ATTRIBUTES | CanvasShaderGLES3::USE_INSTANCING });
++			}
++		} else if (shader && shader->data && shader->mode == RS::SHADER_PARTICLES) {
++			auto *data = static_cast<GLES3::ParticlesShaderData *>(shader->data);
++			if (data->valid) {
++				uint64_t mask = 0;
++				for (uint32_t i = 0; i < GLES3::PARTICLES_MAX_USERDATAS; i++) {
++					if (data->userdatas_used[i]) {
++						mask |= ParticlesShaderGLES3::USERDATA1_USED << i;
++					}
++				}
++				result = ms->shaders.particles_process_shader.warmup_version(data->version, { mask });
++			}
++		}
++	}
++	if (previous && glIsProgram(previous)) {
++		glUseProgram(previous);
++	}
++	return result;
++}
++#endif
++
+ void ShaderGLES3::version_set_code(RID p_version, const HashMap<String, String> &p_code, const String &p_uniforms, const String &p_vertex_globals, const String &p_fragment_globals, const Vector<String> &p_custom_defines, const LocalVector<ShaderGLES3::TextureUniformData> &p_texture_uniforms, bool p_initialize) {
+ 	Version *version = version_owner.get_or_null(p_version);
+ 	ERR_FAIL_NULL(version);
+@@ -776,6 +996,12 @@ void ShaderGLES3::initialize(const String &p_general_defines, int p_base_texture
+ 		hash_build.append(base_sha256);
+ 		hash_build.append("[general_defines]");
+ 		hash_build.append(general_defines.get_data());
++		for (int i = 0; i < specialization_count; i++) {
++			hash_build.append("[specialization]" + String(specializations[i].name) + itos(specializations[i].default_value));
++		}
++		for (int i = 0; i < feedback_count; i++) {
++			hash_build.append("[feedback]" + String(feedbacks[i].name) + uitos(feedbacks[i].specialization));
++		}
+ 		for (int i = 0; i < variant_count; i++) {
+ 			hash_build.append("[variant_defines:" + itos(i) + "]");
+ 			hash_build.append(variant_defines[i]);
+diff --git a/drivers/gles3/shader_gles3.h b/drivers/gles3/shader_gles3.h
+index fcee94b..0c0a587 100644
+--- a/drivers/gles3/shader_gles3.h
++++ b/drivers/gles3/shader_gles3.h
+@@ -41,6 +41,7 @@
+ #ifdef GLES3_ENABLED
+ 
+ #include "platform_gl.h"
++#include <initializer_list>
+ 
+ class ShaderGLES3 {
+ public:
+@@ -111,7 +112,8 @@ private:
+ 	void _compile_specialization(Version::Specialization &spec, uint32_t p_variant, Version *p_version, uint64_t p_specialization);
+ 
+ 	void _clear_version(Version *p_version);
+-	void _initialize_version(Version *p_version);
++	bool _can_cache() const;
++	void _initialize_version(Version *p_version, bool p_save = true);
+ 
+ 	RID_Owner<Version, true> version_owner;
+ 
+@@ -159,7 +161,7 @@ private:
+ 
+ 	String _version_get_sha1(Version *p_version) const;
+ 	bool _load_from_cache(Version *p_version);
+-	void _save_to_cache(Version *p_version);
++	bool _save_to_cache(Version *p_version);
+ 
+ 	const char **uniform_names = nullptr;
+ 	int uniform_count = 0;
+@@ -204,7 +206,7 @@ protected:
+ 				_compile_specialization(s, p_variant, version, p_specialization);
+ 				version->variants[p_variant].insert(p_specialization, s);
+ 				spec = version->variants[p_variant].getptr(p_specialization);
+-				if (shader_cache_dir_valid) {
++				if (_can_cache() && s.ok) {
+ 					_save_to_cache(version);
+ 				}
+ 			}
+@@ -238,6 +240,14 @@ protected:
+ 
+ public:
+ 	RID version_create();
++#ifdef ANDROID_ENABLED
++	static String warmup_key();
++	static Variant warmup_inputs(const String &p_path, bool p_load);
++	static String warmup_stats();
++	static String warmup_2d(RID p_rid, int p_kind);
++	String cache_key() const;
++	String warmup_version(RID p_version, std::initializer_list<uint64_t> p_masks);
++#endif
+ 
+ 	void version_set_code(RID p_version, const HashMap<String, String> &p_code, const String &p_uniforms, const String &p_vertex_globals, const String &p_fragment_globals, const Vector<String> &p_custom_defines, const LocalVector<ShaderGLES3::TextureUniformData> &p_texture_uniforms, bool p_initialize = false);
+ 
+diff --git a/drivers/gles3/storage/particles_storage.h b/drivers/gles3/storage/particles_storage.h
+index 662592c..32dab6a 100644
+--- a/drivers/gles3/storage/particles_storage.h
++++ b/drivers/gles3/storage/particles_storage.h
+@@ -305,6 +305,10 @@ private:
+ 
+ public:
+ 	static ParticlesStorage *get_singleton();
++#ifdef ANDROID_ENABLED
++	String warmup_copy_2d() { return particles_shader.copy_shader.warmup_version(particles_shader.copy_shader_version, { 0 }); }
++	String copy_cache_key() const { return particles_shader.copy_shader.cache_key(); }
++#endif
+ 
+ 	ParticlesStorage();
+ 	virtual ~ParticlesStorage();

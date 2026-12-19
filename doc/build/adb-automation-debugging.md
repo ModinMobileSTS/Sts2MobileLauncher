@@ -175,6 +175,17 @@ TRACE_PROCESSOR_SHELL=/path/to/trace_processor_shell tools/debug/benchmark-gamep
 
 `GameplayProbe` 用本地 PC 引用单独编译，不随 APK 发布；只有一次性授权文件与当前隔离配置匹配才运行。标准模式种子 `1`，等加载结束再留 12 秒菜单样本。原版 AutoSlay 负责选角、路线、奖励，战斗改走 `TryManualPlay`、能量和正常回合结束，不使用测试增益或免费出牌。这不是触屏输入延时测试。两场战斗后检查 `game.godot` 的楼层、实际出牌序列和 `complete` 标记。重复时换一个同条件的空配置，并保持缓存、渲染器、亮度和热状态可比。
 
+首战冷缓存对照：停掉性能包，先备份隔离存档、设置和 MOD，移走性能包私有 `files/shader_cache`（应用级，不是单配置级），不要清应用数据。每包每角色分别从同一份空测试配置和空着色器目录开始；脚本默认拒绝非空缓存，不代为删除。原版选角界面选择指定角色，正常抽牌和换回合，先打打击、防御，再打战士的痛击或猎手的中和。只统计收到实际出牌完成事件的动作。二次进程冷启动复用首次缓存、同一测试配置和相同 MOD 文件，仅还原空存档与设置，再指定 `repeat`。
+
+```bash
+# 每条命令前按上文准备测试状态，不要连续覆盖同一个存档。
+tools/debug/benchmark-gameplay.sh PROFILE_ID 180 ironclad
+tools/debug/benchmark-gameplay.sh PROFILE_ID 100 ironclad repeat
+tools/debug/benchmark-gameplay.sh PROFILE_ID 180 silent
+```
+
+比较 `stats.json` 中各牌从调用前至确认完成后约 2.1 秒的实显间隔、`game.cache` 的文件时间和大小、日志中同窗口的资源漏载。`source` 为源码编译次数，`binary` 为驱动接受的程序数，不是缓存文件数；旧引擎没有这些字段。`request_to_menu_s` 从设备端发起自动化前算起，包含启动准备；提供 trace processor 时另给启动 RSS 采样峰值。对照只清 Godot 磁盘缓存，不能声称清空了厂商驱动缓存。测完还原隔离数据和原有缓存，移除测试 MOD 与一次性授权。
+
 性能版本与主应用不共用数据。复测结束后切回主应用即可；若不再使用，先导出想保留的测试数据，卸载 `com.megacrit.sts2re.perf` 会删除测试包的本体副本、隔离存档和设置。不要卸载 `com.megacrit.sts2re`。
 
 `tools/debug/game-frame-stats.py <结果目录>/game` 读取 `game.surf` 和 `game.godot`，可用 `--processor` 读取 `game.pftrace` 的进程 RSS。SurfaceView 的实际呈现时间来自 SurfaceFlinger `--latency` 第二列，不用面板 Hz、`FramePostDraw` 或系统合成帧代替；按启动时钟和单调时钟配对，历史窗口断档或缺少完整两战时报错。`run` 包括开局、转场、奖励和两战，`idle_tail` 只取开始前 5 秒。KGSL 忙碌比是设备计数器；CPU 秒、GPU 忙碌比和渲染器内存都不是瓦数，USB 充电中的电池读数不能当作应用耗电。部分 ROM 不提供该图层或 KGSL 计数器。

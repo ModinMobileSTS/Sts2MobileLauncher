@@ -117,6 +117,8 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/RenderWarmupPatches.cs" \
     "STS2AndroidPortCompat/Patches/LifecycleAndPerformancePatches.cs" \
     "STS2AndroidPortCompat/Patches/FirstRunCodeWarmup.cs" \
+    "STS2AndroidPortCompat/Patches/GlesProgramWarmup.cs" \
+    "STS2AndroidPortCompat/Patches/GlesWarmupRecord.cs" \
     "STS2AndroidPortCompat/Patches/FirstRunJitProfile.cs" \
     "STS2AndroidPortCompat/Patches/PoolSignalPatches.cs" \
     "STS2AndroidPortCompat/Patches/PoolSignalVisitor.cs" \
