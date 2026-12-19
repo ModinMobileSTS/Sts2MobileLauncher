@@ -614,6 +614,8 @@ tools/package/build_importer_apk.sh
 
 Java 不再把 `fullscreen_render_size` 转换为 Godot `--resolution`。根窗口始终使用 `CanvasItems`：Auto 比例取 UI scale target，固定比例取对应 fixed target，`global_scale` 独立作为 `ContentScaleFactor`。游戏内切换 `fullscreen_render_size` 后，compat 会先完成高层 `ContentScale*` setter，再只用 `RenderingServer.ViewportSetRenderDirectToScreen(false)`、`ViewportSetSize()` 与 `ViewportSetGlobalCanvasTransform()` 即时调整根 renderer RT；scene Window、输入变换与 Android Surface 均不改变，也不使用 `SurfaceHolder.setFixedSize()` 或 `ViewportAttachToScreen()`。`0x0` 恢复 native attachment 尺寸与原始 canvas transform；非零预设按当前 native attachment 比例以 Expand 语义覆盖请求矩形，例如 `2400x1080` 设备选择 `1280x720` 时实际 target 为 `1600x720`。自定义目标长边上限为 `max(4096, native 长边)`。根 Window `SizeChanged`、resume 与 ContentScale repair 后会重投 renderer 状态，因此动态切换前后内容相对大小与触控坐标保持不变，高刷 Surface 生命周期也不受分辨率切换影响。
 
+性能分支在「设置 → 画面 → 画面细项」默认开启「降低战斗渲染分辨率」。自动 `0x0` 下横屏战斗的内部短边最多 900 像素，离开战斗恢复原分辨率；竖屏、手选分辨率或关闭此项不应用。自编 GLES 在放大普通窗口输出时使用双线性过滤。模板回滚只换引擎和运行时，**不会**关闭此选项。比较引擎开销时请关闭该开关；测试降分辨率的收益时，再单独打开对照。核对显示日志中的 `effective`、`combatScale` 与 `surface`，同时检查实际卡面文字和触控。
+
 ## 10. 构建直装版 APK
 
 直装版临时内置本地 PC zip。启动器会按内置 zip 的 SHA-256 判断当前 APK 自带本体是否已导入；如果用户从旧直装版升级且只导入过旧 APK 的本体，新 APK 首次进入主界面后会自动导入当前内置 zip，并为新 payload 创建/选择默认启动配置。

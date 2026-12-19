@@ -14,8 +14,10 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 35)
@@ -75,6 +77,24 @@ public class ScreenRotationSettingsTest {
 		assertEquals(ExtraSettingsRepository.SCREEN_ROTATION_USER_LANDSCAPE,
 			persisted.getString(ExtraSettingsRepository.KEY_SCREEN_ROTATION_MODE));
 		assertFalse(persisted.getBoolean("android_flip_screen_180"));
+	}
+
+	@Test
+	public void combatScaleMigrationKeepsExplicitResolutionAndOptOutAcrossRotationChanges() throws Exception {
+		String key = "android_combat_render_scale_enabled";
+		assertTrue(repository.loadSettingsJson().getBoolean(key));
+		JSONObject legacy = new JSONObject();
+		repository.putVector(legacy, "fullscreen_render_size", 1920, 1080);
+		repository.saveSettingsJson(legacy);
+		assertTrue(repository.loadSettingsJson().getBoolean(key));
+		assertTrue(readSettings().getBoolean(key));
+
+		repository.saveSetting(settings -> settings.put(ExtraSettingsRepository.KEY_COMBAT_RENDER_SCALE_ENABLED, false));
+		repository.saveSetting(settings -> settings.put(ExtraSettingsRepository.KEY_SCREEN_ROTATION_MODE,
+			ExtraSettingsRepository.SCREEN_ROTATION_PORTRAIT));
+		JSONObject reloaded = new ExtraSettingsRepository(context).loadSettingsJson();
+		assertFalse(reloaded.getBoolean(key));
+		assertArrayEquals(new int[] {1920, 1080}, repository.getVector(reloaded, "fullscreen_render_size", 0, 0));
 	}
 
 	private JSONObject readSettings() throws Exception {

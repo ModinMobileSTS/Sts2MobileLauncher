@@ -134,6 +134,7 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/CombatVfxPoolPatches.cs" \
     "STS2AndroidPortCompat/Patches/RuntimeAssetLoadingPatches.cs" \
     "STS2AndroidPortCompat/Patches/AndroidFontSizeScaler.cs" \
+    "STS2AndroidPortCompat/Patches/RichTextFontSizeBatch.cs" \
     "STS2AndroidPortCompat/Patches/AndroidSettingsMerge.cs" \
     "STS2AndroidPortCompat/Patches/AndroidFontCoveragePatches.cs" \
     "STS2AndroidPortCompat/Patches/AndroidInGameSettingsPatches.cs" \

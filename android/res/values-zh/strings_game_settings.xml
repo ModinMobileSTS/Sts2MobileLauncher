@@ -310,6 +310,8 @@
     <string name="nexus_mod_store_updated_label">更新时间</string>
     <string name="mod_hint">选择zip自动解压，或者逐个导入mod文件（请确保MOD完整） 注意：是否开启MOD将加载两套不同存档，可使用存档转移功能进行转移。</string>
     <string name="section_resolution">分辨率</string>
+    <string name="combat_render_scale_switch">降低战斗渲染分辨率</string>
+    <string name="combat_render_scale_hint">分辨率为自动时，仅在横屏战斗中将渲染短边限制在 900 像素以内，以降低功耗。细节可能略模糊，战斗结束后恢复原分辨率。</string>
     <string name="resolution_hint">设置游戏渲染分辨率预设；游戏内可即时切换，实际目标跟随当前 CanvasItems 画面比例，不改变 UI 大小和触控映射。</string>
     <string name="screen_rotation_mode">旋转模式</string>
     <string name="screen_rotation_auto">自动</string>
@@ -673,7 +675,7 @@
     <string name="welcome_display_card_subtitle">选择原版、移动优化，或保留当前自定义画面。</string>
     <string name="welcome_graphics_title">画面参数</string>
     <string name="welcome_graphics_subtitle">通过预设卡片快速选择渲染器、MSAA 与同步策略。</string>
-    <string name="welcome_graphics_info">推荐：OpenGL ES、关闭 MSAA、关闭垂直同步。质量：原生分辨率、不限制帧率、开启垂直同步、Vulkan。兼容：关闭 MSAA、OpenGL ES、开启着色器兼容、关闭垂直同步。</string>
+    <string name="welcome_graphics_info">推荐：OpenGL ES、关闭 MSAA、关闭垂直同步。质量：自动分辨率、不限制帧率、开启垂直同步、Vulkan。兼容：关闭 MSAA、OpenGL ES、开启着色器兼容、关闭垂直同步。</string>
     <string name="graphics_preset_recommended">推荐</string>
     <string name="graphics_preset_recommended_desc">稳定默认</string>
     <string name="graphics_preset_quality">质量</string>
@@ -684,7 +686,7 @@
     <string name="graphics_details_recommended_renderer">OpenGL ES 渲染器</string>
     <string name="graphics_details_recommended_msaa">关闭 MSAA</string>
     <string name="graphics_details_recommended_sync">关闭垂直同步</string>
-    <string name="graphics_details_quality_renderer">Vulkan 渲染器 · 原生分辨率</string>
+    <string name="graphics_details_quality_renderer">Vulkan 渲染器 · 自动分辨率</string>
     <string name="graphics_details_quality_frame">不限制帧率</string>
     <string name="graphics_details_quality_sync">开启垂直同步</string>
     <string name="graphics_details_compat_renderer">OpenGL ES 渲染器</string>

@@ -310,6 +310,8 @@
     <string name="nexus_mod_store_updated_label">Updated</string>
     <string name="mod_hint">Supports .zip / .json / .pck / .dll. MOD switches are matched by manifest JSON ID and imported files are stored in the app internal mods directory.</string>
     <string name="section_resolution">Resolution</string>
+    <string name="combat_render_scale_switch">Reduce combat resolution</string>
+    <string name="combat_render_scale_hint">With Auto resolution, cap the short edge at 900 px during landscape combat to save power. Fine details may look softer. Full resolution returns after combat.</string>
     <string name="resolution_hint">Sets the game render-resolution preset. In-game changes apply immediately; the effective target follows the current CanvasItems aspect without changing UI size or touch mapping.</string>
     <string name="screen_rotation_mode">Rotation mode</string>
     <string name="screen_rotation_auto">Auto</string>
@@ -673,7 +675,7 @@
     <string name="welcome_display_card_subtitle">Original, mobile optimized, or keep a custom screen setup.</string>
     <string name="welcome_graphics_title">Graphics</string>
     <string name="welcome_graphics_subtitle">Preset cards choose renderer, MSAA and sync behavior.</string>
-    <string name="welcome_graphics_info">Recommended uses OpenGL ES, MSAA off and VSync off. Quality uses native resolution, unlimited FPS, VSync on and Vulkan. Compatibility disables MSAA, uses OpenGL ES and enables shader compatibility.</string>
+    <string name="welcome_graphics_info">Recommended uses OpenGL ES, MSAA off and VSync off. Quality uses Auto resolution, unlimited FPS, VSync on and Vulkan. Compatibility disables MSAA, uses OpenGL ES and enables shader compatibility.</string>
     <string name="graphics_preset_recommended">Recommended</string>
     <string name="graphics_preset_recommended_desc">Stable default</string>
     <string name="graphics_preset_quality">Quality</string>
@@ -684,7 +686,7 @@
     <string name="graphics_details_recommended_renderer">OpenGL ES renderer</string>
     <string name="graphics_details_recommended_msaa">MSAA off</string>
     <string name="graphics_details_recommended_sync">VSync off</string>
-    <string name="graphics_details_quality_renderer">Vulkan renderer · native resolution</string>
+    <string name="graphics_details_quality_renderer">Vulkan renderer · Auto resolution</string>
     <string name="graphics_details_quality_frame">Unlimited frame rate</string>
     <string name="graphics_details_quality_sync">VSync on</string>
     <string name="graphics_details_compat_renderer">OpenGL ES renderer</string>

@@ -58,6 +58,7 @@ public final class ExtraSettingsRepository {
 	public static final String DISPLAY_REFRESH_RATE_60HZ = "60hz";
 	public static final String DISPLAY_REFRESH_RATE_SYSTEM = "system";
 	public static final String KEY_SCREEN_ROTATION_MODE = "android_screen_rotation_mode";
+	public static final String KEY_COMBAT_RENDER_SCALE_ENABLED = "android_combat_render_scale_enabled";
 	public static final String KEY_IN_GAME_OVERLAY_ENABLED = "android_in_game_overlay_enabled";
 	public static final String KEY_FLOATING_MOUSE_ENABLED = "android_floating_mouse_enabled";
 	public static final String KEY_BUILTIN_FULL_KEYBOARD = "android_builtin_full_keyboard";
@@ -187,6 +188,7 @@ public final class ExtraSettingsRepository {
 		putVector(settings, "window_position", -1, -1);
 		putVector(settings, "window_size", 1920, 1080);
 		putVector(settings, "fullscreen_render_size", 0, 0);
+		settings.put(KEY_COMBAT_RENDER_SCALE_ENABLED, true);
 		settings.put("preload_enabled", true);
 		settings.put("preload_render_warmup_enabled", false);
 		settings.put("preload_startup_common_enabled", true);
@@ -273,6 +275,7 @@ public final class ExtraSettingsRepository {
 		changed |= putIfMissing(settings, "preload_learned_assets_enabled", true);
 		changed |= putIfMissing(settings, KEY_ANDROID_COMPAT_PACK_ENABLED, true);
 		changed |= putIfMissing(settings, "fullscreen_render_size", vector(0, 0));
+		changed |= putIfMissing(settings, KEY_COMBAT_RENDER_SCALE_ENABLED, true);
 		changed |= putIfMissing(settings, "global_scale", 1.0f);
 		changed |= putIfMissing(settings, "ui_font_scale_percent", 100);
 		changed |= putIfMissing(settings, "show_more_hand_card_text", true);

@@ -411,6 +411,9 @@ public final class SettingsPage {
 			ResolutionOption option = RESOLUTION_OPTIONS.get(position);
 			repository.saveSetting(root -> repository.putVector(root, "fullscreen_render_size", option.width, option.height));
 		});
+		addSwitchRow(content, R.drawable.ic_speed_24, R.string.combat_render_scale_switch, R.string.combat_render_scale_hint,
+			settings.optBoolean(ExtraSettingsRepository.KEY_COMBAT_RENDER_SCALE_ENABLED, true),
+			checked -> repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_COMBAT_RENDER_SCALE_ENABLED, checked)));
 		addSpinnerRow(content, R.drawable.ic_sync_24, R.string.screen_rotation_mode, buildScreenRotationModeLabels(), findStringIndex(SCREEN_ROTATION_VALUES, ExtraSettingsRepository.normalizeScreenRotationMode(settings.optString(ExtraSettingsRepository.KEY_SCREEN_ROTATION_MODE, ExtraSettingsRepository.SCREEN_ROTATION_USER_LANDSCAPE))), position -> {
 			String mode = SCREEN_ROTATION_VALUES[position];
 			repository.saveSetting(root -> {
