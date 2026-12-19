@@ -121,6 +121,7 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/PoolSignalPatches.cs" \
     "STS2AndroidPortCompat/Patches/PoolSignalVisitor.cs" \
     "STS2AndroidPortCompat/Patches/ReplayBufferPatches.cs" \
+    "STS2AndroidPortCompat/Patches/CombatListenerSnapshots.cs" \
     "STS2AndroidPortCompat/Patches/StartupMemory.cs" \
     "STS2AndroidPortCompat/Patches/RunEntryCollection.cs" \
     "STS2AndroidPortCompat/Patches/RunScenePatches.cs" \
@@ -134,7 +135,6 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/CombatVfxPoolPatches.cs" \
     "STS2AndroidPortCompat/Patches/RuntimeAssetLoadingPatches.cs" \
     "STS2AndroidPortCompat/Patches/AndroidFontSizeScaler.cs" \
-    "STS2AndroidPortCompat/Patches/RichTextFontSizeBatch.cs" \
     "STS2AndroidPortCompat/Patches/AndroidSettingsMerge.cs" \
     "STS2AndroidPortCompat/Patches/AndroidFontCoveragePatches.cs" \
     "STS2AndroidPortCompat/Patches/AndroidInGameSettingsPatches.cs" \

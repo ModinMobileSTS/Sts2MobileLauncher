@@ -24,7 +24,9 @@
 
 **`perf/android-120` 工作树特例（优先于下文主线默认值）**：只用 `com.megacrit.sts2re.perf` 和 matrix importer，不替换主线或内置商业游戏。新建设置 `fps_limit=120`、战斗代码预热默认开；静置 5 秒仅菜单/可操作地图临时降至 24。`IdleFramePacingPatches` / `IdleFramePacingPolicy` / `FirstRunCodeWarmup` 随 legacy 注入。首次菜单保留原版默认图集准备和缓存淘汰，只把 `Common` 加载交给主线程分批执行一次，不能再并发启动原版后台脚本加载；返回菜单与局内异步策略不变。菜单专用资源不再常驻；勿把旧版全 pin 和重复加载带回此分支。`tools/debug/benchmark-gameplay.sh` 只在 v0.115.0 双隔离测试配置中启动单独编译的 GameplayProbe；验收看 SurfaceView 实际 present、进程 RSS 和工作负载，不以面板 Hz 或充电电流推算游戏 FPS 或功耗。详见 `doc/build/adb-automation-debugging.md`。
 
-`android_combat_render_scale_enabled` 默认开启，只有横屏、自动 `0x0` 和实际战斗同时满足时把 renderer 短边限制在 900，不改变 Window、输入、Surface、显式预设、特效或动画。结束、Reset 和离房按战斗归属恢复，resize/resume 重算。回归 `ScreenRotationSettingsTest`、`AndroidSettingsMerge.Tests`、`test-resource-safety.sh`。自编引擎保留原进树信号，额外按字体和大厅候选过滤；普通模板回退 `NodeAdded`。只缓存游戏脚本明确缺失的生命周期回调；只对核对过的 v0.115.0 纯颜色效果实例跳过逐帧重绘，不能按标签名匹配。字号批量更新不能结束外层 bulk；legacy 注入包含 `RichTextFontSizeBatch.cs`。回归 `RichTextFontSize.Tests`、`FramePreparation.Tests`、`MobileReactionButton.Tests`，并真机核对战斗开关两种状态、字色与动画。
+`android_combat_render_scale_enabled` 默认开启，只有横屏、自动 `0x0` 和实际战斗同时满足时把 renderer 短边限制在 900，不改变 Window、输入、Surface、显式预设、特效或动画。结束、Reset 和离房按战斗归属恢复，resize/resume 重算。回归 `ScreenRotationSettingsTest`、`AndroidSettingsMerge.Tests`、`test-resource-safety.sh`。自编引擎保留原进树信号，额外按字体和大厅候选过滤；普通模板回退 `NodeAdded`。只缓存游戏脚本明确缺失的生命周期回调，保留原版富文本字号和效果更新。回归 `FramePreparation.Tests`、`MobileReactionButton.Tests`，并真机核对战斗开关两种状态、字色与动画。
+
+仅核对过的 v0.115.0 在首次主菜单、MOD 初始化之后尝试 `CombatListenerSnapshots`。只改私有快照的容量提示、分配和正常耗尽时的游标清空，不改枚举顺序、`Contains` 或 MOD 回调。线程槽只留一份容量 ≤512 的空列表；提前退出、异常时由 GC 回收。遇既有相关补丁、布局不符或后续 Harmony 重建 `MoveNext` 时不复用。legacy 注入包含 `CombatListenerSnapshots.cs`，真实枚举器回归 `CombatHotPath.Tests`。
 
 - 本工程是 **Slay the Spire 2 Android 重构移植/启动器工程**，不是完整游戏源码仓库。
 - 仓库只维护 Android shell、导入/版本管理逻辑、兼容包构建脚本、Android 兼容补丁源码与通用离线启动层源码；**不提交用户游戏 zip、解压后的完整游戏 payload、大型 Godot/Mono runtime、keystore**。
