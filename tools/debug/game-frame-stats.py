@@ -76,23 +76,28 @@ def device_watts(samples, start, end):
     return round(total / covered / 1000, 3) if covered == end - start else None
 
 
-def frame_stats(times, start, end):
-    lo, hi = bisect_left(times, start), bisect_left(times, end)
-    if hi - lo < 2:
-        raise ValueError('too few presentations in window')
-    # Include the interval entering the window, so a long stall spanning a
-    # gameplay marker isn't dropped from both adjacent windows.
-    gaps = sorted((times[i] - times[i - 1]) / 1e6 for i in range(max(1, lo), hi))
+def frame_stats(times, *windows):
+    count = duration = 0
+    gaps = []
+    for start, end in windows:
+        lo, hi = bisect_left(times, start), bisect_left(times, end)
+        if hi - lo < 2:
+            raise ValueError('too few presentations in window')
+        count += hi - lo
+        duration += end - start
+        # Use each interval's actual predecessor, never bridge disjoint fights.
+        gaps.extend((times[i] - times[i - 1]) / 1e6 for i in range(max(1, lo), hi))
+    gaps.sort()
     return {
-        'seconds': round((end - start) / NS, 3),
-        'fps': round((hi - lo) * NS / (end - start), 2),
+        'seconds': round(duration / NS, 3),
+        'fps': round(count * NS / duration, 2),
         **{f'p{q}_ms': round(gaps[math.ceil(len(gaps) * q / 100) - 1], 2) for q in (50, 95, 99)},
         'max_ms': round(gaps[-1], 2),
         'over_ms': {str(ms): len(gaps) - bisect_right(gaps, ms) for ms in (12.5, 25, 50, 100)},
     }
 
 
-def analyze(base, processor):
+def analyze(base, processor, native=False):
     events = []
     for line in base.with_suffix('.godot').read_text(errors='replace').splitlines():
         if not line.startswith('PERFPROBE '):
@@ -124,7 +129,7 @@ def analyze(base, processor):
         b, _, last = phases[j]
         if name == 'idle_tail':
             a = b - 5 * NS
-        stats = frame_stats(times, a + offset, b + offset)
+        stats = frame_stats(times, (a + offset, b + offset))
         if name != 'idle_tail':
             stats['cpu_seconds_per_second'] = round((last['cpu'] - first['cpu']) / (b - a), 3)
         loads = [(busy, total) for ts, busy, total in gpu if a <= ts < b]
@@ -141,6 +146,10 @@ def analyze(base, processor):
         stats['renderer_end_mib'] = round(last['vram'] / 2**20, 1)
         stats['end_fps_limit'] = last['fpsCap']
         result['windows'][name] = stats
+    result['windows']['combat'] = frame_stats(times, *((phases[i][0] + offset, phases[i + 1][0] + offset) for i in (2, 4)))
+    if native:
+        from native_frames import report
+        result['native'] = report(base, processor, events, phases)
     return result
 
 
@@ -149,5 +158,8 @@ if __name__ == '__main__':
     parser.add_argument('base', type=Path, help='capture path without .godot/.surf/.pftrace suffix')
     parser.add_argument('--processor', default=os.getenv('TRACE_PROCESSOR_SHELL'),
                         help='Perfetto trace_processor_shell for process RSS, swap and unplugged device power')
+    parser.add_argument('--native', action='store_true', help='analyze opt-in ATrace sections and write .frames.csv')
     args = parser.parse_args()
-    print(json.dumps(analyze(args.base, args.processor), indent=2))
+    if args.native and not args.processor:
+        parser.error('--native requires --processor or TRACE_PROCESSOR_SHELL')
+    print(json.dumps(analyze(args.base, args.processor, args.native), indent=2))

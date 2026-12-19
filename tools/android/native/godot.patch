@@ -1,5 +1,50 @@
+diff --git a/core/core_bind.cpp b/core/core_bind.cpp
+index f585564..4e89fa1 100644
+--- a/core/core_bind.cpp
++++ b/core/core_bind.cpp
+@@ -41,6 +41,9 @@
+ #include "core/os/keyboard.h"
+ #include "core/os/thread_safe.h"
+ #include "core/variant/typed_array.h"
++#ifdef ANDROID_ENABLED
++#include "platform/android/sts2_swap_work.h"
++#endif
+ 
+ namespace CoreBind {
+ 
+@@ -2091,6 +2094,10 @@ void Engine::_bind_methods() {
+ 	ClassDB::bind_method(D_METHOD("get_frames_per_second"), &Engine::get_frames_per_second);
+ 	ClassDB::bind_method(D_METHOD("get_physics_frames"), &Engine::get_physics_frames);
+ 	ClassDB::bind_method(D_METHOD("get_process_frames"), &Engine::get_process_frames);
++#ifdef ANDROID_ENABLED
++	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_offer_after_swap", "work"), &Sts2SwapWork::offer);
++	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_loading_budget_usec"), &Sts2SwapWork::loading_budget);
++#endif
+ 
+ 	ClassDB::bind_method(D_METHOD("get_main_loop"), &Engine::get_main_loop);
+ 
+diff --git a/core/object/message_queue.cpp b/core/object/message_queue.cpp
+index eb2066e..07b929e 100644
+--- a/core/object/message_queue.cpp
++++ b/core/object/message_queue.cpp
+@@ -29,6 +29,7 @@
+ /**************************************************************************/
+ 
+ #include "message_queue.h"
++#include "core/os/sts2_trace.h"
+ 
+ #include "core/config/project_settings.h"
+ #include "core/object/class_db.h"
+@@ -224,6 +225,7 @@ void CallQueue::_call_function(const Callable &p_callable, const Variant *p_args
+ }
+ 
+ Error CallQueue::flush() {
++	Sts2Trace flush_trace("sts2.messages");
+ 	LOCK_MUTEX;
+ 
+ 	if (pages.is_empty()) {
 diff --git a/core/object/object.cpp b/core/object/object.cpp
-index 265c2f1..0faff93 100644
+index 265c2f1..cf76a2e 100644
 --- a/core/object/object.cpp
 +++ b/core/object/object.cpp
 @@ -83,13 +83,16 @@ struct _ObjectSignalLock {
@@ -69,6 +114,35 @@ index 265c2f1..0faff93 100644
  	}
  
  	return ret;
+@@ -1582,6 +1583,16 @@ bool Object::is_connected(const StringName &p_signal, const Callable &p_callable
+ 	return s->slot_map.has(*p_callable.get_base_comparator());
+ }
+ 
++bool Object::has_outgoing_connections() const {
++	OBJ_SIGNAL_LOCK
++	for (const KeyValue<StringName, SignalData> &entry : signal_map) {
++		if (!entry.value.slot_map.is_empty()) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ bool Object::has_connections(const StringName &p_signal) const {
+ 	OBJ_SIGNAL_LOCK
+ 
+diff --git a/core/object/object.h b/core/object/object.h
+index 2c84472..9036f15 100644
+--- a/core/object/object.h
++++ b/core/object/object.h
+@@ -956,6 +956,7 @@ public:
+ 	MTVIRTUAL void disconnect(const StringName &p_signal, const Callable &p_callable);
+ 	MTVIRTUAL bool is_connected(const StringName &p_signal, const Callable &p_callable) const;
+ 	MTVIRTUAL bool has_connections(const StringName &p_signal) const;
++	bool has_outgoing_connections() const;
+ 
+ 	template <typename... VarArgs>
+ 	void call_deferred(const StringName &p_name, VarArgs... p_args) {
 diff --git a/drivers/gles3/storage/mesh_storage.cpp b/drivers/gles3/storage/mesh_storage.cpp
 index 2d9b371..05811b4 100644
 --- a/drivers/gles3/storage/mesh_storage.cpp
@@ -158,11 +232,90 @@ index 06684e2..bb080d0 100644
  
  	void _mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, MeshInstance::Surface *mis = nullptr);
  	void _mesh_surface_clear(Mesh *mesh, int p_surface);
+diff --git a/main/main.cpp b/main/main.cpp
+index 62dafe8..780b144 100644
+--- a/main/main.cpp
++++ b/main/main.cpp
+@@ -50,6 +50,10 @@
+ #include "core/object/script_language.h"
+ #include "core/os/os.h"
+ #include "core/os/time.h"
++#include "core/os/sts2_trace.h"
++#ifdef ANDROID_ENABLED
++#include "platform/android/sts2_swap_pacer.h"
++#endif
+ #include "core/register_core_types.h"
+ #include "core/string/translation_server.h"
+ #include "core/version.h"
+@@ -4720,6 +4724,7 @@ bool Main::iteration() {
+ #endif // XR_DISABLED
+ 
+ 	for (int iters = 0; iters < advance.physics_steps; ++iters) {
++		Sts2Trace physics_trace("sts2.physics");
+ 		if (Input::get_singleton()->is_agile_input_event_flushing()) {
+ 			Input::get_singleton()->flush_buffered_events();
+ 		}
+@@ -4811,7 +4816,10 @@ bool Main::iteration() {
+ 	NavigationServer3D::get_singleton()->process(process_step * time_scale);
+ #endif // NAVIGATION_3D_DISABLED
+ 
+-	RenderingServer::get_singleton()->sync(); //sync if still drawing from previous frames.
++	{
++		Sts2Trace sync_trace("sts2.render_sync");
++		RenderingServer::get_singleton()->sync(); //sync if still drawing from previous frames.
++	}
+ 
+ 	const bool has_pending_resources_for_processing = RD::get_singleton() && RD::get_singleton()->has_pending_resources_for_processing();
+ 	bool wants_present = (DisplayServer::get_singleton()->can_any_window_draw() ||
+@@ -4819,6 +4827,7 @@ bool Main::iteration() {
+ 			RenderingServer::get_singleton()->is_render_loop_enabled();
+ 
+ 	if (wants_present || has_pending_resources_for_processing) {
++		Sts2Trace draw_trace("sts2.draw");
+ 		wants_present |= force_redraw_requested;
+ 		if ((!force_redraw_requested) && OS::get_singleton()->is_in_low_processor_usage_mode()) {
+ 			if (RenderingServer::get_singleton()->has_changed()) {
+@@ -4906,7 +4915,18 @@ bool Main::iteration() {
+ 	SceneTree *scene_tree = SceneTree::get_singleton();
+ 	bool wake_for_events = scene_tree && scene_tree->is_accessibility_enabled();
+ 
+-	OS::get_singleton()->add_frame_delay(DisplayServer::get_singleton()->window_can_draw(), wake_for_events);
++	const bool can_draw = DisplayServer::get_singleton()->window_can_draw();
++#ifdef ANDROID_ENABLED
++	// Only the Android GLThread signals a successful swap. In particular, a
++	// Vulkan frame, a skipped swap or a low-processor loop keeps Godot's wait.
++	const bool ordinary = !exit && wants_present && can_draw && !wake_for_events &&
++			!OS::get_singleton()->is_in_low_processor_usage_mode() && !Engine::get_singleton()->get_frame_delay();
++	if (!sts2_swap_pacer.schedule(ticks, Engine::get_singleton()->get_max_fps(), ordinary))
++#endif
++	{
++		Sts2Trace wait_trace("sts2.pre_wait");
++		OS::get_singleton()->add_frame_delay(can_draw, wake_for_events);
++	}
+ 
+ #ifdef TOOLS_ENABLED
+ 	if (auto_build_solutions) {
 diff --git a/modules/mono/csharp_script.cpp b/modules/mono/csharp_script.cpp
-index 1ef2a0e..a3dc541 100644
+index 1ef2a0e..4d7f65e 100644
 --- a/modules/mono/csharp_script.cpp
 +++ b/modules/mono/csharp_script.cpp
-@@ -1956,6 +1956,22 @@ void CSharpInstance::notification(int p_notification, bool p_reversed) {
+@@ -29,6 +29,7 @@
+ /**************************************************************************/
+ 
+ #include "csharp_script.h"
++#include "core/os/sts2_trace.h"
+ 
+ #include "godotsharp_dirs.h"
+ #include "managed_callable.h"
+@@ -536,6 +537,7 @@ void CSharpLanguage::pre_unsafe_unreference(Object *p_obj) {
+ 
+ void CSharpLanguage::frame() {
+ 	if (gdmono && gdmono->is_runtime_initialized() && GDMonoCache::godot_api_cache_updated) {
++		Sts2Trace scheduler_trace("sts2.managed_frame");
+ 		GDMonoCache::managed_callbacks.ScriptManagerBridge_FrameCallback();
+ 	}
+ }
+@@ -1956,6 +1958,22 @@ void CSharpInstance::notification(int p_notification, bool p_reversed) {
  }
  
  void CSharpInstance::_call_notification(int p_notification, bool p_reversed) {
@@ -449,6 +602,99 @@ index 6fe8e05..8f1960c 100644
  	jmethodID _get_model = 0;
  	jmethodID _get_screen_DPI = 0;
  	jmethodID _get_scaled_density = 0;
+diff --git a/platform/android/java_godot_lib_jni.cpp b/platform/android/java_godot_lib_jni.cpp
+index c7a549f..4b7e727 100644
+--- a/platform/android/java_godot_lib_jni.cpp
++++ b/platform/android/java_godot_lib_jni.cpp
+@@ -41,6 +41,10 @@
+ #include "jni_utils.h"
+ #include "net_socket_android.h"
+ #include "os_android.h"
++#include "sts2_swap_work.h"
++#include "core/os/sts2_trace.h"
++#include <EGL/egl.h>
++#include <sys/system_properties.h>
+ #include "plugin/godot_plugin_jni.h"
+ #include "thread_jandroid.h"
+ #include "tts_android.h"
+@@ -78,6 +82,28 @@ enum StartupStep {
+ };
+ 
+ static SafeNumeric<int> step; // Shared between UI and render threads
++static bool pace_after_swap = true;
++
++static void JNICALL sts2_after_swap(JNIEnv *, jclass, jint p_status) {
++	if (!pace_after_swap || step.get() <= STEP_STARTED) {
++		return;
++	}
++	uint32_t remaining = sts2_swap_pacer.after_swap(os_android->get_ticks_usec(), p_status == EGL_SUCCESS);
++	if (!Sts2SwapWork::pending.is_null()) {
++		const uint32_t budget = Sts2SwapPacer::maintenance_budget(remaining);
++		Callable work = Sts2SwapWork::pending;
++		Sts2SwapWork::cancel();
++		if (budget) {
++			Sts2Trace maintenance_trace("sts2.maintenance");
++			work.call(int64_t(budget));
++			remaining = sts2_swap_pacer.remaining(os_android->get_ticks_usec());
++		}
++	}
++	if (remaining) {
++		Sts2Trace wait_trace("sts2.post_wait");
++		os_android->delay_usec(remaining);
++	}
++}
+ 
+ static Vector3 accelerometer;
+ static Vector3 gravity;
+@@ -90,6 +116,7 @@ static void _terminate(JNIEnv *env, bool p_restart = false) {
+ 	}
+ 
+ 	step.set(STEP_TERMINATED); // Ensure no further steps are attempted and no further events are sent
++	Sts2SwapWork::cancel();
+ 
+ 	// lets cleanup
+ 	// Unregister android plugins
+@@ -143,6 +170,13 @@ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_setVirtualKeyboardHei
+ }
+ 
+ JNIEXPORT jboolean JNICALL Java_org_godotengine_godot_GodotLib_initialize(JNIEnv *env, jclass clazz, jobject p_godot_instance, jobject p_asset_manager, jobject p_godot_io, jobject p_net_utils, jobject p_directory_access_handler, jobject p_file_access_handler, jboolean p_use_apk_expansion) {
++	const JNINativeMethod swap_hook = { const_cast<char *>("sts2AfterSwap"), const_cast<char *>("(I)V"), reinterpret_cast<void *>(sts2_after_swap) };
++	if (env->RegisterNatives(clazz, &swap_hook, 1) != JNI_OK) {
++		return false;
++	}
++	char pacing[PROP_VALUE_MAX];
++	pace_after_swap = __system_property_get("debug.sts2.pre_swap", pacing) != 1 || pacing[0] != '1';
++
+ 	JavaVM *jvm;
+ 	env->GetJavaVM(&jvm);
+ 
+@@ -260,6 +294,8 @@ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_ttsCallback(JNIEnv *e
+ }
+ 
+ JNIEXPORT jboolean JNICALL Java_org_godotengine_godot_GodotLib_step(JNIEnv *env, jclass clazz) {
++	Sts2Trace step_trace("sts2.step");
++	Sts2SwapWork::cancel(); // No handoff on the previous step: leave the work to its owner.
+ 	if (step.get() == STEP_TERMINATED) {
+ 		return true;
+ 	}
+@@ -586,6 +622,8 @@ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_requestPermissionResu
+ }
+ 
+ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_onRendererResumed(JNIEnv *env, jclass clazz) {
++	sts2_swap_pacer = {};
++	Sts2SwapWork::cancel();
+ 	if (step.get() <= STEP_SETUP) {
+ 		return;
+ 	}
+@@ -598,6 +636,8 @@ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_onRendererResumed(JNI
+ }
+ 
+ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_onRendererPaused(JNIEnv *env, jclass clazz) {
++	sts2_swap_pacer = {};
++	Sts2SwapWork::cancel();
+ 	if (step.get() <= STEP_SETUP) {
+ 		return;
+ 	}
 diff --git a/platform/android/os_android.cpp b/platform/android/os_android.cpp
 index 2f495b1..083838a 100644
 --- a/platform/android/os_android.cpp
@@ -464,6 +710,292 @@ index 2f495b1..083838a 100644
  		return data_dir_cache;
  	}
  	return ".";
+diff --git a/scene/gui/label.cpp b/scene/gui/label.cpp
+index 0592b5e..b16c0ee 100644
+--- a/scene/gui/label.cpp
++++ b/scene/gui/label.cpp
+@@ -29,6 +29,7 @@
+ /**************************************************************************/
+ 
+ #include "label.h"
++#include "core/os/sts2_trace.h"
+ 
+ #include "scene/gui/container.h"
+ #include "scene/theme/theme_db.h"
+@@ -136,7 +137,8 @@ int Label::get_line_height(int p_line) const {
+ }
+ 
+ void Label::_shape() const {
+-	Ref<StyleBox> style = theme_cache.normal_style;
++	Sts2Trace text_trace("sts2.text");
++	const Ref<StyleBox> &style = theme_cache.normal_style;
+ 	int width = (get_size().width - style->get_minimum_size().width);
+ 
+ 	if (text_dirty) {
+@@ -153,16 +155,27 @@ void Label::_shape() const {
+ 		if (visible_chars >= 0 && visible_chars_behavior == TextServer::VC_CHARS_BEFORE_SHAPING) {
+ 			txt = txt.substr(0, visible_chars);
+ 		}
+-		String ps = paragraph_separator.c_unescape();
+-		Vector<String> para_text = txt.split(ps);
+-		int start = 0;
+-		for (const String &str : para_text) {
+-			Paragraph para;
++		// Short labels (including empty ones) need exactly one paragraph.
++		// Keep the trailing zero-width space used by the text server.
++		static const String suffix = String::chr(0x200B);
++		if (paragraph_separator == "\\n" && !txt.contains_char('\n')) {
++			paragraphs.resize(1);
++			Paragraph &para = paragraphs.write[0];
+ 			para.text_rid = TS->create_shaped_text();
+-			para.text = str + String::chr(0x200B);
+-			para.start = start;
+-			start += str.length() + ps.length();
+-			paragraphs.push_back(para);
++			para.text = txt + suffix;
++		} else {
++			const String ps = paragraph_separator.c_unescape();
++			const Vector<String> para_text = txt.split(ps);
++			paragraphs.resize(para_text.size());
++			int start = 0;
++			Paragraph *para = paragraphs.ptrw();
++			for (const String &str : para_text) {
++				para->text_rid = TS->create_shaped_text();
++				para->text = str + suffix;
++				para->start = start;
++				start += str.length() + ps.length();
++				para++;
++			}
+ 		}
+ 		text_dirty = false;
+ 	}
+@@ -221,12 +234,14 @@ void Label::_shape() const {
+ 			autowrap_flags = autowrap_flags | autowrap_flags_trim;
+ 
+ 			PackedInt32Array line_breaks = TS->shaped_text_get_line_breaks(para.text_rid, width, 0, autowrap_flags);
++			para.lines_rid.resize(line_breaks.size() / 2);
++			RID *lines = para.lines_rid.ptrw();
+ 			for (int i = 0; i < line_breaks.size(); i = i + 2) {
+ 				RID line = TS->shaped_text_substr(para.text_rid, line_breaks[i], line_breaks[i + 1] - line_breaks[i]);
+ 				if (!tab_stops.is_empty()) {
+ 					TS->shaped_text_tab_align(line, tab_stops);
+ 				}
+-				para.lines_rid.push_back(line);
++				lines[i / 2] = line;
+ 			}
+ 		}
+ 		total_line_count += para.lines_rid.size();
+diff --git a/scene/main/node.cpp b/scene/main/node.cpp
+index 7bad977..32b2e23 100644
+--- a/scene/main/node.cpp
++++ b/scene/main/node.cpp
+@@ -30,6 +30,7 @@
+ 
+ #include "node.h"
+ #include "node.compat.inc"
++#include "core/os/sts2_trace.h"
+ 
+ #include "core/config/project_settings.h"
+ #include "core/io/resource_loader.h"
+@@ -1984,6 +1985,7 @@ TypedArray<Node> Node::find_children(const String &p_pattern, const String &p_ty
+ }
+ 
+ void Node::reparent(Node *p_parent, bool p_keep_global_transform) {
++	Sts2Trace reparent_trace("sts2.reparent");
+ 	ERR_THREAD_GUARD
+ 	ERR_FAIL_NULL(p_parent);
+ 	ERR_FAIL_NULL_MSG(data.parent, "Node needs a parent to be reparented.");
+@@ -3302,6 +3304,7 @@ Node *Node::get_node_and_resource(const NodePath &p_path, Ref<Resource> &r_res,
+ }
+ 
+ void Node::_set_tree(SceneTree *p_tree) {
++	Sts2Trace tree_trace(p_tree ? "sts2.enter_tree" : "sts2.exit_tree", p_tree || data.tree);
+ 	SceneTree *tree_changed_a = nullptr;
+ 	SceneTree *tree_changed_b = nullptr;
+ 
+@@ -3703,10 +3706,62 @@ RID Node::get_accessibility_element() const {
+ 	return data.accessibility_element;
+ }
+ 
++#ifdef ANDROID_ENABLED
++// Visit only live connections, not thousands of signal/property dictionaries.
++// Snapshot one signal at a time: a preceding disconnect can change a later
++// snapshot, including the list of incoming and reference-counted connections.
++static bool sts2_visit_pool_node(Node *p_node, const Callable &p_visit) {
++	const ObjectID id = p_node->get_instance_id();
++	auto visit = [&](const List<Object::Connection> &p_connections) {
++		for (const Object::Connection &conn : p_connections) {
++			// Let the managed binding interpret custom callables (including
++			// unsupported ones). Never call out while a signal lock is held.
++			const Variant ok = p_visit.call(conn.callable, conn.signal);
++			if (ok.get_type() != Variant::BOOL || !bool(ok) || !ObjectDB::get_instance(id)) {
++				return false;
++			}
++		}
++		return true;
++	};
++	List<Object::Connection> connections;
++	if (p_node->has_outgoing_connections()) {
++		List<MethodInfo> signals;
++		p_node->get_signal_list(&signals);
++		for (const MethodInfo &signal : signals) {
++			p_node->get_signal_connection_list(signal.name, &connections);
++			if (!visit(connections)) {
++				return false;
++			}
++			connections.clear();
++		}
++	}
++	p_node->get_signals_connected_to_this(&connections);
++	if (!visit(connections)) {
++		return false;
++	}
++	connections.clear();
++	// Managed GetChildCount/GetChild default to excluding internal children.
++	for (int i = 0; i < p_node->get_child_count(false); i++) {
++		if (!sts2_visit_pool_node(p_node->get_child(i, false), p_visit) || !ObjectDB::get_instance(id)) {
++			return false;
++		}
++	}
++	return true;
++}
++
++static bool sts2_visit_pool_signals(Node *p_target, const Callable &p_visit) {
++	Sts2Trace pool_trace("sts2.pool");
++	return Thread::is_main_thread() && p_target && !p_visit.is_null() && sts2_visit_pool_node(p_target, p_visit);
++}
++#endif
++
+ void Node::_bind_methods() {
+ 	GLOBAL_DEF(PropertyInfo(Variant::INT, "editor/naming/node_name_num_separator", PROPERTY_HINT_ENUM, "None,Space,Underscore,Dash"), 0);
+ 	GLOBAL_DEF(PropertyInfo(Variant::INT, "editor/naming/node_name_casing", PROPERTY_HINT_ENUM, "PascalCase,camelCase,snake_case,kebab-case"), NAME_CASING_PASCAL_CASE);
+ 
++#ifdef ANDROID_ENABLED
++	ClassDB::bind_static_method("Node", D_METHOD("_sts2_visit_pool_signals", "target", "visit"), &sts2_visit_pool_signals);
++#endif
+ 	ClassDB::bind_static_method("Node", D_METHOD("print_orphan_nodes"), &Node::print_orphan_nodes);
+ 	ClassDB::bind_static_method("Node", D_METHOD("get_orphan_node_ids"), &Node::get_orphan_node_ids);
+ 	ClassDB::bind_method(D_METHOD("add_sibling", "sibling", "force_readable_name"), &Node::add_sibling, DEFVAL(false));
+diff --git a/scene/main/scene_tree.cpp b/scene/main/scene_tree.cpp
+index 4c13700..8896f4d 100644
+--- a/scene/main/scene_tree.cpp
++++ b/scene/main/scene_tree.cpp
+@@ -29,6 +29,7 @@
+ /**************************************************************************/
+ 
+ #include "scene_tree.h"
++#include "core/os/sts2_trace.h"
+ 
+ #include "core/config/project_settings.h"
+ #include "core/input/input.h"
+@@ -673,6 +674,7 @@ void SceneTree::iteration_end() {
+ }
+ 
+ bool SceneTree::process(double p_time) {
++	Sts2Trace process_trace("sts2.process");
+ 	// First pass of scene tree fixed timestep interpolation.
+ 	if (get_scene_tree_fti().is_enabled()) {
+ 		// Special, we need to ensure RenderingServer is up to date
+@@ -810,6 +812,7 @@ void SceneTree::process_timers(double p_delta, bool p_physics_frame) {
+ }
+ 
+ void SceneTree::process_tweens(double p_delta, bool p_physics) {
++	Sts2Trace tween_trace("sts2.tweens");
+ 	_THREAD_SAFE_METHOD_
+ 	// This methods works similarly to how SceneTreeTimers are handled.
+ 	const List<Ref<Tween>>::Element *L = tweens.back();
+@@ -1214,6 +1217,7 @@ void SceneTree::_process_groups_thread(uint32_t p_index, bool p_physics) {
+ }
+ 
+ void SceneTree::_process(bool p_physics) {
++	Sts2Trace nodes_trace(p_physics ? "sts2.physics_nodes" : "sts2.nodes");
+ 	if (process_groups_dirty) {
+ 		{
+ 			// First, remove dirty groups.
+@@ -1599,6 +1603,7 @@ void SceneTree::get_nodes_in_group(const StringName &p_group, List<Node *> *p_li
+ 
+ void SceneTree::_flush_delete_queue() {
+ 	_THREAD_SAFE_METHOD_
++	Sts2Trace deletion_trace("sts2.free", !delete_queue.is_empty());
+ 
+ 	while (delete_queue.size()) {
+ 		Object *obj = ObjectDB::get_instance(delete_queue.front()->get());
+diff --git a/scene/resources/packed_scene.cpp b/scene/resources/packed_scene.cpp
+index 1bb46ac..4b36379 100644
+--- a/scene/resources/packed_scene.cpp
++++ b/scene/resources/packed_scene.cpp
+@@ -34,6 +34,8 @@
+ #include "core/io/missing_resource.h"
+ #include "core/io/resource_loader.h"
+ #include "core/templates/local_vector.h"
++#include "core/os/sts2_trace.h"
++#include <optional>
+ #include "scene/2d/node_2d.h"
+ #include "scene/gui/control.h"
+ #include "scene/main/instance_placeholder.h"
+@@ -125,6 +127,7 @@ Ref<Resource> SceneState::get_remap_resource(const Ref<Resource> &p_resource, Ha
+ }
+ 
+ Node *SceneState::instantiate(GenEditState p_edit_state) const {
++	Sts2Trace scene_trace("sts2.instantiate");
+ 	// Nodes where instantiation failed (because something is missing.)
+ 	List<Node *> stray_instances;
+ 
+@@ -305,7 +308,8 @@ Node *SceneState::instantiate(GenEditState p_edit_state) const {
+ 			if (nprop_count) {
+ 				const NodeData::Property *nprops = &n.properties[0];
+ 
+-				Dictionary missing_resource_properties;
++				// A default Dictionary allocates storage even for fully resolved nodes.
++				std::optional<Dictionary> missing_resource_properties;
+ 				HashMap<Ref<Resource>, Ref<Resource>> resources_local_to_sub_scene; // Record the mappings in the sub-scene.
+ 
+ 				for (int j = 0; j < nprop_count; j++) {
+@@ -375,8 +379,10 @@ Node *SceneState::instantiate(GenEditState p_edit_state) const {
+ 
+ 						if (value.get_type() == Variant::OBJECT) {
+ 							//handle resources that are local to scene by duplicating them if needed
+-							Ref<Resource> res = value;
+-							if (res.is_valid()) {
++							// The Variant already holds a reference. Avoid retaining and
++							// returning another one for the common shared-resource case.
++							Resource *res = Object::cast_to<Resource>((Object *)value);
++							if (res && res->is_local_to_scene()) {
+ 								value = make_local_resource(value, n, resources_local_to_sub_scene, node, snames[nprops[j].name], resources_local_to_scene, i, ret_nodes, p_edit_state);
+ 							}
+ 						} else {
+@@ -425,7 +431,10 @@ Node *SceneState::instantiate(GenEditState p_edit_state) const {
+ 						if (ResourceLoader::is_creating_missing_resources_if_class_unavailable_enabled() && value.get_type() == Variant::OBJECT) {
+ 							Ref<MissingResource> mr = value;
+ 							if (mr.is_valid()) {
+-								missing_resource_properties[snames[nprops[j].name]] = mr;
++								if (!missing_resource_properties) {
++									missing_resource_properties.emplace();
++								}
++								(*missing_resource_properties)[snames[nprops[j].name]] = mr;
+ 								set_valid = false;
+ 							}
+ 						}
+@@ -438,8 +447,8 @@ Node *SceneState::instantiate(GenEditState p_edit_state) const {
+ 						}
+ 					}
+ 				}
+-				if (!missing_resource_properties.is_empty()) {
+-					node->set_meta(META_MISSING_RESOURCES, missing_resource_properties);
++				if (missing_resource_properties) {
++					node->set_meta(META_MISSING_RESOURCES, *missing_resource_properties);
+ 				}
+ 
+ 				for (KeyValue<Ref<Resource>, Ref<Resource>> &E : resources_local_to_sub_scene) {
+@@ -524,7 +533,7 @@ Node *SceneState::instantiate(GenEditState p_edit_state) const {
+ 			if (p_edit_state == GEN_EDIT_STATE_MAIN) {
+ 				_sanitize_node_pinned_properties(node);
+ 			} else {
+-				node->remove_meta("_edit_pinned_properties_");
++				node->remove_meta(SNAME("_edit_pinned_properties_"));
+ 			}
+ 		}
+ 
 diff --git a/scene/theme/theme_db.cpp b/scene/theme/theme_db.cpp
 index 7ceb89a..7235544 100644
 --- a/scene/theme/theme_db.cpp
@@ -751,3 +1283,153 @@ index 7e87645..9966b84 100644
  		}
  	}
  
+diff --git a/core/os/sts2_trace.h b/core/os/sts2_trace.h
+new file mode 100644
+index 0000000..ee2f7b7
+--- /dev/null
++++ b/core/os/sts2_trace.h
+@@ -0,0 +1,28 @@
++#pragma once
++
++#ifdef __ANDROID__
++#include <android/trace.h>
++#endif
++
++// ATrace is gated by the app selection in a Perfetto capture. No formatting,
++// heap walk, or per-frame file writes. Pair even on early return.
++class Sts2Trace {
++#ifdef __ANDROID__
++	const bool active;
++
++public:
++	explicit Sts2Trace(const char *p_name, bool p_enabled = true) : active(p_enabled && ATrace_isEnabled()) {
++		if (active) {
++			ATrace_beginSection(p_name);
++		}
++	}
++	~Sts2Trace() {
++		if (active) {
++			ATrace_endSection();
++		}
++	}
++#else
++public:
++	explicit Sts2Trace(const char *, bool = true) {}
++#endif
++};
+diff --git a/platform/android/sts2_swap_pacer.h b/platform/android/sts2_swap_pacer.h
+new file mode 100644
+index 0000000..247e5f3
+--- /dev/null
++++ b/platform/android/sts2_swap_pacer.h
+@@ -0,0 +1,70 @@
++#pragma once
++
++#include <stdint.h>
++
++// GLThread only. A successful Java EGL swap buys the *next* iteration one
++// deferral. Other renderers and frames that didn't submit never accrue debt.
++class Sts2SwapPacer {
++	uint64_t deadline = 0;
++	uint32_t period = 0;
++	bool ready = false;
++	bool armed = false;
++	bool missed = false;
++
++public:
++	bool available() const { return ready && period != 0; }
++
++	// Leave half a frame for later nodes, layout and submission. Keep the
++	// original 2 ms ceiling, and back off for one frame after a late swap.
++	uint32_t loading_budget(uint64_t p_elapsed, int p_cap) const {
++		if (!available() || p_cap <= 0 || 1000000 / p_cap != int(period)) {
++			return 2000;
++		}
++		const uint32_t window = period / 2;
++		const uint32_t ceiling = missed ? 500 : 2000;
++		return p_elapsed >= window ? 0 : (window - p_elapsed < ceiling ? uint32_t(window - p_elapsed) : ceiling);
++	}
++
++	static uint32_t maintenance_budget(uint32_t p_remaining) {
++		// Never spin or extend the deadline to accommodate maintenance.
++		return p_remaining < 750 ? 0 : (p_remaining > 2500 ? 2000 : p_remaining - 500);
++	}
++
++	bool schedule(uint64_t p_start, int p_cap, bool p_ordinary_frame) {
++		if (!ready || !p_ordinary_frame || p_cap < 20 || p_cap > 240) {
++			*this = {};
++			return false;
++		}
++		ready = false;
++		armed = true;
++		const uint32_t interval = 1000000 / p_cap;
++		// Carry small sleep overshoots; don't burst to pay back a missed frame,
++		// a lifecycle gap or a different cap (including the 24 Hz idle mode).
++		if (period != interval || p_start < deadline || p_start - deadline >= interval / 2) {
++			deadline = p_start;
++		}
++		period = interval;
++		deadline += period;
++		return true;
++	}
++
++	uint32_t after_swap(uint64_t p_now, bool p_success) {
++		if (!p_success) {
++			*this = {};
++			return 0;
++		}
++		ready = true;
++		if (!armed) {
++			return 0;
++		}
++		armed = false;
++		missed = p_now > deadline + period / 2;
++		return remaining(p_now);
++	}
++
++	uint32_t remaining(uint64_t p_now) const {
++		return deadline > p_now && deadline - p_now <= period ? uint32_t(deadline - p_now) : 0;
++	}
++};
++
++inline thread_local Sts2SwapPacer sts2_swap_pacer;
+diff --git a/platform/android/sts2_swap_work.h b/platform/android/sts2_swap_work.h
+new file mode 100644
+index 0000000..d54eceb
+--- /dev/null
++++ b/platform/android/sts2_swap_work.h
+@@ -0,0 +1,34 @@
++#pragma once
++
++#include "sts2_swap_pacer.h"
++
++#include "core/config/engine.h"
++#include "core/os/os.h"
++#include "core/os/thread.h"
++#include "core/variant/callable.h"
++
++// One optional startup job on the GLThread, never a general Task pump. The
++// caller observes completion at the next ProcessFrame and retains ownership
++// of unfinished work. Do not carry callbacks across a dropped swap or teardown.
++namespace Sts2SwapWork {
++inline Callable pending;
++
++inline bool offer(const Callable &p_work) {
++	if (!Thread::is_main_thread() || !sts2_swap_pacer.available() || !pending.is_null() || p_work.is_null()) {
++		return false;
++	}
++	pending = p_work;
++	return true;
++}
++
++inline uint32_t loading_budget() {
++	const uint64_t start = Engine::get_singleton()->get_frame_ticks();
++	return sts2_swap_pacer.loading_budget(OS::get_singleton()->get_ticks_usec() - start, Engine::get_singleton()->get_max_fps());
++}
++
++inline void cancel() {
++	if (!pending.is_null()) {
++		pending = Callable();
++	}
++}
++} // namespace Sts2SwapWork

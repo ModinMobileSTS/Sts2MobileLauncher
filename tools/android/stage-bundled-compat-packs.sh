@@ -117,6 +117,10 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/RenderWarmupPatches.cs" \
     "STS2AndroidPortCompat/Patches/LifecycleAndPerformancePatches.cs" \
     "STS2AndroidPortCompat/Patches/FirstRunCodeWarmup.cs" \
+    "STS2AndroidPortCompat/Patches/FirstRunJitProfile.cs" \
+    "STS2AndroidPortCompat/Patches/PoolSignalPatches.cs" \
+    "STS2AndroidPortCompat/Patches/PoolSignalVisitor.cs" \
+    "STS2AndroidPortCompat/Patches/ReplayBufferPatches.cs" \
     "STS2AndroidPortCompat/Patches/StartupMemory.cs" \
     "STS2AndroidPortCompat/Patches/RunEntryCollection.cs" \
     "STS2AndroidPortCompat/Patches/MapSegmentPatches.cs" \

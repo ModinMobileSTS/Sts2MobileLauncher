@@ -46,11 +46,54 @@ index c74c5c12e..99da1c21d 100644
  	case FIELD_ATTRIBUTE_FAM_OR_ASSEM:
  		if (is_valid_family_access (access_klass, member_klass, context_klass))
  			return TRUE;
+diff --git a/src/mono/mono/mini/CMakeLists.txt b/src/mono/mono/mini/CMakeLists.txt
+index af9987869..9de32b48d 100644
+--- a/src/mono/mono/mini/CMakeLists.txt
++++ b/src/mono/mono/mini/CMakeLists.txt
+@@ -22,7 +22,7 @@ if(HOST_DARWIN)
+ elseif(HOST_IOS OR HOST_TVOS)
+ set(OS_LIBS "-framework CoreFoundation" "-lobjc" "-lc++")
+ elseif(HOST_ANDROID)
+-set(OS_LIBS m dl log)
++set(OS_LIBS m dl log android)
+ elseif(HOST_LINUX)
+ set(OS_LIBS pthread m dl)
+ elseif(HOST_WIN32)
 diff --git a/src/mono/mono/mini/method-to-ir.c b/src/mono/mono/mini/method-to-ir.c
-index 97985da73..7c1fa73f9 100644
+index 97985da73..96b125970 100644
 --- a/src/mono/mono/mini/method-to-ir.c
 +++ b/src/mono/mono/mini/method-to-ir.c
-@@ -1521,6 +1521,8 @@ mono_compile_get_interface_var (MonoCompile *cfg, int slot, MonoInst *ins)
+@@ -102,6 +102,29 @@ MONO_DISABLE_WARNING(4127) /* conditional expression is constant */
+ /* Used to LLVM JIT */
+ #define LLVM_JIT_INLINE_LENGTH_LIMIT 100
+ 
++#ifdef __ANDROID__
++// A synchronous GetFunctionPointer request, never a global JIT mode. A warm
++// compile may not initialize other classes as a side effect of optimization.
++// The caller also excludes methods whose own type needs initialization: the
++// usual post-publication mono_runtime_class_init_full must remain in place.
++MONO_API void mono_sts2_warm_token_v1 (guint32 token);
++void
++mono_sts2_warm_token_v1 (guint32 token)
++{
++	mono_tls_get_jit_tls ()->sts2_warm_token = token;
++}
++
++static gboolean
++sts2_warming (MonoCompile *cfg)
++{
++	MonoJitTlsData *tls = mono_tls_get_jit_tls ();
++	if (!tls || !tls->sts2_warm_token || cfg->method->token != tls->sts2_warm_token || cfg->compile_aot || cfg->method->wrapper_type)
++		return FALSE;
++	const char *name = m_class_get_image (cfg->method->klass)->assembly_name;
++	return name && !strcmp (name, "sts2");
++}
++#endif
++
+ static const gboolean debug_tailcall = FALSE;               // logging
+ static const gboolean debug_tailcall_try_all = FALSE;       // consider any call followed by ret
+ 
+@@ -1521,6 +1544,8 @@ mono_compile_get_interface_var (MonoCompile *cfg, int slot, MonoInst *ins)
  	case STACK_PTR:
  	case STACK_MP:
  	case STACK_OBJ:
@@ -59,7 +102,18 @@ index 97985da73..7c1fa73f9 100644
  		if ((vnum = cfg->intvars [pos]))
  			return cfg->varinfo [vnum];
  		res = mono_compile_create_var (cfg, type, OP_LOCAL);
-@@ -4860,7 +4862,7 @@ inline_method (MonoCompile *cfg, MonoMethod *cmethod, MonoMethodSignature *fsig,
+@@ -4113,6 +4138,10 @@ mono_method_check_inlining (MonoCompile *cfg, MonoMethod *method)
+ 					return FALSE;
+ 				}
+ 				if (!cfg->compile_aot) {
++#ifdef __ANDROID__
++					if (!vtable->initialized && sts2_warming (cfg))
++						return FALSE;
++#endif
+ 					if (!mono_runtime_class_init_full (vtable, error)) {
+ 						mono_error_cleanup (error);
+ 						return FALSE;
+@@ -4860,7 +4889,7 @@ inline_method (MonoCompile *cfg, MonoMethod *cmethod, MonoMethodSignature *fsig,
  	if (ip && *ip == CEE_CALLVIRT && !(cmethod->flags & METHOD_ATTRIBUTE_STATIC))
  		virtual_ = TRUE;
  
@@ -68,7 +122,7 @@ index 97985da73..7c1fa73f9 100644
  
  	ret_var_set = cfg->ret_var_set;
  
-@@ -6379,6 +6381,8 @@ branch_target:
+@@ -6379,6 +6408,8 @@ branch_target:
   *
   * Translate the .net IL into linear IR.
   *
@@ -77,7 +131,7 @@ index 97985da73..7c1fa73f9 100644
   * @start_bblock: if not NULL, the starting basic block, used during inlining.
   * @end_bblock: if not NULL, the ending basic block, used during inlining.
   * @return_var: if not NULL, the place where the return value is stored, used during inlining.
-@@ -6395,7 +6399,7 @@ branch_target:
+@@ -6395,7 +6426,7 @@ branch_target:
   * Returns: the inline cost, or -1 if there was an error processing this method.
   */
  int
@@ -86,7 +140,7 @@ index 97985da73..7c1fa73f9 100644
  		   MonoInst *return_var, MonoInst **inline_args,
  		   guint inline_offset, gboolean is_virtual_call)
  {
-@@ -6408,7 +6412,6 @@ mono_method_to_ir (MonoCompile *cfg, MonoMethod *method, MonoBasicBlock *start_b
+@@ -6408,7 +6439,6 @@ mono_method_to_ir (MonoCompile *cfg, MonoMethod *method, MonoBasicBlock *start_b
  	MonoSimpleBasicBlock *bb = NULL, *original_bb = NULL;
  	MonoMethod *method_definition;
  	MonoInst **arg_array;
@@ -94,7 +148,7 @@ index 97985da73..7c1fa73f9 100644
  	MonoImage *image;
  	guint32 token, ins_flag;
  	MonoClass *klass;
-@@ -6452,14 +6455,6 @@ mono_method_to_ir (MonoCompile *cfg, MonoMethod *method, MonoBasicBlock *start_b
+@@ -6452,14 +6482,6 @@ mono_method_to_ir (MonoCompile *cfg, MonoMethod *method, MonoBasicBlock *start_b
  	dont_verify_stloc |= method->wrapper_type == MONO_WRAPPER_NATIVE_TO_MANAGED;
  	dont_verify_stloc |= method->wrapper_type == MONO_WRAPPER_STELEMREF;
  
@@ -109,7 +163,23 @@ index 97985da73..7c1fa73f9 100644
  	generic_container = mono_method_get_generic_container (method);
  	sig = mono_method_signature_internal (method);
  	num_args = sig->hasthis + sig->param_count;
-@@ -12942,7 +12937,7 @@ mono_handle_global_vregs (MonoCompile *cfg)
+@@ -10469,7 +10491,14 @@ calli_end:
+ 				CHECK_TYPELOAD (klass);
+ 
+ 				if (!addr) {
+-					if (mini_field_access_needs_cctor_run (cfg, method, klass, vtable)) {
++					gboolean needs_init = mini_field_access_needs_cctor_run (cfg, method, klass, vtable);
++#ifdef __ANDROID__
++					// For beforefieldinit, emit the ordinary class-init check at the
++					// field access rather than running the initializer during JIT.
++					if (!needs_init && vtable && !vtable->initialized && m_class_has_cctor (klass) && sts2_warming (cfg))
++						needs_init = TRUE;
++#endif
++					if (needs_init) {
+ 						if (!(g_slist_find (class_inits, klass))) {
+ 							emit_class_init (cfg, klass, TRUE);
+ 							if (cfg->verbose_level > 2)
+@@ -12942,7 +12971,7 @@ mono_handle_global_vregs (MonoCompile *cfg)
  	gint32 *vreg_to_bb;
  	MonoBasicBlock *bb;
  
@@ -157,11 +227,37 @@ index 210c1619f..d666b63af 100644
  		reginfo = (RegTrack *)mono_mempool_alloc (cfg->mempool, sizeof (RegTrack) * cfg->reginfo_len);
  		cfg->reginfo = reginfo;
  	}
+diff --git a/src/mono/mono/mini/mini-runtime.h b/src/mono/mono/mini/mini-runtime.h
+index 7779909bd..d1bab8bdf 100644
+--- a/src/mono/mono/mini/mini-runtime.h
++++ b/src/mono/mono/mini/mini-runtime.h
+@@ -202,6 +202,10 @@ struct MonoJitTlsData {
+ 	 * List of methods being JIT'd in the current thread.
+ 	 */
+ 	int active_jit_methods;
++#ifdef __ANDROID__
++	/* Fits the ARM64 alignment gap; no separate emulated TLS or compiler-rt ABI. */
++	guint32 sts2_warm_token;
++#endif
+ 
+ 	gpointer interp_context;
+ 
 diff --git a/src/mono/mono/mini/mini.c b/src/mono/mono/mini/mini.c
-index 395a869ab..33a6012df 100644
+index 395a869ab..7294890a5 100644
 --- a/src/mono/mono/mini/mini.c
 +++ b/src/mono/mono/mini/mini.c
-@@ -623,9 +623,10 @@ set_vreg_to_inst (MonoCompile *cfg, int vreg, MonoInst *inst)
+@@ -72,6 +72,10 @@
+ #include "jit-icalls.h"
+ 
+ #include "mini-gc.h"
++#ifdef __ANDROID__
++#include <android/trace.h>
++#include <stdio.h>
++#endif
+ #include "llvm-runtime.h"
+ #include "mini-llvm.h"
+ #include "lldb.h"
+@@ -623,9 +627,10 @@ set_vreg_to_inst (MonoCompile *cfg, int vreg, MonoInst *inst)
  
  		while (GINT_TO_UINT32(vreg) >= cfg->vreg_to_inst_len)
  			cfg->vreg_to_inst_len = cfg->vreg_to_inst_len ? cfg->vreg_to_inst_len * 2 : 32;
@@ -173,7 +269,7 @@ index 395a869ab..33a6012df 100644
  	}
  	cfg->vreg_to_inst [vreg] = inst;
  }
-@@ -988,12 +989,12 @@ mono_allocate_stack_slots2 (MonoCompile *cfg, gboolean backward, guint32 *stack_
+@@ -988,12 +993,12 @@ mono_allocate_stack_slots2 (MonoCompile *cfg, gboolean backward, guint32 *stack_
  	StackSlotInfo *scalar_stack_slots, *vtype_stack_slots, *slot_info;
  	MonoType *t;
  	int nvtypes;
@@ -188,7 +284,7 @@ index 395a869ab..33a6012df 100644
  	vtype_stack_slots = NULL;
  	nvtypes = 0;
  
-@@ -1011,6 +1012,11 @@ mono_allocate_stack_slots2 (MonoCompile *cfg, gboolean backward, guint32 *stack_
+@@ -1011,6 +1016,11 @@ mono_allocate_stack_slots2 (MonoCompile *cfg, gboolean backward, guint32 *stack_
  		vars = g_list_prepend (vars, vmv);
  	}
  
@@ -200,7 +296,7 @@ index 395a869ab..33a6012df 100644
  	vars = g_list_sort (vars, compare_by_interval_start_pos_func);
  
  	/* Sanity check */
-@@ -1309,13 +1315,13 @@ mono_allocate_stack_slots (MonoCompile *cfg, gboolean backward, guint32 *stack_s
+@@ -1309,13 +1319,13 @@ mono_allocate_stack_slots (MonoCompile *cfg, gboolean backward, guint32 *stack_s
  	StackSlotInfo *scalar_stack_slots, *vtype_stack_slots, *slot_info;
  	MonoType *t;
  	int nvtypes;
@@ -216,7 +312,7 @@ index 395a869ab..33a6012df 100644
  	vtype_stack_slots = NULL;
  	nvtypes = 0;
  
-@@ -1333,6 +1339,12 @@ mono_allocate_stack_slots (MonoCompile *cfg, gboolean backward, guint32 *stack_s
+@@ -1333,6 +1343,12 @@ mono_allocate_stack_slots (MonoCompile *cfg, gboolean backward, guint32 *stack_s
  		vars = g_list_prepend (vars, vmv);
  	}
  
@@ -229,7 +325,7 @@ index 395a869ab..33a6012df 100644
  	vars = mono_varlist_sort (cfg, vars, 0);
  	offset = 0;
  	*stack_align = sizeof (target_mgreg_t);
-@@ -3458,8 +3470,6 @@ mini_method_compile (MonoMethod *method, guint32 opts, JitFlags flags, int parts
+@@ -3458,8 +3474,6 @@ mini_method_compile (MonoMethod *method, guint32 opts, JitFlags flags, int parts
  		}
  	}
  
@@ -238,7 +334,7 @@ index 395a869ab..33a6012df 100644
  	if (cfg->verbose_level > 0) {
  		char *method_name;
  
-@@ -3507,7 +3517,7 @@ mini_method_compile (MonoMethod *method, guint32 opts, JitFlags flags, int parts
+@@ -3507,7 +3521,7 @@ mini_method_compile (MonoMethod *method, guint32 opts, JitFlags flags, int parts
  	mono_cfg_dump_begin_group (cfg);
  
  	int inline_cost;
@@ -247,6 +343,36 @@ index 395a869ab..33a6012df 100644
  	mono_cfg_dump_ir (cfg, "method-to-ir");
  
  	if (cfg->gdump_ctx != NULL) {
+@@ -4149,10 +4163,29 @@ mono_jit_compile_method_inner (MonoMethod *method, int opt, MonoError *error)
+ 
+ 	error_init (error);
+ 
++#ifdef __ANDROID__
++	const gboolean trace_jit = ATrace_isEnabled ();
++	if (trace_jit) {
++		// Never format user method names or trigger managed metadata loading.
++		// A token alone doesn't identify a closed generic or generated wrapper.
++		const char *assembly = m_class_get_image (method->klass)->assembly_name;
++		if (!method->wrapper_type && !method->is_inflated && method->token && assembly && !strcmp (assembly, "sts2")) {
++			char section [32];
++			snprintf (section, sizeof (section), "sts2.jit:%08x", method->token);
++			ATrace_beginSection (section);
++		} else {
++			ATrace_beginSection ("sts2.jit");
++		}
++	}
++#endif
+ 	start = mono_time_track_start ();
+ 	cfg = mini_method_compile (method, opt, JIT_FLAG_RUN_CCTORS, 0, -1);
+ 	gint64 jit_time = 0;
+ 	mono_time_track_end (&jit_time, start);
++#ifdef __ANDROID__
++	if (trace_jit)
++		ATrace_endSection ();
++#endif
+ 	UnlockedAdd64 (&mono_jit_stats.jit_time, jit_time);
+ 
+ 	prof_method = cfg->method;
 diff --git a/src/mono/mono/mini/mini.h b/src/mono/mono/mini/mini.h
 index 97196e7e1..5a6089a5d 100644
 --- a/src/mono/mono/mini/mini.h
@@ -277,10 +403,20 @@ index 97196e7e1..5a6089a5d 100644
  #define MONO_TIME_TRACK(a, phase) \
  	{ \
 diff --git a/src/mono/mono/sgen/sgen-gc.c b/src/mono/mono/sgen/sgen-gc.c
-index 8ca983771..8d322ef16 100644
+index 8ca983771..00207e1bc 100644
 --- a/src/mono/mono/sgen/sgen-gc.c
 +++ b/src/mono/mono/sgen/sgen-gc.c
-@@ -962,7 +962,12 @@ precisely_scan_objects_from (void** start_root, void** end_root, char* n_start,
+@@ -180,6 +180,9 @@
+ #include <glib.h>
+ 
+ #include "mono/sgen/sgen-gc.h"
++#ifdef __ANDROID__
++#include <android/trace.h>
++#endif
+ #include "mono/sgen/sgen-cardtable.h"
+ #include "mono/sgen/sgen-protocol.h"
+ #include "mono/sgen/sgen-memory-governor.h"
+@@ -962,7 +965,12 @@ precisely_scan_objects_from (void** start_root, void** end_root, char* n_start,
  	case ROOT_DESC_VECTOR: {
  		void **p;
  
@@ -293,6 +429,30 @@ index 8ca983771..8d322ef16 100644
  			if (*p)
  				scan_field_func (NULL, (GCObject**)p, queue);
  		}
+@@ -2633,6 +2641,12 @@ sgen_perform_collection_inner (size_t requested_size, int generation_to_collect,
+ 
+ 	SGEN_ASSERT (0, generation_to_collect == GENERATION_NURSERY || generation_to_collect == GENERATION_OLD, "What generation is this?");
+ 
++#ifdef __ANDROID__
++	// Do not enter the Android tracing library while mutators are suspended.
++	const gboolean trace_gc = stw && ATrace_isEnabled ();
++	if (trace_gc)
++		ATrace_beginSection (generation_to_collect == GENERATION_OLD || finish_concurrent ? "sts2.gc_major" : "sts2.gc_minor");
++#endif
+ 	if (stw)
+ 		sgen_stop_world (generation_to_collect, forced_serial || !sgen_major_collector.is_concurrent);
+ 	else
+@@ -2711,6 +2725,10 @@ sgen_perform_collection_inner (size_t requested_size, int generation_to_collect,
+ 
+ 	if (stw)
+ 		sgen_restart_world (oldest_generation_collected, forced_serial || !sgen_major_collector.is_concurrent);
++#ifdef __ANDROID__
++	if (trace_gc)
++		ATrace_endSection ();
++#endif
+ }
+ 
+ #ifdef HOST_BROWSER
 diff --git a/src/mono/mono/sgen/sgen-marksweep-drain-gray-stack.h b/src/mono/mono/sgen/sgen-marksweep-drain-gray-stack.h
 index f926ee6d3..1d28bfb5b 100644
 --- a/src/mono/mono/sgen/sgen-marksweep-drain-gray-stack.h

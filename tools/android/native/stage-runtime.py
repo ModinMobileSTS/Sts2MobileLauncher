@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Replace only the staged release ARM64 binaries from a trusted local build."""
+"""Stage the matching ARM64 binaries and GLThread handoff in the release AAR."""
 import argparse
 from copy import copy
 import hashlib
+import io
+import os
+import subprocess
 from pathlib import Path
 import shutil
 import tempfile
@@ -54,14 +57,46 @@ def check_build(directory, libraries, recipe):
     check_manifest(directory / 'SHA256SUMS', directory, libraries)
 
 
+def patch_swap(source, work):
+    # Match the actual input-adapted template, not a recompiled Java engine.
+    targets = {
+        'org/godotengine/godot/GodotLib.class': '7c335a6e78ed0f24d0cab33832a1d91fe3cd1422727e2e09a1597d660994068f',
+        'org/godotengine/godot/gl/GLSurfaceView$GLThread.class': 'ce593da3634675f1a035d5d749af863f5df5aafa946bbe2ce5aa98bbebdb3ad0',
+    }
+    result = work / 'classes.jar'
+    with zipfile.ZipFile(io.BytesIO(source)) as jar:
+        if len(set(jar.namelist())) != len(jar.infolist()):
+            raise ValueError('Duplicate Godot class entries')
+        files = {}
+        for entry, expected in targets.items():
+            content = jar.read(entry)
+            if hashlib.sha256(content).hexdigest() != expected:
+                raise ValueError(f'Unsupported or already patched swap ABI: {entry}')
+            files[entry] = work / Path(entry).name
+            files[entry].write_bytes(content)
+        subprocess.run([Path(os.environ['JAVA_HOME']) / 'bin/java', '--add-exports',
+                        'java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED',
+                        HERE / 'PatchGodotSwap.java', *files.values()], check=True)
+        with zipfile.ZipFile(result, 'w') as dst:
+            for item in jar.infolist():
+                replacement = files.get(item.filename)
+                dst.writestr(copy(item), replacement.read_bytes() if replacement else jar.read(item))
+    return result
+
+
 def replace_engine(aar, engine, output, notices):
     with zipfile.ZipFile(aar) as src, zipfile.ZipFile(output, 'w') as dst:
         for name, sha in TEMPLATE.items():
             with src.open(name) as lib:
                 if src.namelist().count(name) != 1 or digest(lib) != sha:
                     raise ValueError(f'Unsupported Android template: {name}')
+        if src.namelist().count('classes.jar') != 1:
+            raise ValueError('Expected one Godot classes.jar')
+        classes = patch_swap(src.read('classes.jar'), output.parent)
+        replacements = {'classes.jar': classes, 'jni/arm64-v8a/' + ENGINE: engine}
         for item in src.infolist():
-            data = engine.open('rb') if item.filename == 'jni/arm64-v8a/' + ENGINE else src.open(item)
+            replacement = replacements.get(item.filename)
+            data = replacement.open('rb') if replacement else src.open(item)
             with data, dst.open(copy(item), 'w') as target:
                 shutil.copyfileobj(data, target, 1 << 20)
         for name, source in notices.items():
@@ -73,7 +108,7 @@ def stage(out, mode):
     aar = release / 'godot-lib.template_release.aar'
     if hashes(ANDROID / 'assets/dotnet_bcl', BCL) != BCL:
         raise ValueError('Unsupported GodotSharp, CoreLib or MonoMod helper')
-    check_build(out / 'godot', {ENGINE}, ['godot.patch', 'canvas.patch', 'build-godot.sh'])
+    check_build(out / 'godot', {ENGINE}, ['godot.patch', 'canvas.patch', 'build-godot.sh', 'PatchGodotSwap.java'])
     root = out.parent
     notices = {
         'Godot.txt': root / 'godot/LICENSE.txt',

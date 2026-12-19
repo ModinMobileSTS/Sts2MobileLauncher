@@ -9,6 +9,10 @@
 
 原生 Godot 的着色器词法/重载表保持区分大小写、原重载顺序与 `dus_` 还原；不要跨材质保留失去引用的着色器。信号查询只遍历指定槽，返回的字典仍独立可变。GLES 只对整段重写的 2D 顶点更换存储；属性缓存单块最大 16 KiB，总数据上限 256 KiB，完整更新后才可按字节跳过相同写入。局部更新、销毁和同槽重建必须验证，不能凭指针或哈希判定内容一致。
 
+自编 GLES 与 `PatchGodotSwap.java` 同步打包；只对成功交接的普通帧把剩余限帧等待移到 swap 后，不叠加休眠，原输入/插件/错误分支保留。`debug.sts2.pre_swap=1` 冷启动可对照。逐帧诊断 `STS2_TRACE_FRAMES=1` 需要匹配的自编包与 trace processor，EGL 返回不等于呈现，诊断数据不与无详细追踪的基准混算。`RuntimeAssetLoadingPatches` 的时间、总数和各阶段配额由所有会话共享；VFX 在途轮询与逐项出队分别计费。v0.115.0 成功的 run/act/room 加载含同步缓存命中留出绘制机会，失败和取消直接传递。
+
+额外 JIT 轨迹只在自编配套 VM、已核对程序集、原有代码预热开启时使用；VM 令牌作用域必须线程局部、按方法匹配且 finally 清零。不要主动运行游戏逻辑、构造器或提前冻结 JSON 设置。v0.115.0 卡牌回收仅接管精确 `NCard` 的非泛型入口，按原顺序访问信号，不在断开后重跑原方法。回放只为录制器自己的首个空 writer 预留空间，不动网络、校验和、文件格式或时序。legacy 注入包含 `FirstRunJitProfile.cs`、`PoolSignalPatches.cs`、`PoolSignalVisitor.cs` 和 `ReplayBufferPatches.cs`；离线回归与真机边界见构建说明。
+
 战斗代码与 Common 预加载同时开启时，只在 GLES 启动阶段为已缓存场景中明确关闭 Z、没有脚本的 2D 粒子过程材质取 RID，不能实例化场景或提前执行游戏脚本。Mono JIT 复用同一次编译中用于分配 locals 的已检查方法头（含内联，所有权仍在调用方），保留总耗时和 `--stats` 分阶段统计；Android ARM64 使用 NDK 的指令缓存同步，不假定设备缓存行大小，不跳过屏障。
 自编 Godot 只共享内置 Control/Window 派生类型的不可变继承链，不缓存扩展类或主题值。Mono 对显式全堆回收仅在串行路径做有界预取，不改变转发、固定和回收顺序；并行参数不是显式 GC 并行执行的证据。v0.115.0 异步载入章节或房间后如有全堆回收，等待一次绘制机会，包含帧末完成的路径；最多两个 ProcessFrame，不能无限等待 FramePostDraw。回归 `FramePreparation.Tests` 和真机原画质跑局。
 

@@ -197,7 +197,7 @@ patch_fmod_aar "$ANDROID_DST/libs/release/fmod-release.aar"
 printf 'Staged FMOD 2.03.06 Android runtime from %s\n' "$FMOD_ANDROID_LIBS_DIR"
 
 # First validate the unchanged reference pair and patch the staged Java/BCL assets.
-# Only the release ARM64 artifacts may then be replaced by the local source build.
+# The local release engine and its exact GLThread handoff must be staged together.
 if [[ "$NATIVE_MODE" != template ]]; then
   python3 "$ROOT/tools/android/native/stage-runtime.py" "$STS2_NATIVE_ROOT/out" "$NATIVE_MODE"
 fi

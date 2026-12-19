@@ -39,11 +39,11 @@ scons -j"${GODOT_JOBS:-6}" platform=android target=template_release arch=arm64 n
 output="$root/out/godot"
 mkdir -p "$output"
 lib=platform/android/java/lib/libs/release/arm64-v8a/libgodot_android.so
-# Preserve the template's Java, input and Swappy ABI; do not package a new classes.jar.
+# Keep all exported JNI names; the paired GLThread hook uses RegisterNatives.
 jni=$("$tools/llvm-nm" -D --defined-only -j "$lib" | grep -E '^Java_|^JNI_O|^godot_.*init' | LC_ALL=C sort | sha256sum)
 [[ ${jni%% *} == bae7015247dd6205650d29f27e006d689b079a5e350e1ca4324617a018444fa2 ]] || {
     echo "Godot template JNI export mismatch: $jni" >&2; exit 1; }
 "$tools/llvm-strip" --strip-unneeded -o "$output/libgodot_android.so" "$lib"
 (cd "$output" && sha256sum libgodot_android.so > SHA256SUMS)
-(cd "$here" && sha256sum godot.patch canvas.patch build-godot.sh > "$output/recipe.sha256")
+(cd "$here" && sha256sum godot.patch canvas.patch build-godot.sh PatchGodotSwap.java > "$output/recipe.sha256")
 cat "$output/SHA256SUMS"

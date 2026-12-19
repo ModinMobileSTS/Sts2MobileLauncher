@@ -83,15 +83,21 @@ cmake --build "$build" -j3 --target monosgen-shared "${components[@]}"
 
 stage=$(mktemp -d "$root/out/.mono.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-# Fingerprint each sorted public export list, including the library name. This is
-# the complete stock arm64 ABI, not just the coreclr and preload hook subset.
+# Require the single additional profile control on the VM. Everything else
+# must still match the complete stock ARM64 ABI, including component names.
 exports=$build/mono-exports.txt
 : > "$exports"
 for target in monosgen-2.0 "${components[@]}"; do
     lib=lib$target.so
     "$tools/llvm-strip" --strip-unneeded -o "$stage/$lib" "$build/mono/mini/$lib"
     echo "$lib" >> "$exports"
-    "$tools/llvm-nm" -D --defined-only -j "$stage/$lib" | sort >> "$exports"
+    if [[ $target == monosgen-2.0 ]]; then
+        "$tools/llvm-nm" -D --defined-only -j "$stage/$lib" | sort > "$build/mono-vm-exports.txt"
+        grep -Fxq mono_sts2_warm_token_v1 "$build/mono-vm-exports.txt" || fail 'missing JIT profile control'
+        grep -Fxv mono_sts2_warm_token_v1 "$build/mono-vm-exports.txt" >> "$exports"
+    else
+        "$tools/llvm-nm" -D --defined-only -j "$stage/$lib" | sort >> "$exports"
+    fi
 done
 [[ $(sha256sum "$exports" | cut -d' ' -f1) == 6981bf38bb3972dab18fec3dd2a04661ba87461779d3b190033c9de4a7e42984 ]] || fail "export mismatch vs stock Mono; inspect $exports"
 (cd "$here" && sha256sum mono.patch build-mono.sh) > "$stage/recipe.sha256"

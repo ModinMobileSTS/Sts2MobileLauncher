@@ -28,17 +28,41 @@ public sealed class GameplayProbe : IRoomHandler
     private int fights;
     private int cards;
     private static readonly long[] Frames = new long[24000];
+    private static (long Bytes, ulong Draws)[]? counters;
     private static int frameCount;
 
     private static void Submitted()
     {
-        if (frameCount < Frames.Length) Frames[frameCount++] = Ns(7);
+        if (frameCount >= Frames.Length) return;
+        Frames[frameCount] = Ns(7);
+        if (counters != null)
+            counters[frameCount] = (GC.GetAllocatedBytesForCurrentThread(),
+                RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.TotalDrawCallsInFrame));
+        frameCount++;
     }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Timespec { public long Seconds, Nanos; }
     [DllImport("libc.so")]
     private static extern int clock_gettime(int clock, out Timespec time);
+
+    [DllImport("libandroid.so")]
+    private static extern void ATrace_beginSection(string section);
+    [DllImport("libandroid.so")]
+    private static extern void ATrace_endSection();
+
+    // Only the synchronous call, not the action queue, animation or save it may start.
+    private readonly struct ActionTrace : IDisposable
+    {
+        public ActionTrace(string name)
+        {
+            if (counters != null) ATrace_beginSection(name);
+        }
+        public void Dispose()
+        {
+            if (counters != null) ATrace_endSection();
+        }
+    }
 
     private static long Ns(int clock)
     {
@@ -56,8 +80,10 @@ public sealed class GameplayProbe : IRoomHandler
         if (home == null || !home.EndsWith("/com.megacrit.sts2re.perf/files", StringComparison.Ordinal)) return;
         string arm = Path.Combine(home, "automation/gameplay-probe.once");
         if (!File.Exists(arm)) return;
-        string expected = File.ReadAllText(arm).Trim();
+        string[] request = File.ReadAllLines(arm);
         File.Delete(arm);
+        string expected = request.FirstOrDefault()?.Trim() ?? "";
+        if (request is [_, "frames"]) counters = new (long, ulong)[Frames.Length];
         using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(home, "launcher/selected_instance.json")));
         var context = doc.RootElement;
         if (expected.Length == 0 || context.GetProperty("profile_id").GetString() != expected ||
@@ -107,7 +133,7 @@ public sealed class GameplayProbe : IRoomHandler
             };
             var speed = SaveManager.Instance.PrefsSave.FastMode;
             Mark("begin");
-            driver.Start("1", "standard");
+            using (new ActionTrace("sts2.start_run")) driver.Start("1", "standard");
             SaveManager.Instance.PrefsSave.FastMode = speed;
         }
         catch (Exception error) { GD.PrintErr($"PERFPROBE startup failed: {error}"); }
@@ -135,10 +161,14 @@ public sealed class GameplayProbe : IRoomHandler
             if (card == null)
             {
                 ended = state.TurnNumber;
-                PlayerCmd.EndTurn(player, canBackOut: false);
+                using (new ActionTrace("sts2.end_turn")) PlayerCmd.EndTurn(player, canBackOut: false);
             }
-            else if (card.TryManualPlay(card.TargetType == TargetType.AnyEnemy ? enemy : null))
+            else
             {
+                bool played;
+                using (new ActionTrace("sts2.try_play"))
+                    played = card.TryManualPlay(card.TargetType == TargetType.AnyEnemy ? enemy : null);
+                if (!played) continue;
                 Mark($"card n={++cards} id={card.Id.Entry} turn={state.TurnNumber}");
                 await Task.Delay(350, ct);
             }
@@ -149,8 +179,14 @@ public sealed class GameplayProbe : IRoomHandler
             Mark("complete");
             RenderingServer.FramePostDraw -= Submitted;
             if (frameCount == Frames.Length) throw new InvalidOperationException("Frame timestamp buffer exhausted");
-            File.WriteAllLines(Path.Combine(Environment.GetEnvironmentVariable("HOME")!, "automation/submits.txt"),
-                Frames.Take(frameCount).Select(t => t.ToString()));
+            var output = Path.Combine(Environment.GetEnvironmentVariable("HOME")!, "automation");
+            File.WriteAllLines(Path.Combine(output, "submits.txt"), Frames.Take(frameCount).Select(t => t.ToString()));
+            if (counters != null)
+            {
+                using var writer = File.CreateText(Path.Combine(output, "frame-counters.txt"));
+                for (int i = 0; i < frameCount; i++)
+                    writer.WriteLine($"{Frames[i]} {counters[i].Bytes} {counters[i].Draws}");
+            }
             await Task.Delay(3000, ct);
             NGame.Instance!.GetTree().Quit();
         }

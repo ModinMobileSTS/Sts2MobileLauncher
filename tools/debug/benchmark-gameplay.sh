@@ -7,6 +7,13 @@ sts2_load_dotenv
 pkg=com.megacrit.sts2re.perf
 profile=${1:?usage: benchmark-gameplay.sh PROFILE_ID [capture_seconds]}
 seconds=${2:-110}
+native=${STS2_TRACE_FRAMES:-0}
+args=()
+case "$native" in
+    0) ;;
+    1) : "${TRACE_PROCESSOR_SHELL:?set TRACE_PROCESSOR_SHELL for per-frame analysis}"; args+=(--native) ;;
+    *) echo 'STS2_TRACE_FRAMES must be 0 or 1' >&2; exit 2 ;;
+esac
 [[ $profile =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ && $seconds =~ ^[1-9][0-9]{1,2}$ ]] || exit 2
 id="gameplay-$(date '+%Y%m%d-%H%M%S')-$$"
 out="$ROOT/.agent/debug/runs/$id"
@@ -31,14 +38,22 @@ debug token
 tar -C "$probe/bin/Release/net9.0" -cf - GameplayProbe.json GameplayProbe.dll | \
     phone shell -T "run-as $pkg mkdir -p $dir/mods/GameplayProbe && run-as $pkg tar -C $dir/mods/GameplayProbe -xf -"
 trap 'phone shell "run-as $pkg rm -f files/automation/gameplay-probe.once"' EXIT
-phone shell "run-as $pkg sh -c 'echo $profile > files/automation/gameplay-probe.once'"
+{ echo "$profile"; if [[ $native == 1 ]]; then echo frames; fi; } | \
+    phone shell -T "run-as $pkg sh -c 'cat > files/automation/gameplay-probe.once'"
 debug --run-id "$id" run --profile "$profile" --launch --mods-only GameplayProbe --renderer opengl_es3 \
     --performance-overlay-mode off --log-level info --settings-json \
     "'{\"fps_limit\":120,\"vsync\":\"off\",\"skip_intro_logo\":true,\"mobile_selection_confirmation\":false,\"preload_enabled\":true,\"preload_combat_code_enabled\":true}'" > "$out/launch.log"
 trace="/data/misc/perfetto-traces/$id.pftrace"
 battery() { phone shell 'dumpsys battery' | grep -E 'powered:|Charge counter:|status:|level:|temperature:' || true; }
 battery > "$out/game.power"
-{ cat "$ROOT/tools/debug/gameplay.pbtxt"; echo "duration_ms: ${seconds}000"; } | \
+{
+    cat "$ROOT/tools/debug/gameplay.pbtxt"
+    if [[ $native == 1 ]]; then
+        echo 'buffers { size_kb: 16384 fill_policy: RING_BUFFER }'
+        echo "data_sources { config { name: \"linux.ftrace\" target_buffer: 2 ftrace_config { atrace_apps: \"$pkg\" atrace_categories: \"gfx\" atrace_categories: \"view\" } } }"
+    fi
+    echo "duration_ms: ${seconds}000"
+} | \
     phone shell -T "perfetto --txt -c - -o $trace" > "$out/perfetto.log" 2>&1 &
 tracing=$!
 # Sample on the device: a forwarded ADB round trip can exceed the 128-frame
@@ -63,5 +78,6 @@ phone shell rm "$trace"
 private cat "$dir/logs/godot.log" > "$out/game.godot"
 private cat files/logs/sts2.log > "$out/game.log"
 private cat files/automation/submits.txt > "$out/game.submit"
+if [[ $native == 1 ]]; then private cat files/automation/frame-counters.txt > "$out/game.counters"; fi
 echo "Capture: $out"
-python3 "$ROOT/tools/debug/game-frame-stats.py" "$out/game" | tee "$out/stats.json"
+python3 "$ROOT/tools/debug/game-frame-stats.py" "$out/game" "${args[@]}" | tee "$out/stats.json"

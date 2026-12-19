@@ -181,6 +181,15 @@ TRACE_PROCESSOR_SHELL=/path/to/trace_processor_shell tools/debug/benchmark-gamep
 
 `game.power` 记录采集前后的供电状态。提供 trace processor 且两端都在放电、没有外接供电、采样电量没有回升并且窗口内功率采样连续时，`device_battery_w` 为 Perfetto 电池功率的时间加权均值（瓦），包含屏幕和系统，不是应用独占功耗。保持亮度与温度相近，短窗口不宜推断续航。`swap_mean_mib` / `swap_peak_mib` 是进程换出量，不是压缩后占用；同时阅读 RSS。探针不在出牌时遍历 Mono 堆。
 
+`windows.combat` 合并两段战斗的真实呈现间隔，FPS 按总帧数和两段总时长计算，百分位从两段合并样本计算，不将奖励和地图的时间算成一帧。通常先跑上述无详细追踪基准。另用[配套原生构建](building-and-packaging.md#native-perf) `full` 的 GLES 版本和独立空测试配置诊断慢帧：
+
+```bash
+STS2_TRACE_FRAMES=1 TRACE_PROCESSOR_SHELL=/path/to/trace_processor_shell \
+  tools/debug/benchmark-gameplay.sh PROFILE_ID 110
+```
+
+`game.counters` 在采样结束后一次性写入。`game-frame-stats.py <结果目录>/game --native --processor /path/to/trace_processor_shell` 可离线重算 `game.frames.csv`。每行是相邻两次 EGL 返回之间的 GLThread 时间，按开局、战斗、奖励和出牌进度定位，包含托管线程分配增量、绘制调用数、编译次数与各阶段独占墙钟时间。动作标记仅覆盖提交调用，不包含其后整个异步动作。跨线程 GC 的重叠单列，不能再加到帧时长上。`native` 摘要统计超过 12.5 ms 的区间及其中耗时最多的游戏方法令牌；令牌只对同一程序集有效。缺交换、缺帧或时序不一致时不做归因。**EGL 返回不是 GPU 完成或屏幕呈现**；开启追踪会增加开销，不混入普通对照组。
+
 ## 产物位置
 
 本地结果默认写入：
