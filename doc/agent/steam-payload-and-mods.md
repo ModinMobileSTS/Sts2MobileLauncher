@@ -1,0 +1,105 @@
+# Payload、私有目录、Steam、云存档、Workshop 与 MOD 安装护栏
+
+本文件面向修改本地归档/Payload 导入、启动配置存储、私有目录/原生 HOME、Steam 登录/下载/云存档、WebDAV、本地快照、创意工坊（含尖塔补给站）或 `ModInstallStore` 的代理与维护者。
+
+## 1. 本地归档、加密 ZIP 与 Payload 导入
+
+- **加密 ZIP（`ZipImport` / `ZipPasswordDialog`）**：本地 SAF 导入游戏本体、MOD、兼容包、存档、完整备份共用 Zip4j 2.12.0。只按 ZIP 加密标志询问密码（兼容首项未加密的混合包），普通包不弹窗；仅 `WRONG_PASSWORD` 允许重试。密码仅在单包导入期间驻留内存，不写日志/偏好/Intent/清单；后台线程等待输入，取消/销毁须解除等待。本体及兼容包重用已复制源文件，存档先在账号扫描目录外解压成功再替换。**禁止**给内置包、自动化、下载或 OTA 引入密码交互。回归：`ZipImportTest`、`ZipPasswordDialogTest`、`LocalSaveSnapshotSafetyTest`。
+- **Payload ZIP 归一化读取**：payload ZIP 工具必须用归一化名称对应的原始 `ZipInfo` 读取校验、依赖与重打包内容，兼容反斜杠与单顶层目录，不得归一化后再用新字符串查原 ZIP；重名归一化条目拒绝歧义。回归：`tools/package/test_payload_zip.py`。
+- **`PayloadManager` 导入链**：
+  - 支持 SAF 选择常见归档（ZIP 及 libarchive 支持的 RAR/RAR5/7z/tar 等）与直装版 assets 内置 `payload/SlayTheSpire2.zip`。
+  - 必需文件：`SlayTheSpire2.pck`、`release_info.json`、`data_sts2_windows_x86_64/sts2.dll`、`data_sts2_windows_x86_64/sts2.deps.json`、`data_sts2_windows_x86_64/sts2.runtimeconfig.json`。
+  - 流程：复制私有临时文件算 sha256 → 安全解压到 staging（Zip Slip canonical path 防护、单顶层目录展平、backup/rollback、取消控制）→ 校验 PCK magic 与必需文件 → 对私有 PCK copy 做 length-preserving Sentry metadata patch → 写 `.payload_manifest.json` → 原子安装到 `<files>/payloads/<payload_id>/game/`。
+  - **Sentry PCK patch schema 2**：同时识别旧 `SentryInit` 与 v0.110.0 的 C# `SentryBootstrap` autoload；旧 APK 留下的 schema 1 记录在升级后必须重新扫描并刷新 manifest PCK SHA，不能仅因已有 `pck_patches` 对象就跳过。
+  - 导入后调用 `LaunchProfileManager.createOrSelectDefaultProfileForPayload()`（默认全局存档/MOD、按 `CompatPackManager.findBestMatch()` 填入推荐兼容包并标 `compat_selection_source=auto`，复用配置仅按规则升级 `auto` offline 绑定）。bootstrap 时尽量通过 rename 迁移旧 `<files>/game/` 与 `<files>/game-versions/<id>/game/`。
+- **管理器职责边界**：`GameBodyVersionManager` 仅作 legacy facade 委托给 `LaunchProfileManager`；切换配置只改 `selected_instance.json` 指针，不复制 PCK；删除游戏本体或兼容包不删除启动配置，也不静默改写其他配置的 `compat_pack_id`/`compat_target_id`。`DebugAutomationActivity` 承载 ADB 自动化入口，`DebugAutomationReceiver` 只作兼容转交，长任务不得放 Receiver 生命周期内。
+
+## 2. 应用私有目录约定与原生 `HOME` / `tmp`
+
+```text
+<files>/payloads/<payload_id>/game/               # 不可变导入游戏 payload（含 .payload_manifest.json）
+<files>/instances/<profile_id>/instance.json      # 启动配置（payload/compat/compat_target_id/compat_selection_source/save/mod 模式）
+<files>/instances/<profile_id>/default/<account>/settings.save # 隔离存档/设置目录
+<files>/instances/<profile_id>/mods/              # 隔离普通用户 MOD 目录
+<files>/instances/<profile_id>/logs/              # profile 日志：godot.log / android-launch.log
+<files>/steam/downloads/payload-<fingerprint>/    # SteamPipe 本体稳定任务目录与 *.steam.part 续传数据
+<files>/steam/downloads/locks/payload-download.lock # 本体下载+安装全局独占锁
+<files>/workshop/downloads/                       # Workshop 下载 staging/metadata/download.log（导入成功或每日静默清理）
+<files>/workshop/library/index.json               # Workshop 已导入条目索引（PublishedFileId/分支/解析来源/item 根目录/更新时间/MOD ID）
+<files>/steam/cloud/<profile_id>/                 # Steam Cloud manifest、baseline、备份与诊断
+<files>/webdav/cloud/<slot>/                      # WebDAV manifest、baseline、备份与诊断
+<files>/automation/                               # ADB 自动化调试 token、inbox、runs/result
+<files>/save-snapshots/profiles/<profile_id>/     # 本地存档快照 zip（默认保留最近 5 个）
+<files>/compat-packs/<pack_id>/                   # 已安装兼容包（schema 2 在 variants/<target_id>/ 下）
+<files>/launcher/selected_instance.json           # 当前启动配置解析结果
+<files>/launcher/selected_game_version.json       # legacy 兼容诊断记录
+<files>/launcher/selected_compat_pack.json        # 当前启动配置兼容包诊断记录
+<files>/launcher/mod-installs/<scope_sha256>/     # 按实际 MOD 根隔离的安装归属、WAL 与 preserved 备份
+<files>/default/<account>/settings.save           # 全局存档/设置目录（默认 account=1）
+<files>/mods/                                     # 全局普通用户 MOD 目录
+<files>/.config/                                  # HOME=<files> 下的应用级共享 MOD 配置/日志，不自动按 profile 隔离
+<files>/tmp/                                      # 原生 TMPDIR/TMP/TEMP 与 Java java.io.tmpdir
+<files>/.godot/mono/publish/arm64/                # Godot/Mono publish 目录
+<files>/port_compat.pck                           # 启动前 staging 的兼容包 overlay
+<files>/logs/                                     # legacy/global 日志 fallback 与应用内 logcat：sts2.log
+```
+
+- **原生 `HOME` 与 `tmp` 红线**：`AndroidRuntimeEnvironment.configure()` 在 `Sts2Application.onCreate()` 中、Godot/Mono 之前初始化，启动准备与 `GodotApp.onCreate()` 保留同一兜底。`HOME` 固定为 `<files>`，先创建并写探测 `.config`；HOME 与 temp 初始化独立且串行幂等，失败部分可重试，HOME 失败不得阻断既有 Harmony temp。当前 Mono `ApplicationData` 使用 `HOME/.config`（不读 `XDG_CONFIG_HOME`）且缓存环境与特殊目录；**禁止**仅改 Java system property、等用户 MOD `.cctor` 失败后再改 HOME，或在同一进程按 profile 反复切换 HOME。不修改 Colorless Run 等普通 MOD DLL；MOD 自有 `.config` 应用级共享，不自动进入隔离存档/快照/云同步。回归：`AndroidRuntimeEnvironmentTest`。
+
+## 3. Steam 登录、SteamPipe 下载与 Manifest 选择
+
+- **首次安全提示**：`SteamAccountActivity` 首次打开显示带 5 秒倒计时的账号安全提示，页面底部常驻“安全说明”按钮。
+- **可恢复认证事务（`SteamAuthForegroundService` / `SteamAuthTransactionManager`）**：
+  - 密码与本次 Guard 动态码仅经进程内 binder/内存传给服务，**禁止**写入 Intent、Bundle、磁盘、通知或日志。
+  - BeginAuth 成功后把短期 transaction handle（transaction id、client/request id、轮询间隔、challenge/phase、deadline、reusable guard data）写入 `EncryptedSharedPreferences`，默认 4 分钟过期。
+  - 以 `dataSync` 前台服务持有轮询：手机 App 确认 challenge 选中即刻轮询，用户可直接切 Steam App 批准，无需点“已批准”或依赖小窗/WakeLock；`SteamAccountActivity.onStop()` 只解绑观察者不取消事务。
+  - CM WebSocket 断开时新建未认证连接，复用加密保存的 `client_id`/`request_id`（及轮换的 `new_client_id`）续接 `PollAuthSessionStatus`；Activity/可恢复进程重启后从同一 handle 恢复。
+  - 成功仅在 transaction generation 匹配时原子写 refresh token 并删 pending handle（迟到旧结果不得覆盖新登录）；取消/超时/无效 handle 只清 pending，不清既有已登录账号。
+- **SteamPipe 本体下载**：
+  - 提供 1 / 2 / 4 个 chunk worker（默认 2），复用 prepared manifest，单 writer 按 offset 落盘，结果通道与在途数据受 16–64 MiB 自适应内存预算约束，`.payload_manifest.json` 的 `source.steam` 记录 `concurrent_chunks`。
+  - 任务目录稳定为 `<files>/steam/downloads/payload-<fingerprint>/`：同 branch/depot/manifest 重试校验 `*.steam.part` 续传；旧 `staging-*`/`failed-*` 直接清理，其他 fingerprint 超 7 天清理。
+  - 下载与安装全程持 `<files>/steam/downloads/locks/payload-download.lock` 全局独占锁（Activity 重建不可并写）。
+  - **代理/重定向/token 边界**：Steam 目录返回 `use_as_proxy` 须保持显式 proxy → origin fallback 顺序（HTTP-only proxy 也优先于 HTTPS origin）并遵守 bypass 类型；允许跟随区域内容节点的 HTTP(S) 重定向；Workshop 使用 `25/75/75/120s` 超时、本体保留独立策略，共享 transport 不覆盖二者；depot auth token **仅发给** Steam 返回的 origin/proxy 及其区域内容重定向目标，**严禁**发给 rmbgame 兼容访问。网络请求须 coroutine-aware，取消下载须向下取消 OkHttp Call。
+- **自定义分支 / Manifest 选择**：
+  - “自定义”卡片展开后切“分支名 / Manifest”，Manifest 再切“当前清单 / 手动输入”。自动列表只从 appinfo 读 Windows x64 depot `2868841` 的可见分支当前清单（非历史目录，不抓 SteamDB）。
+  - 精确 Manifest 请求不得回退最新版或混入其他 depot 快照，保留无符号 64 位完整 ID、必要文件检查、续传/取消/独占锁。
+  - `source.steam.selection_mode` 区分 `branch`/`manifest`，`request_branch` 仅表授权上下文；手动 ID 的 `source.steam.branch` 必须留空，避免误导 Workshop 自动选分支。UI 查询绑定 generation，账号变更/销毁/开始下载取消旧请求，列表刷新不静默替换已选快照。回归：`SteamPayloadManifestSelectionTest`。
+
+## 4. 本地快照、Steam Cloud 与 WebDAV 云存档安全基线
+
+- **Profile Account Root 约束**：本地快照、Steam Cloud 与 `WebDavCloudActivity` 必须使用当前 profile 解析出的 account root（`save_mode=global` 为 `<files>/default/<account>`，`save_mode=isolated` 为 `<files>/instances/<profile_id>/default/<account>`），不得写死全局 `<files>/default/1`。
+- **本地存档快照（`LocalSaveSnapshotManager`）**：启动前创建 `before-launch`，干净退出回设置后创建 `clean-exit`，恢复前创建 `before-restore`，默认保留最近 5 个。快照写 `.part` 后校验发布；恢复前校验中央目录、schema 1 清单、长度与 CRC，再可回滚替换；staging/rollback **不得**放在会被全局账号发现扫描的 `<files>/default/` 下，恢复失败不裁剪旧恢复点。回归：`LocalSaveSnapshotSafetyTest`。
+- **双云同步共同基线规则**：baseline 只能推进已确认内容相同的文件；跳过上传/拉取或部分成功时保留未同步文件的共同祖先；旧 `local_sha1 != remote_sha1` 记录不可信，须按无共同基线要求显式选择；非强制拉取不得覆盖仅本地变化的文件。拉取前分别在 `files/steam/cloud/<profile_id>/backups/` 与 `files/webdav/cloud/<slot>/backups/` 建备份。
+- **白名单与命名空间**：Steam/WebDAV 白名单均含 `profile.save` 与 `modded/profile.save`；普通与 MOD namespace 不合并（纯 UI MOD 也可能切 modded）。WebDAV 远端路径 `<base>/SlayTheSpire2/saves/<slot>/`（`.sts2re/manifest.json` 存 SHA-1），不做远端删除镜像，`settings.save` 仅在显式开启实验开关时同步。
+- **Steam Cloud 路径与上传批处理**：新上传使用裸 RemoteStorage SDK 文件名，**禁止**自动加 `%GameInstall%/`（真实请求返 `NoMatch`）；若远端清单返回该前缀，本地映射大小写不敏感并兼容斜杠，更新保留原始远端名。非空上传计划必须在 `BeginAppUploadBatch.files_to_upload` 声明实际文件名，再逐文件 begin/transfer/commit，不保留空声明别名。回归：`SteamCloudPathMapperTest`、`CloudSyncSafetyTest`（`tools/android/gradle-with-s2-env.sh testMonoReleaseUnitTest`）。
+- **Steam Cloud IPv6/NAT64 红线**：DNS 预解析结果必须经 `ServerRecord.createServer(host, port, WEB_SOCKET)` 分开传地址与端口；**禁止**重用 JavaSteam 1.6.0 的 `createWebSocketServer(String)`（冒号拆分会在 IPv6/NAT64 下把 `ff9b` 当端口）。`last-websocket-cm-endpoint.txt` 保持 `[IPv6]:port` / `IPv4:port` 格式，由 URI authority 解析构造，不改服务器优先级、不强关 IPv6。回归：`SteamCloudEndpointTest`。
+
+## 5. Steam 创意工坊、尖塔补给站与 NexusMods
+
+- **浏览与登录（`SteamWorkshopActivity`）**：
+  - 列表/详情/已下载/设置四屏；参考 `WorkshopAndroidDownloader`。未登录公开匿名浏览，已登录优先复用 Steam 中心 refresh token/SteamID64 走 CM（缺 SteamID64 先验证补齐，失败回落公开）；支持 ID/URL 直达详情、底部自动翻页、原图优先与兼容访问重试。
+  - 默认开启“创意工坊兼容访问”：对 `steamcommunity.com`/Steam 媒体域/`api.steampowered.com` 走 `steamcommunity.rmbgame.net`/`steamstore.rmbgame.net` 转发，允许 SteamPipe HTTP CDN 与区域节点 301/302 跳转。
+  - **已订阅 MOD**：仅 Steam 中心已登录时在侧栏显示，与普通浏览/已下载分离；用当前账号 CM 会话调 `PublishedFile.GetUserFiles#1`（`type=mysubscriptions`、`appid=2868840`、`sortmethod=subscriptiondate`），失败不得回落公开列表，禁用旧 UCM 或公开订阅页；按服务端 total 和已请求页结束分页；注销/切换账号清空旧结果并用 generation + 账号身份拒迟到回调。回归：`SteamWorkshopSubscriptionsTest`。
+  - 侧栏记住普通排序、时间、内容语言及自定义标签（按完整标签忽略大小写过滤，按未过滤分页位置继续，不过滤前置检查）；作者按 Steam 身份查本游戏作品；三页分开保存自动/列表/网格布局。
+- **分支解析与下载队列**：
+  - “下载分支”默认 `auto`（优先 payload 的 `source.steam.branch`，其次兼容包 target 的 `steam_branch`，都无才询问），也可固定或“每次询问”。
+  - 解析顺序：`PublishedFile.GetItemInfo#1` author snapshots → `PublishedFile.GetChangeHistory#1` saved snapshots → 默认 manifest（可派生目标分支的按分支请求默认 manifest 候选并标 fallback 原因）→ 公开 WebAPI `hcontent_file`/`file_url`。固定分支或 `auto` 已推断时直接进后台任务内部解析，避免串行阻塞一键队列；选定 branch 传给 `ContentServerDirectory.GetManifestRequestCode#1`。
+  - 下载前检查 `RequiredItems`（结合 `<files>/workshop/library/index.json` 与 item 目录内真实 manifest），缺失弹窗可一键排队下载。安装边界为 `<group>/<branch>/<published_file_id>/`，索引按 `published_file_id@workshop_branch` 记录，更新沿用已安装分支并覆盖清理旧 legacy 索引。
+  - 后台传输由 `dataSync` 前台服务持有（不把 Activity、令牌或冲突审批交给通知）；UGC 分块默认并发 2（可调 1–8）；导入成功即刻静默删 staging，每天最多一次清理残留 `downloads/`；下载管理按当前 MOD 根、工坊 ID、分支和安装身份选中，不能按标题或单独 ID 批删；默认只删记录，勾选才按事务删本地条目，清理缺失记录须后台重排除其他作用域/未解析路径/非空异常目录/已恢复文件。回归：`SteamWorkshopManagementTest`、`SteamWorkshopReadinessTest`、`SteamWorkshopDownloadQueueTest`。
+- **尖塔补给站（`SpireSupplyStationClient`）**：
+  - 开关 `sts2_steam_workshop.supply_station_enabled`（默认 `false`，非 `settings.save`/C# 协议），排队时锁定下载源和分支推断结果。
+  - 用 `/api/workshop/versions` 的 `MATCH` 候选支持询问；条目未启用多分支匹配（`enabled=false`）时回退提供 `public`/`public-beta` 默认分支选项并记录 `fallbackReason`（`enabled=true` 但无 `MATCH` 不回退）；用 `gameBranch` 请求 descriptor/CDN 授权，拒绝分支或 manifest 不符的响应，不回退未验证默认内容或 Steam。
+  - **禁止**读 Steam refresh token 或先走 CM 分支解析；复用 `UgcWorkshopDownloader.downloadAuthorized` 与现有导入流程。新记录用实际分支和 `resolution_source=spire_supply_station`（`supply-station-default` 只留给旧记录）。仅 Steam 授权失败才提示开启站点（普通网络/权限失败不提示）；关于图标保留在开关左侧含说明/鸣谢/版权/外链；浏览/前置/更新元数据仍用 Steam，前置失败须显式确认才可只下当前项；凭证不写日志/metadata。回归：`SpireSupplyStationClientTest`、`SteamWorkshopDownloadQueueTest`。
+- **工坊性能与图片取消护栏**：
+  - 搜索列表用 `RecyclerView` 回收；图片 4–16 MiB 字节 LRU、最多 3 加载任务、同 URL/尺寸合并并按目标采样、离屏取消、回收阻迟到结果。安装索引/目录扫描仅后台刷新 generation 快照，前置与详情操作仍后台核查真实文件；`SteamWorkshopLibrary.recordInstall` 的内容 hash 不得放回索引锁内。
+  - `WorkshopImageViewerActivity` 压缩响应先落 cache 临时文件再采样解码，分享走 FileProvider。
+  - **OkHttp 5.3.2 取消红线**：图片取消必须用 `Call.cancel()` + 线程池 `shutdown()`，**禁止** `shutdownNow()` 中断 fast-fallback 建连等待。`SteamWorkshopDirectAccess` 用公开 `EventListener.canceled` + 每 Call 私有 tag 把取消传到当前内部请求（逐重定向 attach，成功返回后继续支持 body 取消；发布 child 后复查 parent cancellation，禁止在 listener factory 创建期间读尚未初始化的 Call tags）；取消/中断不触发原域名回退，建连 `InterruptedException` 恢复中断标记后转 `InterruptedIOException`。回归：`SteamWorkshopDirectAccessTest`、`WorkshopImageCancellationTest`（沿用 `AndroidLinuxTestShadow`）。
+- **`NexusModsStoreActivity`**：入口在 MOD 页暂时隐藏但 Activity 保留；Personal API Key 浏览/搜索/下载，复用同 ID 冲突和路径覆盖确认，非 Premium 支持 NXM `key/expires`。
+
+## 6. 普通 MOD 安装事务（`ModInstallStore`）与 Manifest 路径安全
+
+- **归属记录与事务**：当前普通 MOD 目录由 launch profile 决定（`mods_mode=global` 为 `<files>/mods`，`mods_mode=isolated` 为 `<files>/instances/<profile_id>/mods`）。`ModInstallStore` 按实际 MOD 根在 `<files>/launcher/mod-installs/<scope_sha256>/` 持久化文件路径、长度/SHA-256、manifest 身份/版本与共享归属（全局与各隔离 profile 分开）。
+- **替换策略**：本地/Nexus 完整归档/目录默认完整更新（冲突 Dialog 可取消勾选改补丁导入），单文件仅覆盖。完整更新只删未修改且归属完全被替换的旧记录文件（跨目录同 ID 也清）；补丁保留未提供文件及原有归属；多 MOD 辅助文件按最近 manifest 目录归属，歧义路径共享。未知/运行时生成文件不自动纳管，无记录历史安装只处理已知主文件并提示；修改过的旧文件更新时保留并提示，卸载先备份到 scope 下 `preserved/<uuid>/` 再移除。更新保留原单 MOD 启用、分组、备注和顺序（不得再调卸载清偏好）。非独占/修改过目标需另行明确覆盖确认并转移归属。
+- **并发、作用域与崩溃恢复**：准备与提交绑定 MOD 根，切换隔离 scope 拒绝旧 staging；哈希/冲突检查在后台逐项重查。使用独占锁、写前日志（WAL）及幂等进程中断恢复；损坏记录/符号链接/目录类型冲突 fail closed，启动前必须恢复（不承诺断电持久性）。Workshop 仍以 `<group>/<branch>/<published_file_id>/` 整 item 替换并按记录清理 item 外同 ID 文件，library 记录成功后才 finalize 文件事务。路径规则不改变 C# `AppPaths`/ModLoader 或普通 MOD 布局。
+- **Manifest 路径安全红线**：manifest 的 `id`/`pck_name` 及其受支持拼写只能是文件基名；导入预检必须在别名生成前拒绝路径分隔符、控制字符和单独 `.`/`..`。Java/C# 别名创建与删除校验同目录边界，不跟随清单/别名符号链接；**不可**把 ZIP Slip 检查当 manifest 路径安全检查。
+- **回归**：`ModInstallReplacementTest`、`ModInstallStoreTest`、`ModImportSafetyTest`（`android/test/com/godot/game/ModImportSafetyTest.java`）、`port-mod/tests/ModManifestAlias.Tests`。

@@ -1,0 +1,112 @@
+# 构建环境、Runtime 二进制修补、产物红线与验证清单
+
+本文件面向修改 Gradle/打包脚本、运行时二进制同步/修补、APK 签名、Git 忽略/产物生成或执行回归/ADB 验收的代理与维护者。完整配置说明见 [`doc/build/local-configuration.md`](../build/local-configuration.md)、[`doc/build/building-and-packaging.md`](../build/building-and-packaging.md) 与 [`doc/build/adb-automation-debugging.md`](../build/adb-automation-debugging.md)。
+
+## 1. Android / Gradle 基线配置
+
+来自 `android/config.gradle` 与 `android/gradle.properties`：
+
+- AGP `8.6.1` / Gradle wrapper `8.13` / Kotlin `2.1.20` / Java `17`
+- compileSdk & targetSdk `35` / minSdk `24` / buildTools `35.0.0` / NDK `28.1.13356709` / CMake `3.22.1`（`libworkshop_zstd.so` JNI）
+- Steam 子模块：`android/steam-protocol`、`android/steam-content`（JavaSteam `1.6.0`、OkHttp `5.3.2`、protobuf `4.31.1`、AndroidX Security Crypto、Android Prefab zstd、XZ）
+- flavor `mono` / 默认 build type `release`（`assembleMonoRelease`）/ ABI `arm64-v8a`
+- `applicationId`：`com.megacrit.sts2re` / `versionName`：`v0.1.15` / `versionCode`：`117`
+- **注意**：`release` build type 当前保留 `debuggable true`（便于 `run-as` 验证）；容器系统自带 Java 可能只是 JRE，务必走 `tools/android/gradle-with-s2-env.sh <task>`（或先 `source tools/android/env-from-s2.sh`）。实际打包推荐走 `tools/package/*.sh`，不要裸跑 Gradle。
+- **外部参考仓库**：用 `tools/deps/prepare-external-projects.sh` 按 `tools/deps/external-github-projects.json` 准备可公开 clone 的仓库（`SlayTheAmethystModded`、`WorkshopAndroidDownloader`、`StS2-Launcher_Mod_Manager` 等），不下载商业/私有输入。
+
+## 2. APK 签名方案与证书连续性
+
+- release signing config 显式启用 **v1/v2/v3、关闭 v4**，只交付 APK，不生成或依赖 `.idsig`。签名参数由 `.env` 的 `RELEASE_KEYSTORE_*` 或 `local.properties` 的 `android.release_keystore_*` 提供（示例 `${HOME}/.android/debug.keystore`）；本地可选 `.env` 另有 `STS2_PAYLOAD_ZIP`、`STS2_EXTERNAL_PROJECTS_ROOT`。
+- `build_importer_apk.sh` / `build_direct_apk.sh` 在复制稳定产物前调用 `tools/package/VerifyApkSignatures.java` + Build Tools 35.0.0 apksig 校验三种方案；已有稳定 APK 时先验旧包并核对同一签名证书（旧包可仅 v2），失败不覆盖稳定产物；复制后清理旧 `.idsig`。
+- **更新身份红线**：更新必须沿用原 keystore 的同一私钥/证书（含曾用 debug key 发布的版本），禁止为补方案直接换 key 或重建 `debug.keystore`（同 alias/password 不代表同证书）。
+- 回归：`python3 tools/package/test_apk_signatures.py -v`（加载本地环境后运行，详见 `doc/build/building-and-packaging.md` §3.1）。
+
+## 3. 运行时二进制同步与定点修补
+
+使用 `tools/android/sync-runtime-from-references.sh` 同步 `android/assets/dotnet_bcl/`、`android/libs/`、`android/gradle/wrapper/gradle-wrapper.jar`（严禁手写维护或提交）：
+
+1. **FMOD 2.03.06 同步与 Java Shim**：同步 Godot template AAR/libs、`.NET/Godot` BCL、crypto native jar 与 2.03.06 FMOD core/Studio/Godot bridge（从 AAR 旁 `arm64/` 或 `STS2_FMOD_ANDROID_LIBS_DIR`/`runtime.fmod_android_libs_dir` 读取，按 SHA 拒绝 2.02 或混搭）。Java shim 同时提供 `getDevices` 与 `getAudioDevices`，替换全部 `FMOD*.class` 并写回后校验 `libs/fmod.jar`；jar 或任一 class 缺失必须 fail closed。
+2. **Godot 输入池修补（默认启用）**：对 staged debug/release Godot 4.5.1 AAR 运行 `tools/android/patch-godot-input-pool.py`，包装 `GodotInputHandler` 在分配 `InputEventRunnable` 前过滤 `ACTION_BUTTON_PRESS/RELEASE` 及未处理 mouse action（不修改参考 AAR）。回归：`tools/android/test-godot-input-pool.sh`。
+3. **MonoMod 原生布局修补（默认启用）**：调用 `tools/android/patch-monomod-corlib.py`，只更换已锁定 SHA 的 `MonoMod.Utils.dll` 中 `SetMonoCorlibInternal` 方法体（保留 runtime/null gate 与 `ReflectionHelper.AssemblyCache` 语义，删旧私有字段探查与错位 `+0x7b` 写入——ARM64 Mono 9 的 `+0x7b` 是 `ignores_access_checks_assembly_names` 而非 `corlib_internal`）。构建核对 debug/release 原生库 SHA（只接受锁定原库或下述内存总量实验副本，未知组合 fail closed），参考输入不可变，程序集 identity/MVID 不变，诊断以 SHA 为准。回归：`tools/android/test-monomod-corlib.py`、`tools/android/tests/MonoModCorlib.Tests`、`CompatLaunchReadinessTest`。
+4. **实验性 Mono 内存总量修补（默认 `0` 关闭）**：由 `MONO_MEMORY_STATS_FIX` / `runtime.mono_memory_stats_fix` 控制；显式置 `1` 时 `tools/android/patch-mono-memory-stats.py` 只接受锁定 SHA 的 Ekyso ARM64 9.0.7.0 原库及其修复副本，把 `0x1f2444` 从 `_SC_AVPHYS_PAGES` 改为 `_SC_PHYS_PAGES`（只改 `android/libs/{debug,release}/arm64-v8a/` staged 副本，不改参考输入，支持 `--restore`；ELF build ID 不变，以 SHA 为准）。交付实验包同时保留同签名回滚 APK。回归：`python3 tools/android/test-mono-memory-stats.py /path/to/original/libmonosgen-2.0.so`。
+
+## 4. APK 打包与本体重导出关键红线
+
+- **导入版 APK**：`tools/package/build_importer_apk.sh` → 依次执行 `sync-runtime-from-references.sh` → `build-port-mod.sh` → `stage-bundled-compat-artifacts.sh`（默认验签内置官方 ZIP + offline bootstrap）→ `assembleMonoRelease` → 签名与证书连续性校验 → 输出 `android/build/outputs/apk/mono/release/sts2-re.apk` 与稳定副本 `dist/sts2-re-importer.apk`。
+- **直装版 APK**：`tools/package/build_direct_apk.sh "/path/to/SlayTheSpire2.zip"` → 临时复制到 `android/assets/payload/SlayTheSpire2.zip`（带 trap 清理，不提交），启动器按内置 zip SHA-256 判断首装或升级自动解压到 payload store → 输出 `dist/sts2-re-direct.apk`。
+- **MSBuild 属性转义红线**：本地 compat / offline bootstrap 脚本把 Git branch/commit/subject 写入 build metadata / manifest；传给 MSBuild 的 branch/subject 必须先转义 `,`、`;`、`%`，否则提交标题含逗号会被 MSBuild 拆成多个 `-p:` 属性导致打包失败。已签名官方 ZIP 不做任何改写。
+- **Android 优化本体重导出（`tools/package/build_android_body_zip.sh`）**：用匹配 Godot 源码/反导出工程重导资源 PCK，DLL 保留 PC 原版。**严禁删除**脚本内的四项关键步骤：① 在临时工程合成缺失 `.uid` sidecar；② 同时 patch `project.godot`/`project.binary` 的旧 `SentryInit` 与 v0.110.0+ `SentryBootstrap` autoload；③ managed DLL keep-list 从原版 deps 推导以保留 `Sentry.Godot.dll`；④ 从源工程 `.godot/imported` 注入 Spine `.spatlas`/`.spskel` 与 `.atlas.import`/`.skel.import` remap 并强制校验（否则重导出 PCK 会首帧 native crash 或主菜单/战斗黑屏）。
+
+## 5. 常用检查与回归命令汇总
+
+```bash
+# Payload zip 校验
+tools/package/validate_payload_zip.py "/path/to/SlayTheSpire2.zip"
+python3 tools/package/test_payload_zip.py
+
+# 只编译 Java/Gradle 或跑全量 Android 单元测试
+tools/android/gradle-with-s2-env.sh :compileMonoDebugJavaWithJavac
+tools/android/gradle-with-s2-env.sh testMonoReleaseUnitTest
+
+# 兼容层合成回归（无商业代码 / 只读原版引用）
+port-mod/tools/test-deferred-mod-patch-queue.sh
+port-mod/tools/test-harmony-method-reference-importer.sh
+port-mod/tools/test-modeldb-shadow-placeholder.sh
+port-mod/tools/test-extended-multiplayer-rooms.sh
+port-mod/tools/test-resource-safety.sh
+offline-bootstrap/tools/test-offline-contract.sh
+python3 tools/android/test-stage-signed-compat-release.py -v
+python3 port-mod/tools/test-compat-release-signing.py
+
+# 游戏版本更新后做 C# AST 差异审计（输出到 ignored 的 .agent/reports/）
+tools/port_mod_ast_audit.py \
+  --old-source ../s2_original/s201090 \
+  --new-source ../s2_original/s201091 \
+  --port-mod port-mod/STS2AndroidPortCompat \
+  --out .agent/reports/vX-port-mod-ast-audit
+
+# 刷新并校验 Material Symbols vector drawable（需 Python fontTools，可装在 .agent/ 临时 venv）
+tools/android/generate-material-symbol-vectors.py
+tools/android/generate-material-symbol-vectors.py --check
+
+# 巡检父仓库与 submodule 状态
+tools/git/report-heads.sh
+tools/git/report-heads.sh --fetch
+```
+
+## 6. Git / 生成产物维护注意
+
+- `.gitignore` 已排除：`dist/`、`*.apk`/`*.aab`/`*.apks`、`.env`、`local.properties`、`.agent/`、`.pi/`、`local-inputs/`、`*.zip`、keystore/jks/p12、`android/assets/compat_packs/*.zip`、`android/.gradle/`、`android/**/build/`、`android/assets/dotnet_bcl/`、`android/libs/`、`android/assets/payload/`、.NET `bin/`/`obj/`。切勿 `git add -f`。
+- 改 `port-mod/overlay` 后需用 `tools/android/make-port-overlay-pck.py`（或 `build-port-mod.sh`）重生成 `port_compat.pck`，用 `matrix` 模式测本地改动；官方内置包须先发新签名 tag 再改 pin。
+- 改 `tools/android/make-bootstrap-pck.py` 后需重生成 `android/assets/bootstrap.pck`。
+- 改图标 glyph 映射或新增 `MaterialSymbols.drawable(..., "glyph", ...)` 后必须运行 `generate-material-symbol-vectors.py` 与 `--check`。
+
+## 7. ADB 自动化调试与 Smoke Test 清单
+
+```bash
+tools/debug/sts2-adb-debug.sh build-install
+tools/debug/sts2-adb-debug.sh status --pull
+tools/debug/sts2-adb-debug.sh prepare --mode compat --clear publish --pull
+tools/debug/sts2-adb-debug.sh launch --mode perf --preload aggressive --logcat-duration 45 --perfetto 45 --pull
+
+# 安装后快速检查
+adb install -r dist/sts2-re-importer.apk
+adb shell run-as com.megacrit.sts2re ls files files/compat-packs files/payloads files/instances files/.godot/mono/publish/arm64
+adb shell run-as com.megacrit.sts2re cat files/launcher/selected_instance.json
+```
+
+自动化调试脚本会通过 `run-as` 写 `<files>/automation/token.txt` 并推文件到 `files/automation/inbox/<run_id>/`，结果拉回到 ignored 的 `.agent/debug/runs/<run_id>/`。`--preload` 支持 `aggressive`/`tree_warmup`/`vfx_full_tree`/`animation_full`，需最高明细日志时传 `--settings-json '{"preload_debug_enabled":true}'`。
+
+### 重点 Smoke Test（11 项）
+
+1. **首次入口**：首次打开进入欢迎向导/附加设置，而非直接进游戏。
+2. **内置包与 OTA 防降级**：断网新装“版本”页显示内置官方 full family `v0.8.1` 的 12 个 target（含 v0.115.0），核对 `installed_source.kind=bundled_asset` 与 ZIP SHA；联网同 SHA 显示已安装；显式安装更新后核对 `github_release`/tag/ZIP SHA，冷启动与默认“安装内置”不降级。
+3. **Payload 导入与多配置**：本地 PC zip 或 Steam 下载后 `files/payloads/<id>/game/.payload_manifest.json`（Steam 含 `source.kind=steam_depot`）与 `SlayTheSpire2.pck` 存在并创建 `instance.json`；切换版本不复制回 `files/game/`。
+4. **兼容包推荐与在线切换**：新建配置按版本填推荐包，无全局选中包；删 payload 或 compat 后配置保留并标缺失；缺包 Sheet 优先 full 再 offline；移除本地 full 包后，手动绑定 offline 的配置在风险弹窗可见在线匹配，点“下载、切换并启动”后才改写该 profile，核对两份 selected JSON 与 staging 文件。
+5. **启动与日志采集**：`files/instances/<profile_id>/logs/android-launch.log` 可见 selected compat pack 与 `Loading imported game PCK`；全局 `files/logs/sts2.log` 含应用内采集 logcat（`Sts2Re`/`GODOT`/`[STS2Mobile]`）。
+6. **Staging 一致性**：`files/.godot/mono/publish/arm64/STS2Mobile.dll` 来自当前选择兼容包，`files/port_compat.pck` 已 staging。
+7. **图形与旋转设置**：修改图形/输入/MOD 后写入当前 profile 的 `settings.save`；新装/新隔离档案默认 `msaa=0`、`vsync=off`、`android_screen_rotation_mode=user_landscape`；旋转切换 `auto`/`landscape`/`reverse_landscape`/`portrait` 同步 `android_flip_screen_180`；竖屏模式游戏用 portrait 且 full compat 在已保存横屏比例时仍用竖屏画布，切回横屏恢复（原生 Godot smoke 覆盖 resize/resume、渲染预设切换后输入映射与迟到 MOD 横屏画布恢复）。
+8. **附加页面稳定性**：从游戏内开附加设置、退出回设置、crash/log/file browser 页不崩溃。
+9. **MOD 启停与目录**：master switch / 单 MOD disable 在启动日志或游戏内反映；普通 MOD 从当前 profile 的全局/隔离 MOD 目录扫描，不走 Steam Workshop。
+10. **多版本目标匹配与联机**：`v0.113.0`/`v0.113.1` 精确命中 `v0.113.0`（显示 v0.113.x）；`v0.111.1` 命中 stable/public `v0.111.1`，`v0.111.0` 命中 beta/public-beta `v0.111.0`；`v0.110.x`、`v0.109.x`、`v0.114.0`、`v0.115.0` 按各自 SHA 精确命中；无 Steam 来源归档时 Workshop `auto` 回落各自 target `steam_branch`（有来源分支优先）。同版本 Android/未修改 PC 实测 LAN host/join/load/rejoin、模式路由、MOD/ModelDb mismatch 与失败提示，不承诺跨版本互联。
+11. **Steam 登录、云存档与快照**：Steam 手机确认立刻出现前台通知并轮询，实测切后台、Activity 重建、CM 断线重连、未过期进程恢复、Guard 动态码、取消与 4 分钟超时，确认密码/本次 Guard code 不落盘不入日志；Steam Cloud / WebDAV 使用当前 profile account root 且拉取前建备份；本地快照在 `files/save-snapshots/profiles/<profile_id>/` 默认留 5 个，支持自动与手动恢复。

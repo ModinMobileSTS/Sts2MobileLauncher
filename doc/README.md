@@ -6,6 +6,13 @@ changelog 主要用于记录 agent 修改过程、验证流水和本地接力信
 
 ## 文档地图
 
+- [`agent/`](agent/)：编码代理与维护者专题护栏（从根目录 `AGENTS.md` 拆出的子系统防回退约束、版本矩阵备忘与回归清单）：
+  - [`agent/compat-versions-and-ota.md`](agent/compat-versions-and-ota.md)：版本矩阵、compile gate、兼容包匹配、OTA 验签与 `offline-bootstrap`。
+  - [`agent/android-shell-ui-input.md`](agent/android-shell-ui-input.md)：启动器页面、弹窗滚动、全键盘/悬浮鼠标、工具页/编辑器/日志助手、快捷面板与 `GodotApp`。
+  - [`agent/steam-payload-and-mods.md`](agent/steam-payload-and-mods.md)：Payload 导入、私有目录与 `HOME`、Steam 登录/下载/云存档、WebDAV、快照、创意工坊与 `ModInstallStore`。
+  - [`agent/port-mod-runtime-core.md`](agent/port-mod-runtime-core.md)：`port-mod` staging、Harmony/Cecil、`DeferredModPatchQueue`、`ModelDbInitPatch`、MOD、LAN & `BionicSteam`、统一 `legacy 注入` 清单。
+  - [`agent/port-mod-rendering-input-audio.md`](agent/port-mod-rendering-input-audio.md)：`MobileInputPolicy`、移动端 UI/布局、预加载/VFX 池/Spine 副本/`RenderReplicaWarmup`、Shader/Maleoon、音频与窗口显示约束。
+  - [`agent/build-runtime-and-verification.md`](agent/build-runtime-and-verification.md)：Gradle/签名、runtime 二进制修补、打包红线、常用检查命令与 Smoke Test。
 - [`architecture/project-structure.md`](architecture/project-structure.md)：仓库结构、目录职责、运行时私有目录、版本/兼容包模型。
 - [`build/building-and-packaging.md`](build/building-and-packaging.md)：本地环境、构建脚本、导入版/直装版 APK、兼容包打包。
 - [`build/adb-automation-debugging.md`](build/adb-automation-debugging.md)：连接 ADB 设备后的自动化调试、安装、导入、启动、日志和性能采集脚本。
@@ -19,10 +26,11 @@ changelog 主要用于记录 agent 修改过程、验证流水和本地接力信
 
 1. **用户可见说明进公开文档**：新增/调整功能时，同步更新 `README.md` 和对应 `doc/` 页面。
 2. **agent changelog 不入库**：每次修改的 changelog 写到 `.agent/agent-docs/changelog/YYYY-MM-DD-主题.md`；不要新建 `doc/changelog/`，也不要 `git add -f` `.agent/`。
-3. **构建流程变化同步两处**：更新 `AGENTS.md` 和 `doc/build/building-and-packaging.md`。
-4. **目录/版本/兼容包模型变化同步两处**：更新 `AGENTS.md` 和 `doc/architecture/project-structure.md`。
-5. **MOD/兼容层加载流程变化同步两处**：更新 `doc/runtime/compat-pack-loading-flow.md` 与 `doc/modding/mod-and-compat-notes.md`。
-6. **第三方来源同步**：直接引用资源、改编/参考开源仓库实现或新增依赖时，同步更新根目录 `THIRD_PARTY_LICENSES.md`；用户可见说明同步到 `README.md`。
-7. **不要写入商业游戏内容**：文档可以记录本地路径类别、版本号、hash 摘要与构建命令，但不能复制游戏资源、完整 payload、账号 token 或私钥。
-8. **生成产物不入库**：`android/assets/compat_packs/*.zip`、`.agent/`、runtime、payload、APK 等均为本地生成/私有内容，不应提交。
-9. **构建验证**：完成用户要求的改动后，按 `AGENTS.md` 要求执行 `tools/package/build_importer_apk.sh`，除非用户明确要求不构建或环境缺失。
+3. **保持根 `AGENTS.md` 精简**：根 `AGENTS.md` 只维护全局红线、高层目录、高频命令与路由表（控制在 15 KB 内）；各子系统的防回退不变量、版本备忘与回归清单同步到对应的 `doc/agent/*.md`，不要直接把长段落塞进根 `AGENTS.md`。
+4. **构建与打包流程变化**：更新 `doc/agent/build-runtime-and-verification.md` 与 `doc/build/building-and-packaging.md`。
+5. **目录/版本/兼容包模型变化**：更新 `doc/agent/compat-versions-and-ota.md`（或对应 `doc/agent/` 文档）与 `doc/architecture/project-structure.md`。
+6. **MOD/兼容层加载流程变化**：更新 `doc/agent/port-mod-*.md`、`doc/runtime/compat-pack-loading-flow.md` 与 `doc/modding/mod-and-compat-notes.md`。
+7. **第三方来源同步**：直接引用资源、改编/参考开源仓库实现或新增依赖时，同步更新根目录 `THIRD_PARTY_LICENSES.md`；用户可见说明同步到 `README.md`。
+8. **不要写入商业游戏内容**：文档可以记录本地路径类别、版本号、hash 摘要与构建命令，但不能复制游戏资源、完整 payload、账号 token 或私钥。
+9. **生成产物不入库**：`android/assets/compat_packs/*.zip`、`.agent/`、runtime、payload、APK 等均为本地生成/私有内容，不应提交。
+10. **构建验证**：完成用户要求的代码/资源改动后，按 `AGENTS.md` 要求执行 `tools/package/build_importer_apk.sh`，除非纯文档改动、用户明确要求不构建或环境缺失。

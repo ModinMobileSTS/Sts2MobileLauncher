@@ -268,7 +268,7 @@ v0.115.0 的 MOD 启动保留原版 `ModHelper.GetLogText()` 日志路径及一�
 4. 若源码需要版本差异，优先新增 target adapter/capability；只有无法避免时才使用少量条件编译。
 5. 用对应 `ReferenceFlavor` 做 compile gate，并运行 `port-mod/tools/build-compat-matrix.sh` 覆盖所有 active target。
 6. 运行 `COMPAT_PACK_BUILD_MODE=matrix tools/android/stage-bundled-compat-packs.sh`，确保新 target 被 stage；默认 release 模式不包含未发布的新 target。
-7. 更新 `AGENTS.md`、`doc/architecture/project-structure.md`、本文件及相关构建/加载文档。
+7. 更新 `doc/agent/compat-versions-and-ota.md`、`doc/architecture/project-structure.md`、本文件及相关构建/加载文档。
 8. 用 `COMPAT_PACK_BUILD_MODE=matrix tools/package/build_importer_apk.sh` 构建并做导入/启动 smoke test；完成后据实在 `.agent/agent-docs/changelog/` 记录实际证据与未验证项。正式发布按 [构建文档 §6](../build/building-and-packaging.md#6-构建内置兼容包) 签名、发布及验签内置。
 9. 只有需要 legacy schema 1 对照包时，才额外新建 `compat/vX.Y.Z` 分支、新增/更新 `compat_manifest.*.json`，并更新 `tools/android/bundled-compat-packs.json`。
 

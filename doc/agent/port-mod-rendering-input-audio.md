@@ -1,0 +1,77 @@
+# 兼容层 (`port-mod`) 输入、UI、预热、Shader、音频与窗口显示护栏
+
+本文件面向修改 `port-mod` 中键鼠触屏输入策略、移动端 UI/布局补丁、预加载与性能预热、Shader 兼容、Android 音频/FMOD 或窗口显示生命周期的代理与维护者。
+
+## 1. 键鼠与触屏自动切换（`MobileInputPolicy`）与指针输入
+
+- **切换原则**：由 full compat 的 `MobileInputPolicy` / `MobileInputPolicyPatches` 按实际输入自动切换，不按设备连接切换、不新增设置/轮询/每帧扫描。真实硬件键首按、鼠标按键/滚轮或累计 4 逻辑像素净移动恢复 PC 交互；下一次手指按下恢复触屏设置。虚拟全键盘/IME、系统音量/Back 与手柄不得冒充实体键盘；浮动触屏鼠标经 `onSyntheticTouchMouseEvent()` 显式标 Touch，引擎仿真 `Device=-1` 同属触屏。实体 Escape 保留真实可重绑定按下/松开，Android Back 才走 cancel/pause。
+- **来源 ABI**：固定为 `GodotInputSourceHost` singleton + `android_input_source(int)`（`Unknown=0`、`Touch=1`、`HardwareMouse=2`、`HardwareKeyboard=3`、`Virtual=4`）。先 `Connect` 再 `bindInputSource(long)` 传 plugin 的 `GetInstanceId`；staged pooled runnable 携带 source/epoch，native 派发前在 Godot 主线程同步发边界，C# 先 flush 旧来源再更新。`NGame` Ready 后通过 root 最后一个 sibling 的 plain Node + GDScript `_input` 信号先于游戏/GUI 观察（不得依赖无胶水的 C# 节点 override，不得用 UI 线程瞬时全局 bool 推测来源）。
+- **手势锁与 Reset 区分**：
+  - 已按下指针手势锁定策略，待相关触点/仿真鼠标/多按钮全松开且 GUI 收尾后才提交待切换；竞争来源的指针流与残余释放必须吞掉，键盘热键仍传递。
+  - 切换后调五组 consumer 的 `ResetForInputModeChange()` 清 pin/hover、pending 奖励/购买与 tooltip 旧 timer，不自动执行行为、不取消原版已开始的 cardplay。pause/focus epoch 丢弃旧队列但保留原池回收，恢复自动投递 `Unknown`。
+  - **手牌预览区分两类 reset**：`ResetForInputModeChange()` 保留普通 hover 重算（含设置热关闭）；`ResetForFocusLoss()` 供暂停/失焦、Detach 与 `Unknown` 重置，只释放 pin/suppressed holder/hitbox 焦点并 hover-off，**不读旧鼠标坐标重建 hover**，不取消已开始的 cardplay。`NativeSourceChanged(Unknown)` 仍按旧来源 `Input.FlushBufferedEvents()`，但让生命周期清理优先于待提交模式切换，不得在 `Reset()` 前触发 hover 恢复。
+  - 模式切换/暂停/失焦/Detach 同时清理 `AndroidInputCompatPatches` 的两指触点/次指吞噬集合，并用 generation 失效已排队 inspect；Android Back 平台判断必须接受 `OS.GetName()=="Android"`（不单靠 PC PCK 可能缺的 mobile feature）。
+- **鼠标瞄准光标恢复（`TouchInputPatches`）**：在 `NTargetingArrow.StopDrawing()` 及该类型自己声明的 `_ExitTree()` 后处理：仅在原版鼠标瞄准从 `Hidden` 恢复到 `Visible` 的边界失效 `NCursorManager._lastSetCursor` 并调原版 `UpdateCursor()`（修 Godot 4.5.1 Android 同 shape 恢复仍不可见的问题）。不改 MouseMode/native runtime/不做逐帧刷新；触屏/手柄/主动隐藏/仍 Hidden 或 Captured 不强显；旧 target 未自己声明 `_ExitTree()` 时跳过，**禁止** patch 继承的 Godot 方法。
+- **回归**：`port-mod/tests/MobileInputPolicy.Tests`、`port-mod/tests/MobileHotPath.Tests`（默认与 `-p:LegacyIntent=true`，含 `NativeSourceChanged()` 与光标路径）、`tools/android/test-godot-input-pool.sh`、`GodotInputSourceHostTest`（宿主测试不代替蓝牙/USB 键鼠与真机 vivo/Vulkan 验证）。
+
+## 2. 移动端 UI、布局、表情、Tooltip 与快速重开补丁
+
+- **字体 Fallback（`AndroidFontCoveragePatches`）**：`NGame._Ready` 后通过原版 `FontManager` 追加游戏自带本地化字体，并覆盖独立 Window/PopupMenu 主题字体（含 `OptionButton.GetPopup()` 下拉项与分隔行，修三星 ROM 中文方框）。后续节点仅走 `SceneTree.NodeAdded`，**禁止**在热 `Node.AddChild` 加递归扫描，不打重复 CJK 字体进 overlay。
+- **字体缩放（`AndroidFontSizeScaler`）**：固定缓存 `StringName` 元数据键，默认 100% 不加无用 override，相同值不重写；保留字号基准/恢复/自动字号/语言 fallback。
+- **移动端表情入口（`MobileReactionButtonPatches` & `MobileReactionSurfaceTracker`）**：
+  - 平台判断同时接受 `OS.HasFeature("mobile")` 与 `OS.GetName()=="Android"`。
+  - 因 `STS2Mobile.csproj` 用普通 `Microsoft.NET.Sdk` 无自定义节点虚回调胶水，动态按钮必须显式连接 `Control.gui_input`、原生 `Timer.timeout`，并由 `NGame._Input` postfix 转交拖动与释放，**禁止**依赖 C# `_GuiInput`/`_Input`/`_Process` override。
+  - 坐标严禁混算：按钮中心用 `GetGlobalTransformWithCanvas()`；轮盘把目标中心逆变换到父 CanvasItem 修正 `Position`；发送时先逆变换到 `NReactionContainer` control-space 再调原版 `DoLocalReaction`（不新增 Android 私有网络消息）。首次显示捕获八项实时中性 `Position`/尺寸/anchor/默认颜色并写回 `_defaultPosition`，显隐终止旧 tween 立即复位，保留 25px 径向选中动画。
+  - 监听 `NReactionContainer.InitializeNetworking()`/`DeinitializeNetworking()`；`MobileReactionSurfaceTracker` 仅在按钮生命周期初建一次大厅/等待控件索引，之后由 `SceneTree.NodeAdded`/`NodeRemoved` 增量维护（初次用 `GetChildCount`/`GetChild` + 缓存 `StringName`，**禁止** 250ms 递归扫描或 `GetChildren()` 分配）；禁用 `show_mobile_emoji_button`/非 mobile/退出树清引用并停止追踪。回归：`port-mod/tests/MobileReactionButton.Tests/MobileReactionButton.Tests.csproj`。
+- **Tooltip（`MobileTooltipPatches`）**：`mobile_tooltip_mode=immediate`（默认）/`long_press`（~1 秒）/`hidden`。默认模式在逐帧追踪前返回，长按用弱引用，详情祖先分类在 owner 退树后失效，显示切换按 owner/tip 身份幂等；原版按压期频繁 `Clear()`/重建时保留当前 owner 与计时；切 hidden/long_press 立即清已有普通 hover tooltip；显式详情页豁免。
+- **意图动画（`IntentAnimationPatches`）**：Harmony 字段注入，优先复用原版帧列表，旧 API 仅惰性缓存当前实例当前动画；不改 24 FPS/浮动效果、不把纹理缓存永久静态化。
+- **快速重开（`QuickRestartPatches`）**：等待当前 run save，淡出后调原版恢复入口（`SetUpSavedSinglePlayer()` / v0.107.0+ `SetUpSavedSingleplayer()`，返回 `Task` 时 await）完整初始化 `NetService`/`MapSelectionSynchronizer` 等再 `NGame.LoadRun()`；淡出后失败尝试 `FadeIn()` 防黑屏。
+- **商店布局与确认（`MerchantLayoutPatches` / `MerchantSelectionConfirmationPatches`）**：打开动画按商品面板 `AnchorTop` 与商店当前 Control 高度插值锚点偏移，**禁止**用根窗口 `ContentScaleSize.Y` 或恢复固定绝对 Y；v0.113+ 沿用可取消 tween 等待，确认按钮仅在商店打开可操作且在树中时提交，同商店 `OnSelected()` Task 完成前阻断再提交（关重开或输入模式切换不解除）。回归：`MobileHotPath.Tests -- --merchant-only`（`MerchantV113=true` 与旧版形状）。
+- **低游戏缩放修正（`BackdropLayoutPatches` / `CardViewLayoutPatches`）**：横屏 `global_scale < 1` 时主菜单/选角/先古按原版窗口回调后的逻辑可见区域等比覆盖，只变换背景层（切角色沿用同动画父层，不改根窗口/对话选项/全局触控）；牌组/选牌/图鉴返回按钮沿用父容器底边，单卡详情缓存及动画以当前中心定位，不移动已锚定的“查看升级”。回归：`FramePreparation.Tests`。
+
+## 3. 预加载、热身、VFX 池与资源生命周期
+
+- **同步启动预热与帧预算**：
+  - 启动预热已回退为同步逻辑（已删除 `AndroidResourcePreloader.cs`），通用/主菜单与学习/实战补全资源在 Godot 主线程用 `ResourceLoader.Load`，每 8 项（含缓存命中）让一帧；VFX 同步加载/实例化/释放并逐项让帧；**禁止**加 `Task.Run` 场景操作。
+  - 游戏过程中原版 `AssetLoadingSession` 由 `RuntimeAssetLoadingPatches` 自持约 2ms 协作时间预算（各阶段最多 8 项），不伪造空队列、不改错误处理/在途上限/VFX 串行语义。
+- **开关协议（`LifecycleAndPerformancePatches`）**：
+  - 默认开启：`preload_enabled=true`（总开关不改写细分项；关预加载时只在 `PreloadManager.LoadAssets` 拦截返回空完成态 session，**不能**跳过外层 `LoadAssetSets` 淘汰）、`preload_startup_common_enabled=true`、`preload_startup_main_menu_enabled=true`、`preload_runtime_enabled=true`、`preload_protect_warm_cache_enabled=true`（过滤 `AssetCache.UnloadAssets`/`UnloadMissedCacheAssets`，卡牌 banner/frame 与 blur/mask `ShaderMaterial` 额外固定 pin）、`preload_learned_assets_enabled=true`。
+  - 默认关闭：`preload_menu_hotspots_enabled`、`preload_vfx_mode=off`、`preload_vfx_tree_warmup_enabled`（`scope=safe|all`，`safe` 含 `vfx_shiv_throw`/dagger，小刀/匕首至少跑 12 帧覆盖 ~0.15s impact，`all` 遍历 `res://scenes/vfx/**/*.tscn` 填充 `<files>/shader_cache/**.cache`）、`preload_vfx_retain_cache_enabled`、`preload_combat_animation_warmup_mode=off`（`off/safe/all`）、`preload_combat_hit_effect_warmup_enabled`（0 音量触发受击 FMOD 加载 sample data，日志输出 `hit_effects`/`hit_audio`）、`preload_combat_code_enabled`、`preload_shader_mode=off`、`preload_gameplay_assets_enabled`、`preload_render_warmup_enabled`。摘要日志区分 `resource_only`/`tree_warmed`/`tree_ineligible`/`tree_failed`；隐藏诊断字段：`preload_debug_enabled`。
+  - **学习缓存（`LearnedWarmAssetStore`）**：写入 `<files>/launcher/preload-learned-assets.json` schema 2 单一快照，最多 512 条，绑定 profile/game/mod 路径、游戏与 compat MVID、已加载 MOD 顺序/版本与文件长度/mtime，同目录临时文件原子替换；上下文不符重新学习。
+- **VFX 池（`CombatVfxPoolPatches`）**：
+  - 仅当前战斗房间正常播放结束的原版白名单：伤害数字(16)/命中火花(8)/小刀(8)/大斩击 `NBigSlashVfx`(2)/火焰爆发 `NFireBurstVfx`(2)；超额照常创建，不扩通用白名单、不自动枚举其他 VFX、不接管卡牌/角色/Spine/AnimationPlayer/启动预热备件。
+  - 租约靠原版 async `ExecutionContext` 隔离（旧 continuation 不释放新租用）；外部移除走原版销毁，离房释全部空闲；带未知子脚本或其他 Harmony owner 改工厂/生命周期/tint 时 opt-out；小刀材质每实例独立，斩击/火焰维持 `SelfModulate`；归还停发射关旧 CTS，重租复位视觉后重 Ready/Restart/新 CTS。Godot `StringName` 必须到 `NGame` Ready 后创建。
+- **战斗动画副本预热（`CombatAnimationWarmupPatches` / `SpineWarmupPreview`）**：
+  - 逐角色构造新原生 `SpineSprite`（共享只读 skeleton data/material，复制 skin attachment map 与渲染属性），在临时全屏遮罩后采样（`all` 每角色上限 128 项）；**禁止** `Duplicate()` 后剥离子树，清理只释预览根节点；所有 native 调用与专属 binding 释放在主线程，借用 binding 不得 Dispose，`TreeExiting` 先释专属 binding 并拒后续采样；**禁止**调活体 `SetAnimationTrigger()` 或修改活体状态；缺 Spine 合约跳过不回落活体。
+  - 回归：`port-mod/tests/SpineWarmup.Tests/run-native.sh`（Godot 4.5.1 .NET + .NET 9 + Spine 4.2 GDExtension，真实 OpenGL/Xvfb）。
+- **实验性离树绘制替身预热（`RenderReplicaWarmup` / `RenderWarmupPatches`）**：
+  - 开关 `preload_render_warmup_enabled=false` 只依赖 `preload_enabled`，不隐式互锁其他项。
+  - 从离树静态 VFX 与当前战斗只读抽纯原生替身，每批最多 8 项在不透明遮罩后真实绘制；源节点不进树、不改活体、不复制脚本；材质与采样器继承止于非 CanvasItem、CanvasLayer 与 top-level 边界，隔离 `GPUParticles2D` 默认 3D process material 归一化；保留进程级渲染资源 pin，跳过骨骼/未知几何；日志提交/post-draw 不得报告为 GPU 完成或缓存落盘。
+- **资源生命周期纵深防护**：
+  - `AndroidAssetCacheLifecyclePatches`：后置拦截私有 `AssetCache.RemoveAndGetResource()` 返回值，保留原版索引移除与 missed set 清理，阻止 `UnloadAssets`/`UnloadMissedCacheAssets` 显式 `Dispose()`，让无引用对象交 Godot `RefCounted`/GC 自然释放；不改变预加载范围或 512 上限。
+  - `UiScalePatches`：静态缩放订阅在 `TreeExiting` 立即退订、重进树恢复、重复 Ready 不重复订阅；不得为掩盖滞留恢复全局强 Dispose。
+  - `AndroidParticlePreprocessPatches`：仅战斗背景/先古初始化后遍历已知瀑布巨人与欧罗巴斯背景，缩短标准材质、非 burst/one-shot/trail/sub-emitter 持续环境粒子超过两周期的 preprocess（保留至少一周期与原相位），不全局 patch 粒子。回归：`port-mod/tools/test-resource-safety.sh`。
+  - `TransitionMaterialPatches`（复制 `NTransition` fade/fight `ShaderMaterial`）与 `MapDrawingSceneCachePatches`（`v0.107.0-beta`/`v0.107.1`/`v0.108.0` 自持 `map_line_draw`/`map_line_erase` 的 `PackedScene`）作为 owner 纵深防护保留。
+- **`FramePreparation.Tests` 回归注意**：使用官方 Godot 4.5.1 .NET 真实 renderer（RenderWarmup/GLES 像素/CrystalSphere/Particles 检查**不能**用 `--headless`，无显示器用 Xvfb/Mesa）；Linux Ekyso Harmony 需 `LD_PRELOAD=libgcc_s.so.1`；`STS2_FRAME_REFERENCE_DLLS` 可传分号分隔原版 DLL 仅做只读 Cecil 合约检查；v0.113+ 宝箱/渲染加 `-p:Sts2Target1130=true -p:TreasureHolderLayoutShape=true`（普通旧形状仍须通过）。
+
+## 4. Shader 兼容与 Maleoon 降级（`ShaderCompatibilityPatches`）
+
+- 仅在 `shader_compatibility_mode` 开启时生效：`NGame._Ready` 后按开关订阅单节点 `SceneTree.NodeAdded`，同批节点在父子 `_Ready` 栈结束后的 idle 回调合并处理；关闭退订清队列；设置变更由 canonical display apply、游戏内开关、DevTools apply 同步刷新；**禁止**恢复 `Node.AddChild`/`AddChildSafely` 双重递归扫描（仅初始/启用允许一次遍历）。
+- 独立 shader 按 `res://` 精确路径替换，内嵌 VisualShader 按审计代码 SHA-256 且限定 `res://scenes/`、`res://images/`、`res://shaders/`（`res://mods/`、`res://user/` 不命中）；原版材质不原地修改，每节点副本隔离；**明确排除** `canvas_group_mask_blur.gdshader`（古卡遮罩）与 Spine material slot。
+- 非 v113 target 同步修 `NMainMenu`、`NEpochSlot`、`NRadialBlurVfx` 缓存材质及 `NCard.Reload` 赋值边界（v113 保留原版 atlas-aware `uv_region/radius_scale` blur）。
+- `NCrystalSphereMask` 必须在 deferred `NodeAdded` 中沿用 `ReplaceCachedField` 同时重绑 `_material` 缓存与自身 `Material`（否则 `_Process`/`UpdateMat` 继续写旧材质致已揭示内容仍被遮挡）。回归：`FramePreparation.Tests/Main.CrystalSphere.cs`。
+- **Maleoon 回能火星降级**：同受 `shader_compatibility_mode` 控制，**仅限** Android + `RenderingServer.GetCurrentRenderingMethod()==gl_compatibility` + adapter 含 `Maleoon`。在 `NEnergyCounter.Create()` 返回首次进树前按原版铁甲能量计/front/embers 完整场景路径/内嵌材质/one-shot/无自定义脚本核对，只浅复制该发射器的 `ParticleProcessMaterial` 关 `TurbulenceEnabled`；禁止原地改共享材质、深复制曲线/纹理、全局关 turbulence 或停用 VFX；Vulkan/非 Maleoon/MOD 场景/offline bootstrap 不应用。回归：`FramePreparation.Tests/Main.Particles.cs`（桌面 OpenGL 不代替 Maleoon 真机验证）。
+
+## 5. Android 音频约束
+
+- **FMOD 2.03.06 三件套**：core、Studio 与 Godot release 桥必须作为配套单元同步（构建前 SHA 校验，拒绝 2.02 或混搭，移除依赖未打包 `libfmodL` 的旧 debug 桥）。
+- **JNI 合约（`tools/android/fmod-shim/org/fmod/FMOD.java`）**：同时提供 `getDevices(int)` 与旧 `getAudioDevices(int)`，一致过滤 remote-submix（type 25）；USB/蓝牙/有线输出增删须**同时**通知 `SetOutputEnumerationChanged` 与 `OutputAAudioHeadphonesChanged`（输入通知失败不挡输出通知）；保留默认媒体路由，不强扬声器、不启通话 SCO；BLE/助听禁用低延迟；重复 `FMOD.init` 幂等，close 后旧 callback 不影响新会话。
+- **`audio_compatibility_mode`**：`GodotApp.onCreate()` 在 native FMOD 初始化前读当前 profile settings 写入 shim；开启后 `supportsAAudio()`/`supportsLowLatency()` 返 `false`，需重启生效，不控制后台静音。
+- **后台静音（`AndroidAudioLifecyclePatches`）**：独立注册，`NGame._Ready` 后仅 patch 原版 `NMuteInBackgroundHandler` 自己声明的 `_Notification`（不得提前 patch 继承的 `_Ready/_Process`）。按 `PrefsSave.MuteInBackground` 立即设 FMOD/Godot 音量并调 `FmodServer.update()` 提交命令（不依赖停帧后无法完成的 Tween/deferred）；仅 application resumed + application focused + window focused 全满足才恢复最新 `SettingsSave.VolumeMaster`。不改用户音量、不恢复固定音量、不手调 `GodotLib` 焦点、不重建 viewport；offline bootstrap 不含此 patch。回归：`port-mod/tests/AndroidAudioLifecycle.Tests`（`HarmonyReferenceDir` 指向 `android/assets/dotnet_bcl`）。
+
+## 6. 窗口显示与生命周期硬约束
+
+- **唯一写入者（`DisplaySettingsPatches`）**：根 Window 的 `ContentScaleMode`/`ContentScaleAspect`/`ContentScaleSize` 唯一写入者，始终 `CanvasItems`；逻辑 owner 优先级 `PortraitCompat > FixedAspect > UiScaleAuto`。仅显式 `android_screen_rotation_mode=portrait` 启用 `PortraitCompat`（`Expand`、1080 宽按 native 短/长边算高，不改写画面比例与 `user://ui_scale.cfg`）。owner 必须在任何 Window setter 前发布，setter compare-before-set，保留 `_isApplyingDisplaySettings` 重入保护与 single-flight deferred 队列；**禁止**其他 patch 直接写 `ContentScale*`。
+- **动态渲染分辨率（`fullscreen_render_size`）**：不接管逻辑 `ContentScale`。所有高层 `CanvasItems` setter 完成后，从 `GetVisibleRect().Size × abs(GetStretchTransform().Scale)` 重算 native attachment `A`，按 uniform Expand 换算同比例实际目标 `R`（自定义边长上限 `max(4096, native 长边)`），再且只再调 `RenderingServer.ViewportSetRenderDirectToScreen(false)`、`ViewportSetSize(R)` 与 renderer-side `ViewportSetGlobalCanvasTransform` 补偿；**禁止**写 `window.GlobalCanvasTransform`。`0x0` 必须显式恢复 `A` 与原 server canvas transform。Window `SizeChanged`/resume/Ready/resume repair 后幂等重投（缓存仅用于日志，不跳过生命周期重投）。
+- **Java / Surface 隔离红线**：Java **禁止**传 `--resolution`，**禁止**调 `SurfaceHolder.setFixedSize()`、`DisplayServer.WindowSetSize()`、`ViewportAttachToScreen()` 或 `GodotLib.focusin/focusout`。`global_scale` 独立为 `ContentScaleFactor`，`ui_font_scale_percent` 独立。
+- **`UiScalePatches` 与 `NGame._Notification`**：`UiScalePatches` 只供 `UiScaleAuto` 目标 Size，`NGlobalUi.OnWindowChange`/`NMainMenu.OnWindowChange` prefix 只抑争写并请一次 deferred 重算。`NGame._Notification` 显示路径仅响应 `NotificationApplicationResumed`（**禁止**把 `NotificationWMWindowFocusIn`/`NotificationApplicationFocusIn` 加回同步 viewport 重建），`ApplyRuntimeDisplaySettings()` 只允许一次 `NGame.ApplySyncSetting()`，每个 resume generation 最多 compare-before-set 修复一次并只读终检，禁止循环重建 viewport。

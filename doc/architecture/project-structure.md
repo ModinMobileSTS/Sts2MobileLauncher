@@ -13,7 +13,7 @@
 
 ```text
 s2_re/
-  AGENTS.md                        # 编码代理/维护者专用操作约定，不是用户手册
+  AGENTS.md                        # 编码代理/维护者全局总纲与文档路由，不是用户手册
   README.md                        # 普通开发/测试入口与用户可见说明
   LICENSE                          # 本仓库原创代码 MIT License
   THIRD_PARTY_LICENSES.md          # 第三方来源与许可证摘要
@@ -30,7 +30,7 @@ s2_re/
   tools/debug/                     # ADB 自动化调试、安装、导入、启动、日志/性能采集脚本
   tools/deps/                      # GitHub 外部参考项目清单与自动准备脚本
   tools/git/                       # 父仓库/submodule HEAD 巡检
-  doc/                             # 公开项目文档入口
+  doc/                             # 公开项目文档入口（doc/agent/ 为代理专题护栏）
   dist/                            # 本地构建输出，gitignore
   .agent/                          # agent 临时计划/报告/工作树/参考 clone/changelog/历史备份，gitignore，不追踪
     agent-docs/changelog/          # agent-only changelog，不提交
@@ -191,6 +191,6 @@ Steam 认证状态另存于 Android 加密偏好 `sts2_steam_auth`，不作为�
 
 允许提交但需区分用途：
 
-- `AGENTS.md`：编码代理/维护者专用操作约定，帮助后续自动化维护；用户可见说明仍应沉淀到 `README.md` / `doc/`。
+- `AGENTS.md` 与 `doc/agent/`：编码代理/维护者专用操作约定与专题护栏（根 `AGENTS.md` 保持精简总纲，子系统防回退约束放 `doc/agent/*.md`）；用户可见说明仍应沉淀到 `README.md` / `doc/`。
 - `doc/plan/`：长期设计计划或已落地方案的维护 checklist；一次性 agent 上下文/审查记录不要放入项目文档。
 - `.agent/agent-docs/changelog/`：agent 修改流水与验证记录，仅本地保存，不提交。
