@@ -509,6 +509,7 @@
     <string name="file_browser_sheet_copy">Copy</string>
     <string name="file_browser_sheet_rename">Rename</string>
     <string name="file_browser_sheet_export">Export</string>
+    <string name="file_browser_sheet_share">Share selected files</string>
     <string name="file_browser_sheet_delete">Delete</string>
     <string name="file_browser_sheet_copy_detail">Keep a copy ready to paste elsewhere</string>
     <string name="file_browser_sheet_import_detail">Choose one or more files with the system picker</string>
@@ -997,6 +998,10 @@
     <string name="launcher_startup_behavior_game_option">Launch Game directly</string>
     <string name="performance_overlay_title">Performance overlay</string>
     <string name="performance_overlay_hint">Applies next launch. Older compatibility packs may show the full overlay.</string>
+    <string name="performance_recording_switch">Performance recording</string>
+    <string name="performance_recording_hint">Record game frame intervals, render thread CPU time, memory and battery status locally. Each return to the game starts a new file. Keeps the latest 8 files. Turn off after testing.</string>
+    <string name="performance_recording_failed">Performance recording stopped. Check storage space and the recording folder.</string>
+    <string name="performance_recording_open_records">View performance records</string>
     <string name="performance_overlay_off">Off</string>
     <string name="performance_overlay_minimal">Minimal</string>
     <string name="performance_overlay_compact">Compact</string>

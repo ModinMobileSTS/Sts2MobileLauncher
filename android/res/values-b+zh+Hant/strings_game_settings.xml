@@ -509,6 +509,7 @@
     <string name="file_browser_sheet_copy">複製</string>
     <string name="file_browser_sheet_rename">重新命名</string>
     <string name="file_browser_sheet_export">匯出</string>
+    <string name="file_browser_sheet_share">分享所選檔案</string>
     <string name="file_browser_sheet_delete">刪除</string>
     <string name="file_browser_sheet_copy_detail">保留副本，可在其他目錄貼上</string>
     <string name="file_browser_sheet_import_detail">使用系統檔案選擇器選擇一個或多個檔案</string>
@@ -997,6 +998,10 @@
     <string name="launcher_startup_behavior_game_option">直接啟動遊戲</string>
     <string name="performance_overlay_title">效能面板</string>
     <string name="performance_overlay_hint">下次啟動生效。舊版相容包可能顯示完整面板。</string>
+    <string name="performance_recording_switch">效能記錄</string>
+    <string name="performance_recording_hint">記錄遊戲影格間隔、渲染執行緒 CPU 耗時、記憶體和電池狀態。僅儲存在本機，每次返回遊戲新建一份，保留最近 8 份。測試後請關閉。</string>
+    <string name="performance_recording_failed">效能記錄已停止，請檢查儲存空間及記錄目錄。</string>
+    <string name="performance_recording_open_records">檢視效能記錄</string>
     <string name="performance_overlay_off">關閉</string>
     <string name="performance_overlay_minimal">極簡</string>
     <string name="performance_overlay_compact">簡潔</string>

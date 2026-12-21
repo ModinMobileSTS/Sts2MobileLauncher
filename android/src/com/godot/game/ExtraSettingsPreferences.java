@@ -19,6 +19,7 @@ public final class ExtraSettingsPreferences {
 	private static final String KEY_LAUNCHER_STARTUP_BEHAVIOR = "launcher_startup_behavior";
 	private static final String KEY_BIONIC_STEAM_ID = "bionic_steam_approved_steamid_v1";
 	private static final String KEY_LOG_LEVEL = "log_level";
+	private static final String KEY_PERFORMANCE_RECORDING = "android_performance_recording_enabled";
 	private static final String KEY_DISPLAY_REFRESH_RATE_MODE = "android_display_refresh_rate_mode";
 	private static final String LEGACY_KEY_HIGH_REFRESH_RATE_ENABLED = "android_high_refresh_rate_enabled";
 
@@ -80,6 +81,15 @@ public final class ExtraSettingsPreferences {
 
 	public static void setLogLevel(Context context, String logLevel) {
 		getPreferences(context).edit().putString(KEY_LOG_LEVEL, logLevel).apply();
+	}
+
+	// Device diagnostics must not be enabled by importing a save or changing game profiles.
+	static boolean isPerformanceRecordingEnabled(Context context) {
+		return getPreferences(context).getBoolean(KEY_PERFORMANCE_RECORDING, false);
+	}
+
+	static void setPerformanceRecordingEnabled(Context context, boolean enabled) {
+		getPreferences(context).edit().putBoolean(KEY_PERFORMANCE_RECORDING, enabled).apply();
 	}
 
 	public static String getPerformanceOverlayMode(Context context) {

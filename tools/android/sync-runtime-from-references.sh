@@ -198,7 +198,9 @@ printf 'Staged FMOD 2.03.06 Android runtime from %s\n' "$FMOD_ANDROID_LIBS_DIR"
 
 # First validate the unchanged reference pair and patch the staged Java/BCL assets.
 # The local release engine and its exact GLThread handoff must be staged together.
-if [[ "$NATIVE_MODE" != template ]]; then
+if [[ "$NATIVE_MODE" == template ]]; then
+  python3 "$ROOT/tools/android/native/stage-runtime.py" template
+else
   python3 "$ROOT/tools/android/native/stage-runtime.py" "$STS2_NATIVE_ROOT/out" "$NATIVE_MODE"
 fi
 

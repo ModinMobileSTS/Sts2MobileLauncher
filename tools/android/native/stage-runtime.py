@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage the matching ARM64 binaries and GLThread handoff in the release AAR."""
+"""Instrument staged render loops and pair optional ARM64 binaries with their GLThread handoff."""
 import argparse
 from copy import copy
 import hashlib
@@ -57,11 +57,15 @@ def check_build(directory, libraries, recipe):
     check_manifest(directory / 'SHA256SUMS', directory, libraries)
 
 
-def patch_swap(source, work):
+def patch_swap(source, work, variant, custom):
     # Match the actual input-adapted template, not a recompiled Java engine.
     targets = {
         'org/godotengine/godot/GodotLib.class': '7c335a6e78ed0f24d0cab33832a1d91fe3cd1422727e2e09a1597d660994068f',
         'org/godotengine/godot/gl/GLSurfaceView$GLThread.class': 'ce593da3634675f1a035d5d749af863f5df5aafa946bbe2ce5aa98bbebdb3ad0',
+        'org/godotengine/godot/vulkan/VkRenderer.class': {
+            'release': '12f7dad198106fd4511bddc35d12c75452e13fb8ee31c3d7bcea8b03aefefe61',
+            'debug': '09cf17b8b85003c383f78cb8b96053c9e8fa85718b5ada06b180f5c454bcad83',
+        }[variant],
     }
     result = work / 'classes.jar'
     with zipfile.ZipFile(io.BytesIO(source)) as jar:
@@ -76,7 +80,7 @@ def patch_swap(source, work):
             files[entry].write_bytes(content)
         subprocess.run([Path(os.environ['JAVA_HOME']) / 'bin/java', '--add-exports',
                         'java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED',
-                        HERE / 'PatchGodotSwap.java', *files.values()], check=True)
+                        HERE / 'PatchGodotSwap.java', str(custom).lower(), *files.values()], check=True)
         with zipfile.ZipFile(result, 'w') as dst:
             for item in jar.infolist():
                 replacement = files.get(item.filename)
@@ -84,16 +88,18 @@ def patch_swap(source, work):
     return result
 
 
-def replace_engine(aar, engine, output, notices):
+def stage_aar(aar, variant, engine, output, notices):
     with zipfile.ZipFile(aar) as src, zipfile.ZipFile(output, 'w') as dst:
-        for name, sha in TEMPLATE.items():
+        for name, sha in (TEMPLATE.items() if engine else ()):
             with src.open(name) as lib:
                 if src.namelist().count(name) != 1 or digest(lib) != sha:
                     raise ValueError(f'Unsupported Android template: {name}')
         if src.namelist().count('classes.jar') != 1:
             raise ValueError('Expected one Godot classes.jar')
-        classes = patch_swap(src.read('classes.jar'), output.parent)
-        replacements = {'classes.jar': classes, 'jni/arm64-v8a/' + ENGINE: engine}
+        classes = patch_swap(src.read('classes.jar'), output.parent, variant, engine is not None)
+        replacements = {'classes.jar': classes}
+        if engine:
+            replacements['jni/arm64-v8a/' + ENGINE] = engine
         for item in src.infolist():
             replacement = replacements.get(item.filename)
             data = replacement.open('rb') if replacement else src.open(item)
@@ -104,6 +110,16 @@ def replace_engine(aar, engine, output, notices):
 
 
 def stage(out, mode):
+    for variant in ('debug', 'release'):
+        if variant == 'release' and mode != 'template':
+            continue
+        template = ANDROID / 'libs' / variant / f'godot-lib.template_{variant}.aar'
+        with tempfile.TemporaryDirectory(dir=template.parent) as tmp:
+            output = Path(tmp) / template.name
+            stage_aar(template, variant, None, output, {})
+            output.replace(template)
+    if mode == 'template':
+        return
     release = ANDROID / 'libs/release'
     aar = release / 'godot-lib.template_release.aar'
     if hashes(ANDROID / 'assets/dotnet_bcl', BCL) != BCL:
@@ -121,7 +137,7 @@ def stage(out, mode):
         notices['Mono-third-party.txt'] = root / 'runtime/THIRD-PARTY-NOTICES.TXT'
     with tempfile.TemporaryDirectory(dir=release) as tmp:
         work = Path(tmp)
-        replace_engine(aar, out / 'godot' / ENGINE, work / aar.name, notices)
+        stage_aar(aar, 'release', out / 'godot' / ENGINE, work / aar.name, notices)
         if mode == 'full':
             for lib in MONO:
                 shutil.copyfile(out / 'mono' / lib, work / lib)
@@ -134,7 +150,9 @@ def stage(out, mode):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('out', type=Path)
-    parser.add_argument('mode', choices=('godot', 'full'))
+    parser.add_argument('out', type=Path, nargs='?')
+    parser.add_argument('mode', choices=('template', 'godot', 'full'))
     args = parser.parse_args()
+    if args.mode != 'template' and args.out is None:
+        parser.error('custom runtime requires an output directory')
     stage(args.out, args.mode)

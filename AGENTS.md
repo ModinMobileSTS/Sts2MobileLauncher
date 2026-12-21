@@ -5,6 +5,8 @@
 
 ## 0. 总原则
 
+性能记录为设备偏好 `sts2_extra_settings.android_performance_recording_enabled`，默认关闭，不写入存档。`PatchGodotSwap.java` 只增强 staged AAR；核对 debug/release 的 GLThread 和 VkRenderer 摘要及调用点。普通模板同样采集游戏帧，但不能注入仅自编引擎支持的 JNI 限帧回调。GLES 只统计成功 swap，Vulkan 统计 step，二者都不是实际呈现或 GPU 完成时间。渲染线程不做文件 IO、统计排序或等待写盘，暂停即断开采样。只在用户分享时为选中接收方授予临时只读 URI。回归 `PerformanceRecordingSettingsTest` / `FileBrowserSelectionTest`，见[性能记录](doc/build/adb-automation-debugging.md#performance-recording)。
+
 `perf/android-120` 原生实验见 [构建说明](doc/build/building-and-packaging.md#native-perf)。在仓库外独立 checkout 构建，仅 `STS2_NATIVE_MODE=godot/full` 显式替换 release ARM64 工件；`template` 为默认和同签名回滚路径。必须先走引用库、输入补丁、MonoMod 安全校验，再按配方/整组 SHA 导入自编包；自编 Mono 不套用旧库二进制偏移或全局放宽访问检查。文件映射要求 publish 的 DLL 同目录写临时文件再 rename，禁止截断活动映射。核对 JNI、全套 Mono 组件、原版启动和同条件实战，不把 ABI 导出等同于 MOD 兼容。只提交构建脚本、补丁和说明，不提交仓库外源码/产物。
 
 原生 Godot 的着色器词法/重载表保持区分大小写、原重载顺序与 `dus_` 还原；不要跨材质保留失去引用的着色器。信号查询只遍历指定槽，返回的字典仍独立可变。GLES 只对整段重写的 2D 顶点更换存储；属性缓存单块最大 16 KiB，总数据上限 256 KiB，完整更新后才可按字节跳过相同写入。局部更新、销毁和同槽重建必须验证，不能凭指针或哈希判定内容一致。
@@ -26,7 +28,7 @@
 
 性能实验包用未压缩 DEX 换取可回收映射。`STS2_TARGET_1130` 的 `MapSegmentPatches` 仅对核对过的 MVID 优化重复段查找，保留原版遍历、比较与 RNG 顺序；第三方改动剪枝方法时回退，回归 `port-mod/tests/MapSegment.Tests`。`FloorParticlePatches` 只在 Android GLES 已核对的场景、shader 和材质开关上合并未启用的采样器，不修改共享资源或降低特效。两文件与 `FirstRunCodeWarmup` 一同加入 legacy 注入。存档代码预热仅能读取已冻结的 Json 选项，不主动冻结、不造存档、不绕过 MOD 注册。
 
-**`perf/android-120` 工作树特例（优先于下文主线默认值）**：只用 `com.megacrit.sts2re.perf` 和 matrix importer，不替换主线或内置商业游戏。新建设置 `fps_limit=120`、战斗代码预热默认开；静置 5 秒仅菜单/可操作地图临时降至 24。`IdleFramePacingPatches` / `IdleFramePacingPolicy` / `FirstRunCodeWarmup` 随 legacy 注入。首次菜单保留原版默认图集准备和缓存淘汰，只把 `Common` 加载交给主线程分批执行一次，不能再并发启动原版后台脚本加载；返回菜单与局内异步策略不变。菜单专用资源不再常驻；勿把旧版全 pin 和重复加载带回此分支。`tools/debug/benchmark-gameplay.sh` 只在 v0.115.0 双隔离测试配置中启动单独编译的 GameplayProbe；验收看 SurfaceView 实际 present、进程 RSS 和工作负载，不以面板 Hz 或充电电流推算游戏 FPS 或功耗。详见 `doc/build/adb-automation-debugging.md`。
+**`perf/android-120` 工作树特例（优先于下文主线默认值）**：独立测试用 `com.megacrit.sts2re.perf` 和 matrix importer，不将自动跑局指向主应用。仅按明确请求在临时打包目录套用主线包名、签名和发布配置生成本地覆盖版，不内置商业游戏。新建设置 `fps_limit=120`、战斗代码预热默认开；静置 5 秒仅菜单/可操作地图临时降至 24。`IdleFramePacingPatches` / `IdleFramePacingPolicy` / `FirstRunCodeWarmup` 随 legacy 注入。首次菜单保留原版默认图集准备和缓存淘汰，只把 `Common` 加载交给主线程分批执行一次，不能再并发启动原版后台脚本加载；返回菜单与局内异步策略不变。菜单专用资源不再常驻；勿把旧版全 pin 和重复加载带回此分支。`tools/debug/benchmark-gameplay.sh` 只在 v0.115.0 双隔离测试配置中启动单独编译的 GameplayProbe；验收看 SurfaceView 实际 present、进程 RSS 和工作负载，不以面板 Hz 或充电电流推算游戏 FPS 或功耗。详见 `doc/build/adb-automation-debugging.md`。
 
 `android_combat_render_scale_enabled` 默认开启，只有横屏、自动 `0x0` 和实际战斗同时满足时把 renderer 短边限制在 900，不改变 Window、输入、Surface、显式预设、特效或动画。结束、Reset 和离房按战斗归属恢复，resize/resume 重算。回归 `ScreenRotationSettingsTest`、`AndroidSettingsMerge.Tests`、`test-resource-safety.sh`。自编引擎保留原进树信号，额外按字体和大厅候选过滤；普通模板回退 `NodeAdded`。只缓存游戏脚本明确缺失的生命周期回调，保留原版富文本字号和效果更新。回归 `FramePreparation.Tests`、`MobileReactionButton.Tests`，并真机核对战斗开关两种状态、字色与动画。
 

@@ -16,7 +16,7 @@
   <img src="https://img.shields.io/badge/Godot-4.5_Mono-478CBF.svg" alt="Godot">
 </p>
 
-**性能测试分支**（`com.megacrit.sts2re.perf`）：可与原应用共存，需单独导入自有本体。用 `COMPAT_PACK_BUILD_MODE=matrix tools/package/build_importer_apk.sh` 构建并使用本地完整兼容包。新设置默认上限 120 FPS。自动分辨率下，横屏战斗时将内部渲染短边限制在 900 像素以内以减轻 GPU 负担，小字可能略软。可在「设置 → 画面 → 画面细项」关闭「降低战斗渲染分辨率」，或手动指定分辨率。特效、动画速度、竖屏和战斗外分辨率不变。主菜单和可选路线的地图静置 5 秒后可降至 24 FPS，输入时恢复原上限，不覆盖旧配置。支持的内核可以换出简中字体的冷数据，不降低文字质量。换出减少的是常驻量，并不删除数据。战斗代码预热将部分首用编译开销移到启动阶段，可在「系统 → 预加载」关闭。120 Hz 和帧率上限不是实测帧率保证。[真机复测](doc/build/adb-automation-debugging.md#gameplay-benchmark)。
+**性能测试分支**（`com.megacrit.sts2re.perf`）：可与原应用共存，需单独导入自有本体。用 `COMPAT_PACK_BUILD_MODE=matrix tools/package/build_importer_apk.sh` 构建并使用本地完整兼容包。新设置默认上限 120 FPS。自动分辨率下，横屏战斗时将内部渲染短边限制在 900 像素以内以减轻 GPU 负担，小字可能略软。可在「设置 → 画面 → 画面细项」关闭「降低战斗渲染分辨率」，或手动指定分辨率。特效、动画速度、竖屏和战斗外分辨率不变。主菜单和可选路线的地图静置 5 秒后可降至 24 FPS，输入时恢复原上限，不覆盖旧配置。支持的内核可以换出简中字体的冷数据，不降低文字质量。换出减少的是常驻量，并不删除数据。战斗代码预热将部分首用编译开销移到启动阶段，可在「系统 → 预加载」关闭。跨设备排查时，在「设置 → 系统」开启默认关闭的「性能记录」，复现后返回设置关闭开关，点「查看性能记录」，从最新 JSONL 文件右侧菜单导出或分享。[记录](doc/build/adb-automation-debugging.md#performance-recording)包含游戏渲染帧间隔、线程 CPU 耗时、内存、电池与温度状态，测的是 EGL 交换返回或 Vulkan 引擎步进，不是屏幕实际呈现。120 Hz 和帧率上限不是实测帧率保证。[真机复测](doc/build/adb-automation-debugging.md#gameplay-benchmark)。
 
 ## 应用截图
 

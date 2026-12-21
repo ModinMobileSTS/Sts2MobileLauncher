@@ -91,6 +91,7 @@ public class GodotApp extends GodotActivity {
 	private final HighRefreshRateController highRefreshRateController = new HighRefreshRateController();
 	private FloatingMouseInputController floatingMouseInputController;
 	private BuiltinKeyboardController builtinKeyboardController;
+	private PerformanceRecorder performanceRecorder;
 	private GodotKeyboardHost keyboardHostPlugin;
 	private GodotInputSourceHost inputSourceHostPlugin;
 	private BionicSteam bionicSteam;
@@ -685,6 +686,9 @@ public class GodotApp extends GodotActivity {
 		currentInstance = this;
 		currentResumed = true;
 		currentWindowFocused = hasWindowFocus();
+		if (performanceRecorder == null) {
+			performanceRecorder = PerformanceRecorder.startIfEnabled(this);
+		}
 		highRefreshRateController.onResumed(this, getGodot(), currentWindowFocused);
 		applyConfiguredScreenOrientation();
 		updateWindowAppearance.run();
@@ -712,6 +716,10 @@ public class GodotApp extends GodotActivity {
 		disableOrientationEventListener();
 		currentResumed = false;
 		currentWindowFocused = false;
+		if (performanceRecorder != null) {
+			performanceRecorder.stop();
+			performanceRecorder = null;
+		}
 		highRefreshRateController.onPaused(this);
 		if (floatingMouseInputController != null) {
 			floatingMouseInputController.onPause();
@@ -1001,6 +1009,10 @@ public class GodotApp extends GodotActivity {
 		if (floatingMouseInputController != null) {
 			floatingMouseInputController.detach();
 			floatingMouseInputController = null;
+		}
+		if (performanceRecorder != null) {
+			performanceRecorder.stop();
+			performanceRecorder = null;
 		}
 		disableOrientationEventListener();
 		currentResumed = false;

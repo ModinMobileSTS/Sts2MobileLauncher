@@ -675,6 +675,13 @@ public final class SettingsPage {
 			context.getString(R.string.performance_overlay_full)),
 			findStringIndex(PERFORMANCE_OVERLAY_VALUES, repository.getPerformanceOverlayMode(settings)),
 			position -> repository.savePerformanceOverlayMode(PERFORMANCE_OVERLAY_VALUES[position]));
+		MaterialSwitch recording = addSwitchRow(content, R.drawable.ic_speed_24, R.string.performance_recording_switch,
+			R.string.performance_recording_hint, ExtraSettingsPreferences.isPerformanceRecordingEnabled(context));
+		recording.setContentDescription(context.getString(R.string.performance_recording_switch));
+		recording.setOnCheckedChangeListener((button, checked) -> ExtraSettingsPreferences.setPerformanceRecordingEnabled(context, checked));
+		MaterialButton performanceRecords = ExtraSettingsUi.outlineButton(context, R.string.performance_recording_open_records, R.drawable.ic_folder_24);
+		performanceRecords.setOnClickListener(v -> actions.openPerformanceRecords());
+		ExtraSettingsUi.addSmallSpacing(content, performanceRecords);
 		addSwitchDetailsRow(content, R.drawable.ic_bolt_24, R.string.preload_switch, R.string.preload_hint, settings.optBoolean("preload_enabled", true), checked -> repository.saveSetting(root -> root.put("preload_enabled", checked)), this::showPreloadAdvancedBottomSheet);
 		addSpinnerRow(content, R.drawable.ic_high_quality_24, R.string.display_refresh_rate_title, buildDisplayRefreshRateLabels(), findStringIndex(DISPLAY_REFRESH_RATE_VALUES, repository.getDisplayRefreshRateMode(settings)), position -> repository.saveDisplayRefreshRateMode(DISPLAY_REFRESH_RATE_VALUES[position]));
 		addSwitchRow(content, R.drawable.ic_ms_tune_24, R.string.in_game_overlay_switch, R.string.in_game_overlay_hint, settings.optBoolean(ExtraSettingsRepository.KEY_IN_GAME_OVERLAY_ENABLED, false), checked -> repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_IN_GAME_OVERLAY_ENABLED, checked)));
