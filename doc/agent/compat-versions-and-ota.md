@@ -23,7 +23,7 @@
 
 ### 版本基线与差异备忘
 
-- **当前内置基线**：默认官方内置 full family 为 `v0.8.1`（revision 801，12 个 target，pin 在 `tools/android/bundled-compat-release.json`）；本地 `matrix` 使用 `0.8.1-dev.1`（不声明 revision）构建 12 个 active target。
+- **当前内置基线**：默认官方内置 full family 为 `v0.8.1`（revision 801，12 个 target，pin 在 `tools/android/bundled-compat-release.json`）；本地 `matrix` 使用 `0.8.2-dev.1`（不声明 revision）构建 12 个 active target。
 - **原版引用目录要求**：每个 `STS2_ORIGINAL_*_REFERENCE_DIR` 需包含 `sts2.dll`、`GodotSharp.dll`、`0Harmony.dll`。`NetErrorInfo` 的异步建房结果还需要原版 `Steamworks.NET.dll` 枚举布局，统一由 `Directory.Build.targets` 引用而不复制；Steam 离线回归所有 target 使用完整的同版 Windows PC 引用，不能用仅三件套的精简 GDRE 目录。
 - **`v0.109.x`**：`v0.109.0` target id 为兼容既有 profile 保持不变，同一 variant 支持 v0.109.0/v0.109.1 并显示为 v0.109.x。
 - **`v0.110.x`**：v0.110.0 因输入、联机协议、存档与玩法 API 变化使用独立 `v0.110.0` target；v0.110.1 与其托管 API/compat IL 等价，共享该 target。v0.110.0 / v0.110.1 DLL SHA 分别为 `7a259236...` / `7c446efa...`。

@@ -44,7 +44,7 @@
   - `WelcomeSetupPage`：首次向导。
   - `GamePage` / `SettingsPage` / `ModsPage` / `GameVersionManagerPage`：主页/设置/MOD/版本与兼容包管理。
   - `GamePage`：MD3 深色仪表盘（顶部 Steam chip、渐变 hero 启动卡/空状态卡、MOD/存档状态卡、4 列维护/高级工具，其中高级工具入口打开“启动配置”而非全局兼容包）。
-  - `SettingsPage`：顶部“画面 / 操作 / 存档 / 系统”分段切换，下拉改为 BottomSheet 单选；首次/默认推荐图形设置为 OpenGL ES、`msaa=0`、`vsync=off`、`android_screen_rotation_mode=user_landscape`（`android_flip_screen_180` 仅兼容同步）。
+  - `SettingsPage`：顶部“画面 / 操作 / 存档 / 系统”分段切换，下拉改为 BottomSheet 单选；首次/默认推荐图形设置为 OpenGL ES、`msaa=0`、`vsync=off`、`android_screen_rotation_mode=user_landscape`（`android_flip_screen_180` 仅兼容同步）；新建配置在支持高刷（> 60 Hz）的设备默认 `fps_limit=120`，否则 `60`。系统分区默认开启 `android_low_level_optimization_enabled` 及其四个细项（`gles`/`combat_code`/`vfx`/`learning`），并提供默认关闭的独立「降低战斗渲染分辨率」开关与比例选择（`android_combat_render_scale_enabled=false`、`android_combat_render_scale_percent=80`）、默认关闭的设备偏好「性能记录」（`sts2_extra_settings.android_performance_recording_enabled`，不写入存档）。
   - `ModsPage`：MOD 总开关、搜索框、横向滚动 Chip（Nexus 入口当前隐藏）、折叠卡片与本地备注显示名（只用于 UI）、自动依赖/版本/文件与平面 `mod_list` 顺序告警（可一键按 `ModManager.SortModList` 重写）、纯展示分组（仅存 `sts2_mod_profiles`，不移动真实文件、不参与加载顺序，旧 `.sts2_mod_group` 仅兼容读取）。
   - **MOD 搜索快照性能护栏**：搜索快照包含归一化搜索文本、manifest mtime、展示分组与保存顺序 rank；**禁止**每次输入重算依赖告警、读文件时间或扫描分组目录；拖拽同步内存顺序/分组并失效旧扫描。
 - **文件浏览器与日志查看器（`FileBrowserActivity` / `LogViewerActivity` / `LogFileViewerActivity`）**：
@@ -88,6 +88,7 @@
 ### 4.3 `settings.save` 协议与启动主路径
 
 - **Android-only key 维护协议**：改动 `settings.save` 的 Android-only key 须同步 `ExtraSettingsRepository`、页面 UI、`AndroidSettingsMerge`、`AndroidSettingsBridge`（或 `GodotApp.getCommandLine()`）及对应 patches，并记入 `.agent/agent-docs/changelog/`。`log_level`、`android_performance_overlay_mode`、`android_display_refresh_rate_mode` 额外同步到 SharedPreferences 防游戏保存时丢失；旧布尔值只在读旧配置时迁移，不双写旧 key。`<files>/default/<account>` 多账号/自定义 platform player id 改动需同时核对 Java 与兼容 MOD。
+- **性能记录（`PerformanceRecorder` & `sts2_frame_trace`）**：设备级偏好 `sts2_extra_settings.android_performance_recording_enabled`（默认关，不写入存档）；渲染线程不做文件 IO、统计排序或等待写盘，暂停即断开采样；只在用户分享时为选中接收方授予临时只读 URI。回归：`PerformanceRecordingSettingsTest`、`FileBrowserSelectionTest`、`OptimizationSettingsTest`。
 - **`AndroidSettingsBridge` 缓存**：以不可变快照支持安全 `JsonElement` 生命周期，metadata 检查间隔 250ms；`InvalidateCache` 必须绕过间隔与相同 metadata，前台恢复/热设置失效入口不可删。
 - **启动主路径**：
   1. `GameSettingsActivity.launchGame()` 检查当前 profile payload 就绪（缺失不 fallback 到 `<files>/game/`）。

@@ -19,7 +19,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(manifest = Config.NONE, application = Application.class, sdk = 35)
+@Config(manifest = Config.NONE, application = Application.class, sdk = 35, shadows = AndroidLinuxTestShadow.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class LogViewportCanvasTest {
 	@Test public void horizontalScrollProbeStillConstrainsChineseTextToViewport() {

@@ -58,6 +58,20 @@ public final class ExtraSettingsRepository {
 	public static final String DISPLAY_REFRESH_RATE_60HZ = "60hz";
 	public static final String DISPLAY_REFRESH_RATE_SYSTEM = "system";
 	public static final String KEY_SCREEN_ROTATION_MODE = "android_screen_rotation_mode";
+	public static final String KEY_COMBAT_RENDER_SCALE_ENABLED = "android_combat_render_scale_enabled";
+	public static final String KEY_COMBAT_RENDER_SCALE_PERCENT = "android_combat_render_scale_percent";
+	public static final int DEFAULT_COMBAT_RENDER_SCALE_PERCENT = 80;
+	public static final int MIN_COMBAT_RENDER_SCALE_PERCENT = 50;
+	public static final int MAX_COMBAT_RENDER_SCALE_PERCENT = 100;
+	static final String KEY_LOW_LEVEL_OPTIMIZATION_ENABLED = "android_low_level_optimization_enabled";
+	static final String KEY_OPTIMIZATION_GLES_ENABLED = "android_optimization_gles_enabled";
+	static final String KEY_OPTIMIZATION_COMBAT_CODE_ENABLED = "android_optimization_combat_code_enabled";
+	static final String KEY_OPTIMIZATION_VFX_ENABLED = "android_optimization_vfx_enabled";
+	static final String KEY_OPTIMIZATION_LEARNING_ENABLED = "android_optimization_learning_enabled";
+	private static final String[] OPTIMIZATION_DETAIL_KEYS = {
+		KEY_OPTIMIZATION_GLES_ENABLED, KEY_OPTIMIZATION_COMBAT_CODE_ENABLED,
+		KEY_OPTIMIZATION_VFX_ENABLED, KEY_OPTIMIZATION_LEARNING_ENABLED
+	};
 	public static final String KEY_IN_GAME_OVERLAY_ENABLED = "android_in_game_overlay_enabled";
 	public static final String KEY_FLOATING_MOUSE_ENABLED = "android_floating_mouse_enabled";
 	public static final String KEY_BUILTIN_FULL_KEYBOARD = "android_builtin_full_keyboard";
@@ -180,13 +194,16 @@ public final class ExtraSettingsRepository {
 		settings.put("aspect_ratio", "auto");
 		settings.put("target_display", -1);
 		settings.put("resize_windows", true);
-		settings.put("fps_limit", 60);
+		settings.put("fps_limit", getDefaultFpsLimit());
 		settings.put("msaa", 0);
 		settings.put("shader_compatibility_mode", false);
 		settings.put("vsync", "off");
 		putVector(settings, "window_position", -1, -1);
 		putVector(settings, "window_size", 1920, 1080);
 		putVector(settings, "fullscreen_render_size", 0, 0);
+		settings.put(KEY_COMBAT_RENDER_SCALE_ENABLED, false);
+		settings.put(KEY_COMBAT_RENDER_SCALE_PERCENT, DEFAULT_COMBAT_RENDER_SCALE_PERCENT);
+		ensureOptimizationDefaults(settings);
 		settings.put("preload_enabled", true);
 		settings.put("preload_render_warmup_enabled", false);
 		settings.put("preload_startup_common_enabled", true);
@@ -200,7 +217,7 @@ public final class ExtraSettingsRepository {
 		settings.put("preload_combat_animation_warmup_mode", "off");
 		settings.put("preload_combat_animation_warmup_frames", 1);
 		settings.put("preload_combat_hit_effect_warmup_enabled", false);
-		settings.put("preload_combat_code_enabled", false);
+		settings.put("preload_combat_code_enabled", true);
 		settings.put("preload_shader_mode", "off");
 		settings.put("preload_runtime_enabled", true);
 		settings.put("preload_protect_warm_cache_enabled", true);
@@ -252,6 +269,7 @@ public final class ExtraSettingsRepository {
 		changed |= putIfMissing(settings, "schema_version", SETTINGS_SCHEMA_VERSION);
 		changed |= putIfMissing(settings, "aspect_ratio", "auto");
 		changed |= putIfMissing(settings, "shader_compatibility_mode", false);
+		changed |= ensureOptimizationDefaults(settings);
 		changed |= putIfMissing(settings, "preload_enabled", true);
 		changed |= putIfMissing(settings, "preload_render_warmup_enabled", false);
 		changed |= putIfMissing(settings, "preload_startup_common_enabled", true);
@@ -265,7 +283,7 @@ public final class ExtraSettingsRepository {
 		changed |= putIfMissing(settings, "preload_combat_animation_warmup_mode", "off");
 		changed |= putIfMissing(settings, "preload_combat_animation_warmup_frames", 1);
 		changed |= putIfMissing(settings, "preload_combat_hit_effect_warmup_enabled", false);
-		changed |= putIfMissing(settings, "preload_combat_code_enabled", false);
+		changed |= putIfMissing(settings, "preload_combat_code_enabled", true);
 		changed |= putIfMissing(settings, "preload_shader_mode", "off");
 		changed |= putIfMissing(settings, "preload_runtime_enabled", true);
 		changed |= putIfMissing(settings, "preload_protect_warm_cache_enabled", true);
@@ -273,6 +291,9 @@ public final class ExtraSettingsRepository {
 		changed |= putIfMissing(settings, "preload_learned_assets_enabled", true);
 		changed |= putIfMissing(settings, KEY_ANDROID_COMPAT_PACK_ENABLED, true);
 		changed |= putIfMissing(settings, "fullscreen_render_size", vector(0, 0));
+		changed |= putIfMissing(settings, KEY_COMBAT_RENDER_SCALE_ENABLED, false);
+		changed |= putIfMissing(settings, KEY_COMBAT_RENDER_SCALE_PERCENT, DEFAULT_COMBAT_RENDER_SCALE_PERCENT);
+		changed |= normalizeExistingCombatRenderScalePercent(settings);
 		changed |= putIfMissing(settings, "global_scale", 1.0f);
 		changed |= putIfMissing(settings, "ui_font_scale_percent", 100);
 		changed |= putIfMissing(settings, "show_more_hand_card_text", true);
@@ -617,6 +638,50 @@ public final class ExtraSettingsRepository {
 		applyOperationPreset(OPERATION_PRESET_TOUCH);
 	}
 
+	public int getDefaultFpsLimit() {
+		return HighRefreshRateController.supportsHighRefreshRate(context) ? 120 : 60;
+	}
+
+	public static int normalizeCombatRenderScalePercent(int percent) {
+		return Math.max(MIN_COMBAT_RENDER_SCALE_PERCENT, Math.min(MAX_COMBAT_RENDER_SCALE_PERCENT, percent));
+	}
+
+	public static int getCombatRenderScalePercent(JSONObject settings) {
+		if (settings == null || !settings.has(KEY_COMBAT_RENDER_SCALE_PERCENT)) {
+			return DEFAULT_COMBAT_RENDER_SCALE_PERCENT;
+		}
+		return normalizeCombatRenderScalePercent(settings.optInt(KEY_COMBAT_RENDER_SCALE_PERCENT, DEFAULT_COMBAT_RENDER_SCALE_PERCENT));
+	}
+
+	private static boolean normalizeExistingCombatRenderScalePercent(JSONObject settings) throws JSONException {
+		if (!settings.has(KEY_COMBAT_RENDER_SCALE_PERCENT)) {
+			return false;
+		}
+		int raw = settings.optInt(KEY_COMBAT_RENDER_SCALE_PERCENT, DEFAULT_COMBAT_RENDER_SCALE_PERCENT);
+		int normalized = normalizeCombatRenderScalePercent(raw);
+		if (raw != normalized) {
+			settings.put(KEY_COMBAT_RENDER_SCALE_PERCENT, normalized);
+			return true;
+		}
+		return false;
+	}
+
+	private boolean ensureOptimizationDefaults(JSONObject settings) throws JSONException {
+		boolean changed = putIfMissing(settings, KEY_LOW_LEVEL_OPTIMIZATION_ENABLED, true);
+		for (String key : OPTIMIZATION_DETAIL_KEYS) {
+			changed |= putIfMissing(settings, key, true);
+		}
+		return changed;
+	}
+
+	public void resetOptimizationDefaults() throws Exception {
+		saveSetting(settings -> {
+			for (String key : OPTIMIZATION_DETAIL_KEYS) {
+				settings.put(key, true);
+			}
+		});
+	}
+
 	public void resetPreloadAdvancedDefaults() throws Exception {
 		saveSetting(settings -> {
 			settings.put("preload_render_warmup_enabled", false);
@@ -631,7 +696,7 @@ public final class ExtraSettingsRepository {
 			settings.put("preload_combat_animation_warmup_mode", "off");
 			settings.put("preload_combat_animation_warmup_frames", 1);
 			settings.put("preload_combat_hit_effect_warmup_enabled", false);
-			settings.put("preload_combat_code_enabled", false);
+			settings.put("preload_combat_code_enabled", true);
 			settings.put("preload_shader_mode", "off");
 			settings.put("preload_runtime_enabled", true);
 			settings.put("preload_protect_warm_cache_enabled", true);

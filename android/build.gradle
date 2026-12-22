@@ -172,6 +172,12 @@ android {
         exclude 'META-INF/versions/**'
         exclude 'OSGI-INF/**'
 
+        // Map DEX from the APK instead of expanding every secondary DEX into
+        // private dirty pages. This trades download size for reclaimable RAM.
+        dex {
+            useLegacyPackaging = false
+        }
+
         // Debug symbols are kept for development within Android Studio.
         if (shouldNotStrip()) {
             jniLibs {

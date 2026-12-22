@@ -1,7 +1,9 @@
 package com.godot.game;
 
 import android.app.Activity;
+import android.content.Context;
 import android.graphics.Rect;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -768,13 +770,94 @@ final class HighRefreshRateController {
 		return bestRefreshRate;
 	}
 
+	static boolean supportsHighRefreshRate(Context context) {
+		if (context == null) {
+			return false;
+		}
+		Display display = getContextDisplay(context);
+		return supportsHighRefreshRate(display);
+	}
+
+	static boolean supportsHighRefreshRate(Display display) {
+		if (display == null) {
+			return false;
+		}
+		if (display.getRefreshRate() >= MIN_TARGET_HZ) {
+			return true;
+		}
+		if (Build.VERSION.SDK_INT >= 23) {
+			Display.Mode current = display.getMode();
+			if (current != null
+				&& (current.getRefreshRate() >= MIN_TARGET_HZ
+					|| highestAlternativeRefreshRate(current) >= MIN_TARGET_HZ)) {
+				return true;
+			}
+			Display.Mode[] supportedModes = display.getSupportedModes();
+			if (supportedModes != null) {
+				int currentWidth = current == null ? 0 : current.getPhysicalWidth();
+				int currentHeight = current == null ? 0 : current.getPhysicalHeight();
+				for (Display.Mode mode : supportedModes) {
+					if (mode == null) {
+						continue;
+					}
+					if (currentWidth > 0 && currentHeight > 0
+						&& !isSamePhysicalSize(mode, currentWidth, currentHeight)) {
+						continue;
+					}
+					if (mode.getRefreshRate() >= MIN_TARGET_HZ
+						|| highestAlternativeRefreshRate(mode) >= MIN_TARGET_HZ) {
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	private static Display getContextDisplay(Context context) {
+		if (context instanceof Activity) {
+			try {
+				Display display = getActivityDisplay((Activity) context);
+				if (display != null) {
+					return display;
+				}
+			} catch (Throwable throwable) {
+				Log.w(TAG, "Unable to query Activity display", throwable);
+			}
+		}
+		try {
+			DisplayManager displayManager = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
+			if (displayManager != null) {
+				Display display = displayManager.getDisplay(Display.DEFAULT_DISPLAY);
+				if (display != null) {
+					return display;
+				}
+			}
+		} catch (Throwable throwable) {
+			Log.w(TAG, "Unable to query DisplayManager for default display", throwable);
+		}
+		try {
+			WindowManager windowManager = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
+			if (windowManager != null) {
+				return windowManager.getDefaultDisplay();
+			}
+		} catch (Throwable throwable) {
+			Log.w(TAG, "Unable to query WindowManager for default display", throwable);
+		}
+		return null;
+	}
+
 	private static Display getActivityDisplay(Activity activity) {
 		if (activity == null) {
 			return null;
 		}
 		Display display = null;
 		if (Build.VERSION.SDK_INT >= 30) {
-			display = activity.getDisplay();
+			try {
+				display = activity.getDisplay();
+			} catch (UnsupportedOperationException ignored) {
+				display = null;
+			}
 		}
 		if (display == null) {
 			WindowManager windowManager = activity.getWindowManager();

@@ -7,7 +7,8 @@
 来自 `android/config.gradle` 与 `android/gradle.properties`：
 
 - AGP `8.6.1` / Gradle wrapper `8.13` / Kotlin `2.1.20` / Java `17`
-- compileSdk & targetSdk `35` / minSdk `24` / buildTools `35.0.0` / NDK `28.1.13356709` / CMake `3.22.1`（`libworkshop_zstd.so` JNI）
+- compileSdk & targetSdk `35` / minSdk `24` / buildTools `35.0.0` / NDK `28.1.13356709` / CMake `3.22.1`（`libworkshop_zstd.so`、`libsts2_steam.so`、`libsts2_frame_trace.so` JNI）
+- DEX 打包：`useLegacyPackaging = false`（APK 内不压缩直接映射）
 - Steam 子模块：`android/steam-protocol`、`android/steam-content`（JavaSteam `1.6.0`、OkHttp `5.3.2`、protobuf `4.31.1`、AndroidX Security Crypto、Android Prefab zstd、XZ）
 - flavor `mono` / 默认 build type `release`（`assembleMonoRelease`）/ ABI `arm64-v8a`
 - `applicationId`：`com.megacrit.sts2re` / `versionName`：`v0.1.15` / `versionCode`：`117`
@@ -29,6 +30,11 @@
 2. **Godot 输入池修补（默认启用）**：对 staged debug/release Godot 4.5.1 AAR 运行 `tools/android/patch-godot-input-pool.py`，包装 `GodotInputHandler` 在分配 `InputEventRunnable` 前过滤 `ACTION_BUTTON_PRESS/RELEASE` 及未处理 mouse action（不修改参考 AAR）。回归：`tools/android/test-godot-input-pool.sh`。
 3. **MonoMod 原生布局修补（默认启用）**：调用 `tools/android/patch-monomod-corlib.py`，只更换已锁定 SHA 的 `MonoMod.Utils.dll` 中 `SetMonoCorlibInternal` 方法体（保留 runtime/null gate 与 `ReflectionHelper.AssemblyCache` 语义，删旧私有字段探查与错位 `+0x7b` 写入——ARM64 Mono 9 的 `+0x7b` 是 `ignores_access_checks_assembly_names` 而非 `corlib_internal`）。构建核对 debug/release 原生库 SHA（只接受锁定原库或下述内存总量实验副本，未知组合 fail closed），参考输入不可变，程序集 identity/MVID 不变，诊断以 SHA 为准。回归：`tools/android/test-monomod-corlib.py`、`tools/android/tests/MonoModCorlib.Tests`、`CompatLaunchReadinessTest`。
 4. **实验性 Mono 内存总量修补（默认 `0` 关闭）**：由 `MONO_MEMORY_STATS_FIX` / `runtime.mono_memory_stats_fix` 控制；显式置 `1` 时 `tools/android/patch-mono-memory-stats.py` 只接受锁定 SHA 的 Ekyso ARM64 9.0.7.0 原库及其修复副本，把 `0x1f2444` 从 `_SC_AVPHYS_PAGES` 改为 `_SC_PHYS_PAGES`（只改 `android/libs/{debug,release}/arm64-v8a/` staged 副本，不改参考输入，支持 `--restore`；ELF build ID 不变，以 SHA 为准）。交付实验包同时保留同签名回滚 APK。回归：`python3 tools/android/test-mono-memory-stats.py /path/to/original/libmonosgen-2.0.so`。
+5. **可选源码构建 Godot/Mono（`STS2_NATIVE_MODE=template|godot|full`，默认 `template`）与 `PatchGodotSwap.java`**：
+   - `PatchGodotSwap.java` 只增强 staged AAR，核对 debug/release 的 `GLThread`/`VkRenderer` 摘要及调用点；普通 `template` 也支持性能记录采集，但不得注入仅自编引擎支持的 JNI 限帧回调。GLES 只统计成功 swap，Vulkan 统计 step，均非实际呈现或 GPU 完成时间。
+   - 仅 `STS2_NATIVE_MODE=godot/full` 显式替换 release ARM64 工件，`template` 为默认和同签名回滚路径；不得与 `MONO_MEMORY_STATS_FIX=1` 混用。必须先过引用库、输入补丁、MonoMod 校验再按整组 SHA 导入自编包，只提交构建脚本/补丁/说明，不提交仓库外源码/产物。
+   - 文件映射要求 `GameLaunchPreparationManager` publish DLL 时同目录写临时文件再原子 `rename`，**禁止**截断活动映射。
+   - 自编 Godot 着色器词法/重载表保持区分大小写、原顺序与 `dus_` 还原，不跨材质保留失引用着色器；信号查询只遍历指定槽且返回独立可变字典；GLES 2D 属性缓存单块 ≤16 KiB、总上限 256 KiB，仅整段重写可换存储、完整更新后才按字节跳过。自编 `mono_sts2_collect_step_v1` 仅用于成功资源加载原本的完整回收，起止持 SGen 锁、按序号拒迟到轮询、忙/无入口回退同步回收，不得全局替换 `GC.Collect()`。自编 GLES 仅对成功交接的普通帧把剩余限帧等待移到 swap 后（`debug.sts2.pre_swap=1` 对照）。回归：`CompatLaunchReadinessTest`、`AndroidRuntimeEnvironmentTest`、`PerformanceRecordingSettingsTest`。
 
 ## 4. APK 打包与本体重导出关键红线
 

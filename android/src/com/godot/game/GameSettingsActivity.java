@@ -2923,6 +2923,15 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	}
 
 	@Override
+	public void openPerformanceRecords() {
+		try {
+			startActivity(FileBrowserActivity.createIntent(this, PerformanceRecorder.recordsDirectory(this)));
+		} catch (Exception exception) {
+			showError(exception);
+		}
+	}
+
+	@Override
 	public void openUrl(String url) {
 		try {
 			Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));

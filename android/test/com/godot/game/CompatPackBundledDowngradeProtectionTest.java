@@ -96,19 +96,30 @@ public class CompatPackBundledDowngradeProtectionTest {
 	}
 
 	@Test public void newerBundledPackageUpgradesBothExternalSourcesAndOlderBundledCannotRollBack() throws Exception {
-		File newer = fullZip("0.8.1-dev.1", 0, "apk-upgrade");
+		File newer = fullZip("0.8.2-dev.2", 0, "apk-upgrade");
+		assets.zip = fullZip("0.8.2-dev.1", 0, "previous-dev");
+		assertEquals(1, packs.installBundledCompatPacks());
+		assets.zip = newer;
+		assertEquals(1, packs.installBundledCompatPacks());
+		assertInstalled("bundled_asset", "apk-upgrade");
 		for (String kind : new String[] { "github_release", "saf_zip" }) {
-			installExternal(kind, "0.8.0", 800, "old-external");
+			installExternal(kind, "0.8.1", 801, "old-external");
 			assets.zip = newer;
 			assertEquals(1, packs.installBundledCompatPacks());
 			assertInstalled("bundled_asset", "apk-upgrade");
 		}
-		assets.zip = fullZip("0.8.0", 800, "old-apk");
+		assets.zip = fullZip("0.8.1", 801, "old-apk");
 		assertEquals(0, packs.installBundledCompatPacks());
 		assertInstalled("bundled_asset", "apk-upgrade");
-		assets.zip = fullZip("0.8.1", 801, "signed-release-build");
+		assets.zip = fullZip("0.8.2", 802, "signed-release-build");
 		assertEquals(1, packs.installBundledCompatPacks());
 		assertInstalled("bundled_asset", "signed-release-build");
+		assets.zip = newer;
+		assertEquals(0, packs.installBundledCompatPacks());
+		assertInstalled("bundled_asset", "signed-release-build");
+		installExternal("github_release", "0.9.0", 900, "newer-online");
+		assertEquals(0, packs.installBundledCompatPacks());
+		assertInstalled("github_release", "newer-online");
 	}
 
 	@Test public void sameVersionMainFamilyReplacesOldBundledBuildAndConsolidatesTestProfiles() throws Exception {

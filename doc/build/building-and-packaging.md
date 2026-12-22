@@ -95,6 +95,8 @@ v0.111.1 与 v0.111.0 复用现有 V1110 引用、`ReferenceFlavor=original-v0.1
 - applicationId：`com.megacrit.sts2re`
 - versionName/versionCode：`v0.1.15` / `117`
 
+APK 中 DEX 不压缩（`useLegacyPackaging = false`），便于 Android 从 APK 直接映射并回收未使用的代码页，代价是 APK 更大；不改变原生库装载方式。本地开发/验证未发布兼容包改动请使用 `COMPAT_PACK_BUILD_MODE=matrix tools/package/build_importer_apk.sh`。
+
 `release` build type 当前保留 `debuggable true`，便于本地 sideload 和 `run-as` 验证。package 脚本使用 `RELEASE_KEYSTORE_*` 或 `local.properties` 中的签名配置；本地测试默认可使用 Android debug keystore。**已发布过 APK 后，更新必须保留原 keystore 中的同一私钥和证书**；即使原来使用 debug 证书，也不能直接换成新 release key 或重新生成同名 debug keystore，否则旧用户不能正常覆盖安装。正式发布的安全策略需单独规划，不能把更换签名 key 当作补齐签名方案。
 
 本地 ZIP 导入使用 Java，`Zip4j 2.12.0` 支持识别和解密 ZipCrypto/AES，普通 ZIP 不询问密码。只对启动器中手动选择的文件提示，不改变 APK 内置包、签名更新或下载路径。详见[导入归档格式与安全边界](../modding/mod-and-compat-notes.md#22-导入归档格式与安全边界)。
@@ -143,6 +145,68 @@ tools/android/sync-runtime-from-references.sh
 这些产物位于 `android/assets/dotnet_bcl/`、`android/libs/` 等 gitignored 路径，不手工维护。长期源码化状态和剩余阻塞见 [`source-dependencies.md`](source-dependencies.md)。
 
 FMOD 下载地址、参考目录布局和 SHA-256 见 [§4.4 FMOD Android 构建输入](#44-fmod-android-构建输入)。
+
+<a id="native-perf"></a>
+### 可选实验：从源码构建 Godot 和 Mono
+
+适用于 ARM64 `assembleMonoRelease` 的可选自编引擎/运行时替换（默认 `STS2_NATIVE_MODE=template` 仍使用参考模板）。仍需本章的完整参考模板、GodotSharp、.NET 9.0.7 BCL、插件和 matrix 引用。使用 Linux x86-64、NDK 28.1.13356709、SCons 4.8.1、CMake 3.28、Ninja、Python 3、Git、curl 和 unzip。源码放在仓库外的专用目录，不复用日常开发 checkout。首次执行：
+
+```bash
+export STS2_NATIVE_ROOT="$(realpath -m ../s2_native120)"
+mkdir -p "$STS2_NATIVE_ROOT"
+git clone --depth 1 --branch 4.5.1-stable https://github.com/godotengine/godot.git "$STS2_NATIVE_ROOT/godot"
+git clone --depth 1 --branch v9.0.7 https://github.com/dotnet/runtime.git "$STS2_NATIVE_ROOT/runtime"
+python3 -m venv "$STS2_NATIVE_ROOT/env"
+"$STS2_NATIVE_ROOT/env/bin/pip" install scons==4.8.1
+```
+
+在性能工作树根目录构建。先留一份同签名模板包，再做原生替换：
+
+```bash
+export PATH="$STS2_NATIVE_ROOT/env/bin:$PATH" COMPAT_PACK_BUILD_MODE=matrix
+source tools/android/env-from-s2.sh
+STS2_NATIVE_MODE=template tools/package/build_importer_apk.sh
+cp dist/sts2-re-importer.apk dist/sts2-re-perf-template.apk
+tools/android/native/build-godot.sh "$STS2_NATIVE_ROOT"
+bash tools/android/native/build-mono.sh "$STS2_NATIVE_ROOT"
+STS2_NATIVE_MODE=full tools/package/build_importer_apk.sh
+```
+
+`godot` 模式仅替换引擎，`full` 另替换 Mono 和四个配套组件。`template`（默认）重跑同步即恢复原模板。三者均复用相同的 Java 输入适配、兼容包选择、BCL 和图形设置。用 `adb install -r dist/sts2-re-perf-template.apk` 回滚，不清数据或卸载主应用。**不要**同时启用 `MONO_MEMORY_STATS_FIX=1`。只用可信本机构建目录；配方与库的 SHA-256 用于发现陈旧或混用产物，不是远端签名。升级配方后需从对应干净版本重新应用补丁。输出不入库。
+
+- 性能工作树同步时会校验 debug/release 的 GLThread、VkRenderer 与 GodotLib，并在 staged AAR 的渲染回调和交换返回处接入[可选性能记录](adb-automation-debugging.md#performance-recording)。`template` 不引入自编引擎的 JNI 依赖；更改 `PatchGodotSwap.java` 后使用 `godot/full` 时应先重跑 `build-godot.sh` 更新配套构建。
+- Godot `f62fdbde15035c5576dad93e586201f4d41ef0cb`，按固定 SHA 获取 Swappy。自编版本在 release AAR 内同时替换引擎、加入许可和匹配的 GLThread 回调。输入适配之后检查 `GodotLib` 与 `GLThread` 的 SHA 和唯一 swap 调用点，保留原 swap 结果和上下文丢失处理。不单拷 `.so`，不改参考 AAR、C++ 运行库或原插件。GLES 3.1 及以上复用画布顶点布局，3.0 仍逐批指定指针；缓存只在当前绘制批次范围内有效，繁忙缓冲区可换存储，可能增加瞬时显存。既不降渲染分辨率也不删特效。普通游戏节点缓存缺失的通知处理器，保留销毁回调。Mono 直接打开启动器已准备的程序集文件；更新改用临时文件原子替换，避免截断旧映射。
+- GLES 普通限帧循环在上次交换成功后，先提交本帧再等待剩余时间，交换本身已耗完预算就不再等。首帧、低功耗循环、无上限和 Vulkan 仍走引擎原路径。若要单独对照限帧顺序，冷启动前 `adb shell setprop debug.sts2.pre_swap 1`，结束后 `adb shell setprop debug.sts2.pre_swap 0` 并重启测试进程。只在允许设置该调试属性的设备上使用。
+- `full` 需要带专用预热和资源回收入口的 Mono 及四个配套组件，除这两个入口外所有导出仍须与参考集合一致。只接受已匹配的本地源码配方。实测须核对启动日志、触摸唤醒、切后台、场景重载、回放、完整 GC 和 MOD 兼容；回退 `template` 保留本轮相同的托管兼容层，不等同于回退整个版本。对照进局停顿时同时检查首次打开局内设置的延迟。
+- 自编引擎按共同祖先下的兄弟顺序比较树内节点，在分组派发时共享只读快照。验证要覆盖内部子节点、重排、重新挂接、回调内增删组成员、相对及唯一节点路径。GLES 在同一绘制段内复用纹理查询和纹理单元状态，检查嵌套裁剪、自定义采样器和普通纹理交替，不以调用次数代替像素检查。
+- 着色器编译时复用关键字和内置函数索引，减少首次显示粒子时的解析开销；不保留已无人使用的材质。节点回池时按信号查询连接，不改断开规则。GLES 对反复刷新的小型 2D 网格按字节比对颜色和 UV，最多保留 256 KiB 属性数据；只对完整替换的 2D 顶点流允许驱动另用存储，局部改动保留其他顶点。
+- 自编引擎复用内置控件和窗口的主题继承链，不缓存主题值；变体优先级、动态改色、重新挂接和扩展类仍按当前主题解析。自编 Mono 在串行全堆回收时预取即将扫描的对象，不改变根、标记顺序、转移或回收条件。真机对照须覆盖主题变更与重挂、跨代引用、固定对象和多次完整回收。
+- 本地 matrix 为 `0.8.2-dev.1`，无官方 revision。覆盖安装时比 `0.8.1` 新、比正式 `0.8.2` 旧；不修改官方发布 pin。测试[使用底层优化](../runtime/compat-pack-loading-flow.md#performance-preloading)需配套 `full` 和本地 matrix（或后续发布的 `v0.8.2` 官方包），不能用官方旧包代替。
+- 自编 GLES 在进度画面扫描公共资源、`res://scenes`（不含 `scenes/debug`）、`res://materials` 和 `res://shaders` 的文本场景、材质与独立 `.gdshader`。`2d-v3` 使旧扫描记录失效。只准备 2D 程序，跳过无关贴图、骨骼和字体，按实际绘制方式准备画布程序及内置裁剪、分组合成。选角、换幕及进房时补充新材质。模板引擎、Vulkan、禁用 GLES 缓存或驱动不支持程序二进制时不运行。清缓存不会影响存档，但下次启动要重新准备。
+  更换 MOD 组合后，即使程序二进制仍在，也可能重新扫描材质。回归时除空缓存和原样重启外，还要保留二进制切换 MOD 组合，确认重新扫描、动态纹理更新和进入菜单都能完成；不需要先清空缓存。
+- 纯 2D 的普通单视图目标不预留 3D 深度纹理，首次需要 3D 时再挂接。空画布不占用绘制缓冲槽，大批绘制按需续用新缓冲。动态灰度字形首张图集按字号小页起步，后续可扩页，不降低字形像素尺寸。真机检查 2D 转 3D 遮挡、跨缓冲绘制、中文字形和描边扩页；对比内存时分别列出 RSS、换出量和渲染器统计，三者不能直接相加。
+- 首次完成后按游戏版本、本体 DLL 和 PCK 摘要、兼容包及 MOD 上下文、实际 GPU/驱动与 Godot 着色器缓存版本核对已落盘程序；命中时跳过全量扫描。运行时仍须由驱动加载二进制，缺失或被拒绝会重新编译。运行中动态生成的材质、MOD、自定义特效及驱动内部缓存不在此保证内。
+- 默认公共预加载补充易伤、虚弱等常用能力图标。独立的特效缓存仅加载 `scenes/vfx` 的全部 `.tscn` / `.scn`，不预演。配套 Mono 按本体程序集发现安全的战斗方法，优先出牌和战斗指令，不模拟出牌、不生成额外校验和或回放。真机需要同时覆盖首次编译、嵌套内联与正常出牌，桌面 .NET 不代表此运行时。
+- 游戏和 BCL 使用文件映射，只有可替换的兼容入口 `STS2Mobile.dll` 使用带原始路径的内存快照。`Assembly.Location` 与 `getFilesDir()` 必须和启动配置的路径拼写一致，避免 `/data/user/0` 与 `/data/data` 指向同一目录时误用全局存档。系统语言使用 `Locale.toLanguageTag()`，保留文字和地区。真机检查简中环境能进入菜单，隔离配置的存档只写到该配置下，不能有 `Account root is outside` 或 `CultureNotFoundException`。
+- Mono `3c298d9f00936d651cc47d221762474e25277672`，按需分配 JIT 临时表、优化 SGen 脏卡扫描；物理总量按总页数计算，不改堆上限。Harmony 生成的程序集访问受保护成员和嵌套类型时，按 `IgnoresAccessChecksTo` 指定的目标程序集执行，与私有成员一致；没有关闭全局访问检查，不能据此保证依赖旧定制 VM 的第三方 MOD 兼容。升级引擎/运行时后跑 `CompatLaunchReadinessTest`、`AndroidRuntimeEnvironmentTest`，按[实战基准](adb-automation-debugging.md#gameplay-benchmark)对比冷启动、原画质出牌、帧尾、放电整机功率、进程 RSS 与换出量，并实测无 MOD 菜单和触摸唤醒。
+
+自编运行时的专项离线检查（沿用上面的环境；另按运行时文档跑两种 `FramePreparation.Tests` 的真实 GLES 测试）：
+
+```bash
+c++ -std=c++17 -I"$STS2_NATIVE_ROOT/godot" tools/android/native/test-frame-pacer.cpp -o "$STS2_NATIVE_ROOT/test-pacer"
+"$STS2_NATIVE_ROOT/test-pacer"
+python3 tools/debug/test_native_frames.py
+export DOTNET_ROOT="$(dirname "$(realpath "$DOTNET_BIN")")"
+ref=$(sts2_compat_reference_dir_for_flavor original-v0.115.0)
+"$DOTNET_BIN" run --project port-mod/tests/FirstRunJitProfile.Tests -- "$ref/sts2.dll"
+LD_PRELOAD=libgcc_s.so.1 "$DOTNET_BIN" run -c Release --project port-mod/tests/CardHotPath.Tests \
+  -p:CompatReferenceDir="$ref" -p:HarmonyReferenceDir="$PWD/android/assets/dotnet_bcl"
+LD_PRELOAD=libgcc_s.so.1 "$DOTNET_BIN" run -c Release --project port-mod/tests/AsyncSave.Tests -p:CompatReferenceDir="$ref"
+LD_PRELOAD=libgcc_s.so.1 "$DOTNET_BIN" run --project port-mod/tests/CombatHotPath.Tests \
+  -p:CompatReferenceDir="$ref" -p:HarmonyReferenceDir="$PWD/android/assets/dotnet_bcl"
+```
+
+这些检查覆盖限帧状态、逐帧归因、原版方法筛选、信号回调及回放数据边界，不验证 Android 实际交换时刻、完整卡牌回池或 ARM64 JIT 行为。`FirstRunJitProfile.Tests` 在配套自编 Mono 宿主上追加 `--mono` 可验证静态初始化探针及前后台并发编译。宿主没有游戏主菜单，只用冷态规则执行编译；在 Android 上另查 `Combat JIT boundary`、`Combat JIT plan` 和 `Background combat JIT complete`，确认四类模型、核心节点主线程分派和后台分派均有覆盖，且实际完成数与计划一致。
 
 ### 4.1 实验性 Mono 内存总量修复（默认关闭）
 
@@ -556,6 +620,8 @@ tools/package/build_importer_apk.sh
 正式 APK 默认声明 `android:appCategory="game"` / `android:isGame="true"`，让 OEM 游戏/GPU 调度识别 `GodotApp`。设置页“系统”分区预加载下方及游戏内 Android 设置提供三挡刷新率：默认高刷、请求 60Hz、跟随系统，对应 `android_display_refresh_rate_mode=high/60hz/system`。旧高刷开关 true/false 迁移为 high/system；新字段优先，迁移后移除旧字段。60Hz 只接受当前尺寸下的近似 60Hz（含 59.94Hz）目标，设备不暴露目标时撤销旧请求并交回系统，不保证 OEM 采纳，也不改变游戏 FPS 上限或 VSync。`HighRefreshRateController` 只在 resumed + focused + render Surface 有效时应用，失焦、pause、destroy 或 Surface 销毁时取消延迟任务，以 100/500/1500ms 有限重试等待 Surface。Android 12+ 使用 `CHANGE_FRAME_RATE_ALWAYS`，同一 Surface 未变的请求不重复投票，三挡切换允许更新/撤销 vote，精确 mode 设置 ID，alternative-only 清空 ID 并使用刷新率偏好，随后有界验证实际 mode/Hz。不使用 `SurfaceControl` 或改 Surface 尺寸。“系统 → 性能面板”支持关闭、极简、简洁、完整，下次启动生效。内置 `v0.8.1` 支持轻量档；旧版 `v0.8.0` 只判断启动标记是否存在，三个开启档都会显示完整面板。
 
 Java 不再把 `fullscreen_render_size` 转换为 Godot `--resolution`。根窗口始终使用 `CanvasItems`：Auto 比例取 UI scale target，固定比例取对应 fixed target，`global_scale` 独立作为 `ContentScaleFactor`。游戏内切换 `fullscreen_render_size` 后，compat 会先完成高层 `ContentScale*` setter，再只用 `RenderingServer.ViewportSetRenderDirectToScreen(false)`、`ViewportSetSize()` 与 `ViewportSetGlobalCanvasTransform()` 即时调整根 renderer RT；scene Window、输入变换与 Android Surface 均不改变，也不使用 `SurfaceHolder.setFixedSize()` 或 `ViewportAttachToScreen()`。`0x0` 恢复 native attachment 尺寸与原始 canvas transform；非零预设按当前 native attachment 比例以 Expand 语义覆盖请求矩形，例如 `2400x1080` 设备选择 `1280x720` 时实际 target 为 `1600x720`。自定义目标长边上限为 `max(4096, native 长边)`。根 Window `SizeChanged`、resume 与 ContentScale repair 后会重投 renderer 状态，因此动态切换前后内容相对大小与触控坐标保持不变，高刷 Surface 生命周期也不受分辨率切换影响。
+
+「设置 → 系统」提供独立开关「降低战斗渲染分辨率」（默认关闭）以及「战斗渲染分辨率比例」（默认 80%，可选 50%–95%）。开启后在自动 `0x0` 下横屏战斗按所选比例缩放内部渲染目标，离开战斗恢复原分辨率；竖屏、手选分辨率或关闭此项不应用。自编 GLES 在放大普通窗口输出时使用双线性过滤。模板回滚只换引擎和运行时，**不会**改写此选项。比较引擎开销时请保持该开关关闭；测试降分辨率的收益时，再单独打开对照。核对显示日志中的 `effective`、`combatScale` 与 `surface`，同时检查实际卡面文字和触控。
 
 ## 10. 构建直装版 APK
 

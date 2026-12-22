@@ -1,0 +1,10 @@
+buffers { size_kb: 32768 fill_policy: RING_BUFFER }
+buffers { size_kb: 8192 fill_policy: RING_BUFFER }
+data_sources { config { name: "android.surfaceflinger.frametimeline" } }
+data_sources { config { name: "android.surfaceflinger.frame" } }
+data_sources { config { name: "linux.process_stats" target_buffer: 1 process_stats_config { scan_all_processes_on_start: true proc_stats_poll_ms: 1000 } } }
+data_sources { config { name: "android.power" target_buffer: 1 android_power_config { battery_poll_ms: 500 battery_counters: BATTERY_COUNTER_CHARGE battery_counters: BATTERY_COUNTER_CURRENT battery_counters: BATTERY_COUNTER_VOLTAGE collect_power_rails: false } } }
+data_sources { config { name: "android.gpu.memory" target_buffer: 1 } }
+write_into_file: true
+file_write_period_ms: 2000
+flush_period_ms: 2000

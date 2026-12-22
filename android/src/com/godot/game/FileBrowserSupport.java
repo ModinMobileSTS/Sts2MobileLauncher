@@ -25,6 +25,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -254,6 +255,29 @@ final class FileBrowserSupport {
 		grantUriPermissions(activity, baseIntent, uri, baseIntent.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
 		activity.startActivity(Intent.createChooser(baseIntent, chooserTitle));
 		return writable;
+	}
+
+	static void shareFiles(Activity activity, List<File> files) throws IOException {
+		if (files.isEmpty()) throw new IOException("No files selected");
+		ArrayList<Uri> uris = new ArrayList<>(files.size());
+		for (File file : files) {
+			if (!file.isFile() || !isSameOrDescendant(file, activity.getFilesDir())) {
+				throw new IOException("Only private files can be shared");
+			}
+			uris.add(FileProvider.getUriForFile(activity, BuildConfig.APPLICATION_ID + ".fileprovider", file));
+		}
+		File first = files.get(0);
+		boolean single = uris.size() == 1;
+		Intent send = new Intent(single ? Intent.ACTION_SEND : Intent.ACTION_SEND_MULTIPLE);
+		send.setType(single ? resolveMimeType(first, isProbablyText(first)) : "*/*");
+		if (single) send.putExtra(Intent.EXTRA_STREAM, uris.get(0));
+		else send.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+		ClipData clip = ClipData.newRawUri(first.getName(), uris.get(0));
+		for (int i = 1; i < uris.size(); i++) clip.addItem(new ClipData.Item(uris.get(i)));
+		send.setClipData(clip);
+		// The system grants the selected recipient temporary read access. Never grant every handler.
+		send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+		activity.startActivity(Intent.createChooser(send, activity.getText(R.string.file_browser_sheet_share)));
 	}
 
 	private static Intent buildIntent(File file, Uri uri, String action, String mimeType, int permissionFlags) {

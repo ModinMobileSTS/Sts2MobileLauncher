@@ -59,6 +59,17 @@ public class AndroidRuntimeEnvironmentTest {
 		assertEquals("temp-data", new String(Files.readAllBytes(temp.toPath()), StandardCharsets.UTF_8));
 	}
 
+	@Test public void explicitCollectorPolicySurvivesSetupAndDirectoryRetry() throws Exception {
+		Context context = privateContext();
+		AndroidLinuxTestShadow.environment.put("MONO_GC_PARAMS", "major=marksweep");
+		File blocked = new File(context.getFilesDir(), ".config");
+		assertTrue(blocked.createNewFile());
+		AndroidRuntimeEnvironment.configure(context, "RuntimeEnvironmentTest");
+		assertTrue(blocked.delete());
+		AndroidRuntimeEnvironment.configure(context, "RuntimeEnvironmentTest");
+		assertEquals("major=marksweep", Os.getenv("MONO_GC_PARAMS"));
+	}
+
 	@Test public void blockedHomePreservesTempAndCanRetryWithoutReplacingFiles() throws Exception {
 		Context context = privateContext();
 		File blocked = new File(context.getFilesDir(), ".config");

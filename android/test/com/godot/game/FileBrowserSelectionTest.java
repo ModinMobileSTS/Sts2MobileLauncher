@@ -1,10 +1,14 @@
 package com.godot.game;
 
 import android.app.Application;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 
+import androidx.core.content.FileProvider;
 import androidx.core.graphics.ColorUtils;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
@@ -23,6 +27,7 @@ import org.robolectric.annotation.LooperMode;
 import org.robolectric.android.controller.ActivityController;
 
 import java.io.File;
+import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -35,7 +40,7 @@ import static org.robolectric.Shadows.shadowOf;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(manifest = Config.NONE, sdk = 35, application = Application.class, shadows = AndroidLinuxTestShadow.class)
+@Config(sdk = 35, application = Application.class, shadows = AndroidLinuxTestShadow.class)
 @LooperMode(LooperMode.Mode.PAUSED)
 public class FileBrowserSelectionTest {
     private FileBrowserActivity activity;
@@ -47,6 +52,9 @@ public class FileBrowserSelectionTest {
     @Before public void setup() throws Exception {
         controller = Robolectric.buildActivity(FileBrowserActivity.class);
         activity = controller.get();
+        // Each Robolectric sandbox gets a new filesDir. Reattach as Android would in a new process.
+        new FileProvider().attachInfo(activity, activity.getPackageManager().resolveContentProvider(
+                BuildConfig.APPLICATION_ID + ".fileprovider", PackageManager.GET_META_DATA));
         activity.setTheme(R.style.Theme_Sts2Tools);
         activity.setContentView(R.layout.activity_file_browser);
         root = activity.findViewById(R.id.file_browser_root);
@@ -127,6 +135,44 @@ public class FileBrowserSelectionTest {
         assertEquals(View.GONE, activity.findViewById(R.id.selection_action_bar).getVisibility());
         assertTrue(new File(directory, "one.txt").isFile());
         assertTrue(new File(directory, "two.txt").isFile());
+    }
+
+    @Test public void selectionExportsOrSharesOnlySelectedFilesWithTemporaryReadAccess() throws Exception {
+        longPress(0);
+        activity.findViewById(R.id.action_selection_export).performClick();
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT_TREE, shadowOf(activity).getNextStartedActivity().getAction());
+        for (int count : new int[] {1, 2}) {
+            List<File> files = List.of(new File(directory, "one.txt"), new File(directory, "two.txt")).subList(0, count);
+            FileBrowserSupport.shareFiles(activity, files);
+            Intent chooser = shadowOf(activity).getNextStartedActivity();
+            assertEquals(Intent.ACTION_CHOOSER, chooser.getAction());
+            Intent send = chooser.getParcelableExtra(Intent.EXTRA_INTENT);
+            assertEquals(count == 1 ? Intent.ACTION_SEND : Intent.ACTION_SEND_MULTIPLE, send.getAction());
+            assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, send.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION));
+            assertEquals(count, send.getClipData().getItemCount());
+            for (int i = 0; i < count; i++) {
+                Uri uri = send.getClipData().getItemAt(i).getUri();
+                assertEquals("content", uri.getScheme());
+                assertEquals(BuildConfig.APPLICATION_ID + ".fileprovider", uri.getAuthority());
+                assertEquals(files.get(i).getName(), uri.getLastPathSegment());
+                assertEquals(uri, count == 1 ? send.getParcelableExtra(Intent.EXTRA_STREAM)
+                        : send.getParcelableArrayListExtra(Intent.EXTRA_STREAM).get(i));
+            }
+        }
+    }
+
+    @Test public void cannotShareDirectoryOrMixedSelectionOutsidePrivateRoot() throws Exception {
+        File valid = new File(directory, "one.txt");
+        File outside = File.createTempFile("private-", ".jsonl", activity.getCacheDir());
+        try {
+            for (File unshareable : List.of(directory, outside)) {
+                assertThrows(IOException.class, () -> FileBrowserSupport.shareFiles(activity, List.of(valid, unshareable)));
+            }
+            assertNull(shadowOf(activity).getNextStartedActivity());
+        } finally {
+            Files.delete(outside.toPath());
+        }
     }
 
     private void longPress(int position) throws Exception {

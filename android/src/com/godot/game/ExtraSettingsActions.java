@@ -32,6 +32,7 @@ public interface ExtraSettingsActions {
 	void openWebDavCloud();
 	void openLogViewer();
 	void openFileBrowser();
+	void openPerformanceRecords();
 	void openUrl(String url);
 	void requestUpdateCheck();
 	void requestManualUpdateCheck();

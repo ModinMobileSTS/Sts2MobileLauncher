@@ -7,7 +7,6 @@ import android.content.res.AssetManager;
 import android.util.Log;
 
 import java.io.BufferedInputStream;
-import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -42,7 +41,7 @@ public final class GameLaunchPreparationManager {
 	private static final String KEY_ASSEMBLY_SETUP_PAYLOAD_STAMP = "payload_stamp";
 	private static final String TEXTURE_CACHE_PREFERENCES_NAME = "sts2_texture_cache";
 	private static final String KEY_TEXTURE_CACHE_PCK_STAMP = "pck_stamp";
-	private static final int BUFFER_SIZE = 1024 * 1024;
+	private static final int BUFFER_SIZE = 64 * 1024;
 	private static final int FILE_COMPARE_BUFFER_SIZE = 64 * 1024;
 	private static final String EXTRA_HANDOFF = "com.godot.game.PREPARED_LAUNCH";
 	private static final AtomicReference<PreparedLaunch> PENDING = new AtomicReference<>();
@@ -653,12 +652,13 @@ public final class GameLaunchPreparationManager {
 			return;
 		}
 
+		byte[] buffer = new byte[BUFFER_SIZE];
 		for (String name : bclFiles) {
 			if ("STS2Mobile.dll".equals(name) || "MonoMod.Utils.dll".equals(name)) {
 				continue;
 			}
 			try (InputStream inputStream = assets.open("dotnet_bcl/" + name)) {
-				copyStreamToFile(inputStream, new File(destDir, name));
+				publishStream(inputStream, new File(destDir, name), buffer);
 			}
 		}
 		preferences.edit()
@@ -679,15 +679,12 @@ public final class GameLaunchPreparationManager {
 		File temp = File.createTempFile("MonoMod.Utils.", ".tmp", destDir);
 		try {
 			try (InputStream input = assets.open(assetName)) {
-				copyStreamToFile(input, temp);
+				writeStream(input, temp, new byte[BUFFER_SIZE]);
 			}
 			if (!assetHasSameContent(assetName, temp)) {
 				throw new IOException("Prepared MonoMod assembly does not match APK asset");
 			}
-			// Android rename replaces atomically; keep the previous DLL if it fails.
-			if (!temp.renameTo(dest)) {
-				throw new IOException("Unable to publish repaired MonoMod assembly: " + dest);
-			}
+			replaceFile(temp, dest);
 			Log.i(TAG, "Refreshed MonoMod.Utils.dll from APK content");
 		} finally {
 			temp.delete();
@@ -727,7 +724,7 @@ public final class GameLaunchPreparationManager {
 			// STS2Mobile.dll is small compared with the BCL/runtime set.  Refresh it
 			// on every launch so sideloaded APK hotfixes replace stale files even when
 			// versionCode and selected compat-pack stamp did not change.
-			copyStreamToFile(inputStream, dest);
+			publishStream(inputStream, dest, new byte[BUFFER_SIZE]);
 			logPreparedFile("compat entry dll", "asset_fallback", null, dest);
 		} catch (IOException exception) {
 			Log.w(TAG, "No fallback STS2Mobile.dll asset found; Android compatibility patcher will be unavailable.", exception);
@@ -805,6 +802,7 @@ public final class GameLaunchPreparationManager {
 			deleteStaleGameAssemblies(destDir, protectedBclNames, sourceNames);
 		}
 		int copiedOrChecked = 0;
+		byte[] buffer = null;
 		for (File src : files) {
 			if (!src.isFile() || src.getName().endsWith(".so")) {
 				continue;
@@ -814,10 +812,9 @@ public final class GameLaunchPreparationManager {
 				continue;
 			}
 			File dest = new File(destDir, name);
-			if (forceCopy) {
-				copyFile(src, dest);
-			} else {
-				copyFileIfDifferent(src, dest);
+			if (forceCopy || !dest.isFile() || dest.length() != src.length() || dest.lastModified() < src.lastModified()) {
+				if (buffer == null) buffer = new byte[BUFFER_SIZE];
+				copyFile(src, dest, buffer);
 			}
 			copiedOrChecked++;
 		}
@@ -891,22 +888,18 @@ public final class GameLaunchPreparationManager {
 			if (parent != null) {
 				FileBrowserSupport.ensureDirectory(parent);
 			}
-			File temp = new File(parent == null ? context.getCacheDir() : parent, dest.getName() + ".tmp");
-			copyStreamToFile(inputStream, temp);
-			if (dest.isFile() && dest.length() == temp.length()) {
-				FileBrowserSupport.deleteRecursively(temp);
-				return false;
+			File temp = File.createTempFile("overlay-", ".tmp", parent);
+			try {
+				writeStream(inputStream, temp, new byte[BUFFER_SIZE]);
+				if (dest.isFile() && dest.length() == temp.length()) {
+					return false;
+				}
+				replaceFile(temp, dest);
+				return true;
+			} finally {
+				temp.delete();
 			}
-			replaceFile(temp, dest);
-			return true;
 		}
-	}
-
-	private void copyFileIfDifferent(File src, File dest) throws IOException {
-		if (dest.isFile() && dest.length() == src.length() && dest.lastModified() >= src.lastModified()) {
-			return;
-		}
-		copyFile(src, dest);
 	}
 
 	// Compat matrix variants can have identical lengths and older extraction mtimes,
@@ -915,7 +908,7 @@ public final class GameLaunchPreparationManager {
 		if (filesHaveSameContent(src, dest)) {
 			return false;
 		}
-		copyFile(src, dest);
+		copyFile(src, dest, new byte[BUFFER_SIZE]);
 		if (!filesHaveSameContent(src, dest)) {
 			throw new IOException("Copied file content does not match source: " + dest.getAbsolutePath());
 		}
@@ -973,19 +966,26 @@ public final class GameLaunchPreparationManager {
 		return total == 0 ? -1 : total;
 	}
 
-	private void copyFile(File src, File dest) throws IOException {
-		try (InputStream inputStream = new BufferedInputStream(new FileInputStream(src))) {
-			copyStreamToFile(inputStream, dest);
+	private void copyFile(File src, File dest, byte[] buffer) throws IOException {
+		try (InputStream input = new FileInputStream(src)) {
+			publishStream(input, dest, buffer);
 		}
 	}
 
-	private void copyStreamToFile(InputStream inputStream, File dest) throws IOException {
-		File parent = dest.getParentFile();
-		if (parent != null) {
-			FileBrowserSupport.ensureDirectory(parent);
+	// Mono can still have the old inode mapped. Truncate-and-rewrite can
+	// invalidate live code/metadata pages even when the new DLL is identical.
+	private void publishStream(InputStream input, File dest, byte[] buffer) throws IOException {
+		File temp = File.createTempFile("publish-", ".tmp", dest.getParentFile());
+		try {
+			writeStream(input, temp, buffer);
+			replaceFile(temp, dest);
+		} finally {
+			temp.delete();
 		}
-		try (OutputStream outputStream = new BufferedOutputStream(new FileOutputStream(dest))) {
-			byte[] buffer = new byte[BUFFER_SIZE];
+	}
+
+	private void writeStream(InputStream inputStream, File temp, byte[] buffer) throws IOException {
+		try (OutputStream outputStream = new FileOutputStream(temp)) {
 			int read;
 			while ((read = inputStream.read(buffer)) != -1) {
 				outputStream.write(buffer, 0, read);
@@ -1000,9 +1000,6 @@ public final class GameLaunchPreparationManager {
 	}
 
 	private void replaceFile(File temp, File dest) throws IOException {
-		if (dest.exists() && !dest.delete()) {
-			throw new IOException("Unable to replace file: " + dest.getAbsolutePath());
-		}
 		if (!temp.renameTo(dest)) {
 			throw new IOException("Unable to move prepared file into place: " + dest.getAbsolutePath());
 		}

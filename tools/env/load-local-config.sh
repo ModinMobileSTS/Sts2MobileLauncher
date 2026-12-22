@@ -54,7 +54,7 @@ sts2_load_dotenv() {
     # A one-off invocation must win over saved bundling preferences in .env.
     local name override
     local -a bundled_release_overrides=()
-    for name in COMPAT_PACK_BUILD_MODE COMPAT_BUNDLED_RELEASE_TAG COMPAT_BUNDLED_RELEASE_DIR; do
+    for name in COMPAT_PACK_BUILD_MODE COMPAT_BUNDLED_RELEASE_TAG COMPAT_BUNDLED_RELEASE_DIR STS2_NATIVE_MODE STS2_NATIVE_ROOT; do
       if [[ -n "${!name:-}" ]]; then
         bundled_release_overrides+=("$name=${!name}")
       fi
