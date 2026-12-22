@@ -116,6 +116,18 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/RenderReplicaWarmup.cs" \
     "STS2AndroidPortCompat/Patches/RenderWarmupPatches.cs" \
     "STS2AndroidPortCompat/Patches/LifecycleAndPerformancePatches.cs" \
+    "STS2AndroidPortCompat/Patches/PreloadPolicy.cs" \
+    "STS2AndroidPortCompat/Patches/TransitionWarmup.cs" \
+    "STS2AndroidPortCompat/Patches/RoomAssetPlan.cs" \
+    "STS2AndroidPortCompat/Patches/RoomVisualWarmup.cs" \
+    "STS2AndroidPortCompat/Patches/WarmupSlice.cs" \
+    "STS2AndroidPortCompat/Patches/FrameTrace.cs" \
+    "STS2AndroidPortCompat/Patches/GameFrameTracing.cs" \
+    "STS2AndroidPortCompat/Patches/PerformanceGameBuild.cs" \
+    "STS2AndroidPortCompat/Patches/CardHotPathPatches.cs" \
+    "STS2AndroidPortCompat/Patches/AsyncSavePatches.cs" \
+    "STS2AndroidPortCompat/Patches/ChineseGlyphWarmup.cs" \
+    "STS2AndroidPortCompat/Patches/CombatJitPlan.cs" \
     "STS2AndroidPortCompat/Patches/FirstRunCodeWarmup.cs" \
     "STS2AndroidPortCompat/Patches/GlesProgramWarmup.cs" \
     "STS2AndroidPortCompat/Patches/GlesWarmupRecord.cs" \

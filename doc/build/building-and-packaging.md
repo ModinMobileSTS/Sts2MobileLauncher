@@ -181,11 +181,12 @@ STS2_NATIVE_MODE=full tools/package/build_importer_apk.sh
 - 自编引擎按共同祖先下的兄弟顺序比较树内节点，在分组派发时共享只读快照。验证要覆盖内部子节点、重排、重新挂接、回调内增删组成员、相对及唯一节点路径。GLES 在同一绘制段内复用纹理查询和纹理单元状态，检查嵌套裁剪、自定义采样器和普通纹理交替，不以调用次数代替像素检查。
 - 着色器编译时复用关键字和内置函数索引，减少首次显示粒子时的解析开销；不保留已无人使用的材质。节点回池时按信号查询连接，不改断开规则。GLES 对反复刷新的小型 2D 网格按字节比对颜色和 UV，最多保留 256 KiB 属性数据；只对完整替换的 2D 顶点流允许驱动另用存储，局部改动保留其他顶点。
 - 自编引擎复用内置控件和窗口的主题继承链，不缓存主题值；变体优先级、动态改色、重新挂接和扩展类仍按当前主题解析。自编 Mono 在串行全堆回收时预取即将扫描的对象，不改变根、标记顺序、转移或回收条件。真机对照须覆盖主题变更与重挂、跨代引用、固定对象和多次完整回收。
-- 自编 GLES 默认在进度画面分帧准备特效、战斗、卡牌、充能球和公共材质的 2D 程序。尽量在加载菜单和公共贴图前完成，避免编译临时内存与贴图解码峰值重叠。按实际绘制方式准备画布程序，另覆盖内置裁剪和分组合成；首次扫描文本场景时跳过无关的外部贴图，正常加载资源时不跳过。选角、换幕及进房时补充新资源。保持预加载总开关、公共资源和运行时资源的默认设置即可，无需开启实验性绘制或 VFX 预热。模板引擎、Vulkan、禁用 GLES 缓存或驱动不支持程序二进制时不运行。正常清缓存不会影响存档，但下次启动要重新准备。
+- 性能分支本地 matrix 为 `0.8.2-perf.2`，无官方 revision。覆盖安装时比 `0.8.1` 和 `0.8.2-perf.1` 新、比正式 `0.8.2` 旧；不修改官方发布 pin。测试[使用底层优化](../runtime/compat-pack-loading-flow.md#performance-preloading)需配套 `full` 和本地 matrix，不能用官方旧包代替。
+- 自编 GLES 在进度画面扫描公共资源、`res://scenes`（不含 `scenes/debug`）、`res://materials` 和 `res://shaders` 的文本场景、材质与独立 `.gdshader`。`2d-v3` 使旧扫描记录失效。只准备 2D 程序，跳过无关贴图、骨骼和字体，按实际绘制方式准备画布程序及内置裁剪、分组合成。选角、换幕及进房时补充新材质。模板引擎、Vulkan、禁用 GLES 缓存或驱动不支持程序二进制时不运行。清缓存不会影响存档，但下次启动要重新准备。
   更换 MOD 组合后，即使程序二进制仍在，也可能重新扫描材质。回归时除空缓存和原样重启外，还要保留二进制切换 MOD 组合，确认重新扫描、动态纹理更新和进入菜单都能完成；不需要先清空缓存。
 - 纯 2D 的普通单视图目标不预留 3D 深度纹理，首次需要 3D 时再挂接。空画布不占用绘制缓冲槽，大批绘制按需续用新缓冲。动态灰度字形首张图集按字号小页起步，后续可扩页，不降低字形像素尺寸。真机检查 2D 转 3D 遮挡、跨缓冲绘制、中文字形和描边扩页；对比内存时分别列出 RSS、换出量和渲染器统计，三者不能直接相加。
 - 首次完成后按游戏版本、本体 DLL 和 PCK 摘要、兼容包及 MOD 上下文、实际 GPU/驱动与 Godot 着色器缓存版本核对已落盘程序；命中时跳过全量扫描。运行时仍须由驱动加载二进制，缺失或被拒绝会重新编译。运行中动态生成的材质、MOD、自定义特效及驱动内部缓存不在此保证内。
-- 默认公共预加载补充易伤、虚弱等常用能力图标。选角进局时，自编 GLES 也会为已加载的公共战斗特效绑定实际材质，避免首次命中时才从磁盘加载程序。战斗代码预热在配套 Mono 上优先准备各角色初始牌和通用伤害、格挡、能力与特效路径；v0.115.0 还会准备战斗校验和与回放用的序列化方法，不模拟出牌、不生成额外校验和或回放。自编 Mono 复用已检查的 JIT 方法头，正常运行只统计整次编译耗时，`--stats` 仍可计时各阶段；ARM64 使用 Android NDK 的指令缓存同步。真机需要同时覆盖首次编译、嵌套内联与正常出牌，桌面 .NET 不代表此运行时。
+- 默认公共预加载补充易伤、虚弱等常用能力图标。独立的特效缓存仅加载 `scenes/vfx` 的全部 `.tscn` / `.scn`，不预演。配套 Mono 按本体程序集发现安全的战斗方法，优先出牌和战斗指令，不模拟出牌、不生成额外校验和或回放。真机需要同时覆盖首次编译、嵌套内联与正常出牌，桌面 .NET 不代表此运行时。
 - 游戏和 BCL 使用文件映射，只有可替换的兼容入口 `STS2Mobile.dll` 使用带原始路径的内存快照。`Assembly.Location` 与 `getFilesDir()` 必须和启动配置的路径拼写一致，避免 `/data/user/0` 与 `/data/data` 指向同一目录时误用全局存档。系统语言使用 `Locale.toLanguageTag()`，保留文字和地区。真机检查简中环境能进入菜单，隔离配置的存档只写到该配置下，不能有 `Account root is outside` 或 `CultureNotFoundException`。
 - Mono `3c298d9f00936d651cc47d221762474e25277672`，按需分配 JIT 临时表、优化 SGen 脏卡扫描；物理总量按总页数计算，不改堆上限。Harmony 生成的程序集访问受保护成员和嵌套类型时，按 `IgnoresAccessChecksTo` 指定的目标程序集执行，与私有成员一致；没有关闭全局访问检查，不能据此保证依赖旧定制 VM 的第三方 MOD 兼容。升级引擎/运行时后跑 `CompatLaunchReadinessTest`、`AndroidRuntimeEnvironmentTest`，按[实战基准](adb-automation-debugging.md#gameplay-benchmark)对比冷启动、原画质出牌、帧尾、放电整机功率、进程 RSS 与换出量，并实测无 MOD 菜单和触摸唤醒。
 
@@ -198,11 +199,14 @@ python3 tools/debug/test_native_frames.py
 export DOTNET_ROOT="$(dirname "$(realpath "$DOTNET_BIN")")"
 ref=$(sts2_compat_reference_dir_for_flavor original-v0.115.0)
 "$DOTNET_BIN" run --project port-mod/tests/FirstRunJitProfile.Tests -- "$ref/sts2.dll"
+LD_PRELOAD=libgcc_s.so.1 "$DOTNET_BIN" run -c Release --project port-mod/tests/CardHotPath.Tests \
+  -p:CompatReferenceDir="$ref" -p:HarmonyReferenceDir="$PWD/android/assets/dotnet_bcl"
+LD_PRELOAD=libgcc_s.so.1 "$DOTNET_BIN" run -c Release --project port-mod/tests/AsyncSave.Tests -p:CompatReferenceDir="$ref"
 LD_PRELOAD=libgcc_s.so.1 "$DOTNET_BIN" run --project port-mod/tests/CombatHotPath.Tests \
   -p:CompatReferenceDir="$ref" -p:HarmonyReferenceDir="$PWD/android/assets/dotnet_bcl"
 ```
 
-这些检查覆盖限帧状态、逐帧归因、原版方法筛选、信号回调及回放数据边界，不验证 Android 实际交换时刻、完整卡牌回池或 ARM64 JIT 行为。
+这些检查覆盖限帧状态、逐帧归因、原版方法筛选、信号回调及回放数据边界，不验证 Android 实际交换时刻、完整卡牌回池或 ARM64 JIT 行为。`FirstRunJitProfile.Tests` 在配套自编 Mono 宿主上追加 `--mono` 可验证静态初始化探针及前后台并发编译。宿主没有游戏主菜单，只用冷态规则执行编译；在 Android 上另查 `Combat JIT boundary`、`Combat JIT plan` 和 `Background combat JIT complete`，确认四类模型、核心节点主线程分派和后台分派均有覆盖，且实际完成数与计划一致。
 
 ### 4.1 实验性 Mono 内存总量修复（默认关闭）
 

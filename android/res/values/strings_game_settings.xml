@@ -1091,7 +1091,16 @@
     <string name="display_refresh_rate_high_desc">Request the highest compatible rate at the current size. Actual FPS still follows the in-game cap.</string>
     <string name="display_refresh_rate_60hz_desc">Request a supported rate near 60 Hz only. If unavailable, leave the choice to Android rather than relabel another rate as 60 Hz. The system may not honor the request.</string>
     <string name="display_refresh_rate_system_desc">Clear this app’s window and render-surface refresh-rate preferences and let Android decide.</string>
-    <string name="preload_hint">Master switch only. Tap the arrow for detailed preload management.</string>
+    <string name="optimization_switch">Use low-level optimizations</string>
+    <string name="optimization_hint">Manage startup and in-game preloading. Tap the arrow for options. Takes effect on the next game launch.</string>
+    <string name="optimization_details">Low-level optimization options</string>
+    <string name="optimization_subtitle">Requires the matching performance pack. These options apply only in optimized mode and leave your previous preload settings intact.</string>
+    <string name="optimization_gles">Precompile OpenGL ES shaders</string>
+    <string name="optimization_gles_hint">Compile and cache shaders on first launch, then prepare new materials when entering runs and rooms. Requires shader caching. Not used with Vulkan.</string>
+    <string name="optimization_vfx">Cache all combat effects</string>
+    <string name="optimization_vfx_hint">Cache all combat effect scenes without playing them. Estimated extra RAM or graphics memory: 150–220 MB. On low-memory devices, turn this off and keep learning from cache misses enabled.</string>
+    <string name="optimization_defaults_restored">Optimization defaults restored</string>
+    <string name="preload_hint">Available when low-level optimizations are off. Tap the arrow to manage your saved preload options.</string>
     <string name="preload_advanced_title">Preload details</string>
     <string name="preload_advanced_subtitle">Choose which startup and runtime caches are warmed up.</string>
     <string name="preload_advanced_master_note">Turning the master switch on or off does not change these detailed values.</string>
@@ -1127,7 +1136,7 @@
     <string name="preload_combat_hit_effect_warmup_switch">Combat hit effect warmup</string>
     <string name="preload_combat_hit_effect_warmup_hint">In each combat room, briefly render real damage numbers, hit sparks and common attack effects, and prime hit audio at zero volume behind the warmup mask. No damage is dealt.</string>
     <string name="preload_combat_code_switch">Combat code warmup</string>
-    <string name="preload_combat_code_hint">Compile common map, card and combat methods at startup to reduce first-use pauses. May increase startup time.</string>
+    <string name="preload_combat_code_hint">Identify safe combat code at startup and compile it in the background after the main menu loads. Requires the matching Mono runtime.</string>
     <string name="preload_shader_mode_title">Shader warmup</string>
     <string name="preload_shader_mode_off">Off</string>
     <string name="preload_shader_mode_load_resources">Load known shader resources</string>

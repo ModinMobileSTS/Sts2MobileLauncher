@@ -408,6 +408,7 @@ final class DebugAutomationRunner {
 	private void applyPreloadProfile(ExtraSettingsRepository repository, String profile) throws Exception {
 		String normalized = profile.trim().toLowerCase(Locale.ROOT).replace('-', '_');
 		repository.saveSetting(settings -> {
+			settings.put(ExtraSettingsRepository.KEY_LOW_LEVEL_OPTIMIZATION_ENABLED, false);
 			if ("off".equals(normalized) || "disabled".equals(normalized)) {
 				settings.put("preload_enabled", false);
 				settings.put("preload_startup_common_enabled", false);
@@ -925,6 +926,11 @@ final class DebugAutomationRunner {
 			ExtraSettingsRepository.KEY_LOG_LEVEL,
 			ExtraSettingsRepository.KEY_PERFORMANCE_OVERLAY_MODE,
 			ExtraSettingsRepository.KEY_DISPLAY_REFRESH_RATE_MODE,
+			ExtraSettingsRepository.KEY_LOW_LEVEL_OPTIMIZATION_ENABLED,
+			ExtraSettingsRepository.KEY_OPTIMIZATION_GLES_ENABLED,
+			ExtraSettingsRepository.KEY_OPTIMIZATION_COMBAT_CODE_ENABLED,
+			ExtraSettingsRepository.KEY_OPTIMIZATION_VFX_ENABLED,
+			ExtraSettingsRepository.KEY_OPTIMIZATION_LEARNING_ENABLED,
 			"preload_enabled",
 			"preload_render_warmup_enabled",
 			"preload_startup_common_enabled",

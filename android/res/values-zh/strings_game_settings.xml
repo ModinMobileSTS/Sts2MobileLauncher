@@ -1091,7 +1091,16 @@
     <string name="display_refresh_rate_high_desc">请求当前尺寸下最高兼容刷新率。实际 FPS 仍由游戏帧率上限决定。</string>
     <string name="display_refresh_rate_60hz_desc">仅请求设备支持的约 60 Hz 模式；不支持时交回系统，不把其他刷新率当作 60 Hz。系统可能不采纳请求。</string>
     <string name="display_refresh_rate_system_desc">撤销本应用的窗口与渲染 Surface 刷新率偏好，由 Android 决定。</string>
-    <string name="preload_hint">这里只控制总开关。点击右侧箭头可详细管理预加载项目。</string>
+    <string name="optimization_switch">使用底层优化</string>
+    <string name="optimization_hint">接管启动和进局预加载。点右侧箭头配置，下次启动游戏生效。</string>
+    <string name="optimization_details">底层优化细项</string>
+    <string name="optimization_subtitle">需使用配套的优化兼容包。仅开启底层优化时生效，不改变原预加载设置。</string>
+    <string name="optimization_gles">OpenGL ES 着色器预编译</string>
+    <string name="optimization_gles_hint">首次启动时编译并缓存，进局和进房间时补齐。需要开启着色器缓存，Vulkan 不适用。</string>
+    <string name="optimization_vfx">缓存全部战斗特效</string>
+    <string name="optimization_vfx_hint">缓存全部战斗特效场景，不提前播放。预计额外占用 150–220 MB 内存或显存。低内存设备可单独关闭，保留漏载学习作为兜底。</string>
+    <string name="optimization_defaults_restored">已恢复底层优化细项默认值</string>
+    <string name="preload_hint">关闭底层优化后可用。原有选择会保留，点右侧箭头管理细项。</string>
     <string name="preload_advanced_title">预加载详细管理</string>
     <string name="preload_advanced_subtitle">选择启动和运行时分别预热哪些缓存。</string>
     <string name="preload_advanced_master_note">打开或关闭总开关不会修改下面这些详细项目的值。</string>
@@ -1127,7 +1136,7 @@
     <string name="preload_combat_hit_effect_warmup_switch">战斗命中特效预热</string>
     <string name="preload_combat_hit_effect_warmup_hint">每个战斗房间内，在预热遮罩后短暂渲染真实伤害数字、命中火花和常见攻击特效，并以 0 音量预热受击音效；不会造成伤害。</string>
     <string name="preload_combat_code_switch">战斗代码预热</string>
-    <string name="preload_combat_code_hint">在启动时编译常用地图、卡牌和战斗代码，减少首次使用时的停顿。可能延长启动时间。</string>
+    <string name="preload_combat_code_hint">启动时筛选可安全预热的战斗代码，进入主菜单后在后台编译，减少首次使用时的停顿。需要配套的 Mono 运行时。</string>
     <string name="preload_shader_mode_title">Shader 预热</string>
     <string name="preload_shader_mode_off">关闭</string>
     <string name="preload_shader_mode_load_resources">加载已知 Shader 资源</string>

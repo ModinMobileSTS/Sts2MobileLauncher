@@ -153,18 +153,47 @@ index 2c84472..9036f15 100644
  	template <typename... VarArgs>
  	void call_deferred(const StringName &p_name, VarArgs... p_args) {
 diff --git a/drivers/gles3/storage/mesh_storage.cpp b/drivers/gles3/storage/mesh_storage.cpp
-index 2d9b371..05811b4 100644
+index 2d9b371..f2896fc 100644
 --- a/drivers/gles3/storage/mesh_storage.cpp
 +++ b/drivers/gles3/storage/mesh_storage.cpp
-@@ -462,6 +462,7 @@ void MeshStorage::_mesh_surface_clear(Mesh *mesh, int p_surface) {
+@@ -462,6 +462,11 @@ void MeshStorage::_mesh_surface_clear(Mesh *mesh, int p_surface) {
  		}
  	}
  
++	if (s.canvas_vertex_array) {
++		glDeleteVertexArrays(1, &s.canvas_vertex_array);
++	}
++	cached_vertex_bytes -= s.last_2d_vertices.size();
 +	cached_attribute_bytes -= s.last_2d_attributes.size();
  	if (s.attribute_buffer != 0) {
  		GLES3::Utilities::get_singleton()->buffer_free_data(s.attribute_buffer);
  		s.attribute_buffer = 0;
-@@ -539,12 +540,16 @@ void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, i
+@@ -533,18 +538,45 @@ RS::BlendShapeMode MeshStorage::mesh_get_blend_shape_mode(RID p_mesh) const {
+ 	return mesh->blend_shape_mode;
+ }
+ 
++// Keep independently bounded snapshots for positions and UV/color. A partial
++// write may update a snapshot but cannot establish the contents of other bytes.
++static _FORCE_INLINE_ bool sts2_stream_unchanged(Vector<uint8_t> &r_previous, uint32_t &r_used, uint32_t p_size, uint32_t p_offset, const Vector<uint8_t> &p_data) {
++	const uint32_t bytes = p_data.size();
++	if (r_previous.is_empty()) {
++		if (bytes != p_size || bytes > 16384 || r_used + bytes > 256 * 1024) {
++			return false;
++		}
++		if (r_previous.resize(bytes) != OK) {
++			return false;
++		}
++		r_used += bytes;
++	} else if (memcmp(r_previous.ptr() + p_offset, p_data.ptr(), bytes) == 0) {
++		return true;
++	}
++	memcpy(r_previous.ptrw() + p_offset, p_data.ptr(), bytes);
++	return false;
++}
++
+ void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
+ 	ERR_FAIL_COND(p_data.is_empty());
+ 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
  	ERR_FAIL_NULL(mesh);
  	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
  
@@ -177,8 +206,12 @@ index 2d9b371..05811b4 100644
 +	Mesh::Surface &s = *mesh->surfaces[p_surface];
 +	const uint64_t data_size = p_data.size();
 +	ERR_FAIL_COND(p_offset < 0 || p_offset + data_size > s.vertex_buffer_size);
++	const bool is_2d = s.format & RS::ARRAY_FLAG_USE_2D_VERTICES;
++	if (is_2d && sts2_stream_unchanged(s.last_2d_vertices, cached_vertex_bytes, s.vertex_buffer_size, p_offset, p_data)) {
++		return;
++	}
 +	glBindBuffer(GL_ARRAY_BUFFER, s.vertex_buffer);
-+	if ((s.format & RS::ARRAY_FLAG_USE_2D_VERTICES) && data_size == s.vertex_buffer_size) {
++	if (is_2d && data_size == s.vertex_buffer_size) {
 +		// Replacing the full stream lets the driver keep an in-flight store.
 +		glBufferData(GL_ARRAY_BUFFER, data_size, p_data.ptr(), GL_STREAM_DRAW);
 +	} else {
@@ -187,60 +220,74 @@ index 2d9b371..05811b4 100644
  	glBindBuffer(GL_ARRAY_BUFFER, 0);
  }
  
-@@ -554,11 +559,30 @@ void MeshStorage::mesh_surface_update_attribute_region(RID p_mesh, int p_surface
+@@ -554,12 +586,14 @@ void MeshStorage::mesh_surface_update_attribute_region(RID p_mesh, int p_surface
  	ERR_FAIL_NULL(mesh);
  	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
  
 -	uint64_t data_size = p_data.size();
 -	ERR_FAIL_COND(p_offset + data_size > mesh->surfaces[p_surface]->attribute_buffer_size);
+-	const uint8_t *r = p_data.ptr();
+-
+-	glBindBuffer(GL_ARRAY_BUFFER, mesh->surfaces[p_surface]->attribute_buffer);
+-	glBufferSubData(GL_ARRAY_BUFFER, p_offset, data_size, r);
 +	Mesh::Surface &s = *mesh->surfaces[p_surface];
 +	const uint64_t data_size = p_data.size();
 +	ERR_FAIL_COND(p_offset < 0 || p_offset + data_size > s.attribute_buffer_size);
-+	if (data_size == 0) {
++	if ((s.format & RS::ARRAY_FLAG_USE_2D_VERTICES) && sts2_stream_unchanged(s.last_2d_attributes, cached_attribute_bytes, s.attribute_buffer_size, p_offset, p_data)) {
 +		return;
 +	}
- 	const uint8_t *r = p_data.ptr();
- 
--	glBindBuffer(GL_ARRAY_BUFFER, mesh->surfaces[p_surface]->attribute_buffer);
-+	// Animated 2D meshes often resend identical UVs/colors with new positions.
-+	// Track only small, fully initialized streams; never alias a caller's buffer.
-+	Vector<uint8_t> &previous = s.last_2d_attributes;
-+	if (!previous.is_empty()) {
-+		if (memcmp(previous.ptr() + p_offset, r, data_size) == 0) {
-+			return;
-+		}
-+		memcpy(previous.ptrw() + p_offset, r, data_size);
-+	} else if ((s.format & RS::ARRAY_FLAG_USE_2D_VERTICES) && data_size == s.attribute_buffer_size &&
-+			data_size <= 16384 && cached_attribute_bytes + data_size <= 256 * 1024) {
-+		previous.resize(data_size);
-+		memcpy(previous.ptrw(), r, data_size);
-+		cached_attribute_bytes += data_size;
-+	}
-+
 +	glBindBuffer(GL_ARRAY_BUFFER, s.attribute_buffer);
- 	glBufferSubData(GL_ARRAY_BUFFER, p_offset, data_size, r);
++	glBufferSubData(GL_ARRAY_BUFFER, p_offset, data_size, p_data.ptr());
  	glBindBuffer(GL_ARRAY_BUFFER, 0);
  }
+ 
+@@ -872,6 +906,14 @@ void MeshStorage::mesh_clear(RID p_mesh) {
+ 	}
+ }
+ 
++void MeshStorage::mesh_surface_create_canvas_array(Mesh::Surface *p_surface, uint64_t p_input_mask) {
++	// Render-thread only. The ordinary VAOs can be rebound for 3D, skinning
++	// and MultiMesh, so never specialize one of those for a fixed divisor.
++	Mesh::Surface::Version version;
++	_mesh_surface_generate_version_for_input_mask(version, p_surface, p_input_mask);
++	p_surface->canvas_vertex_array = version.vertex_array;
++}
++
+ void MeshStorage::_mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, MeshInstance::Surface *mis) {
+ 	Mesh::Surface::Attrib attribs[RS::ARRAY_MAX];
+ 
 diff --git a/drivers/gles3/storage/mesh_storage.h b/drivers/gles3/storage/mesh_storage.h
-index 06684e2..bb080d0 100644
+index 06684e2..e404fb6 100644
 --- a/drivers/gles3/storage/mesh_storage.h
 +++ b/drivers/gles3/storage/mesh_storage.h
-@@ -66,6 +66,7 @@ struct Mesh {
+@@ -66,6 +66,9 @@ struct Mesh {
  		uint32_t vertex_buffer_size = 0;
  		uint32_t attribute_buffer_size = 0;
  		uint32_t skin_buffer_size = 0;
++		Vector<uint8_t> last_2d_vertices;
 +		Vector<uint8_t> last_2d_attributes;
++		GLuint canvas_vertex_array = 0;
  
  		// Cache vertex arrays so they can be created
  		struct Version {
-@@ -238,6 +239,7 @@ private:
+@@ -238,6 +241,8 @@ private:
  	/* Mesh */
  
  	mutable RID_Owner<Mesh, true> mesh_owner;
++	uint32_t cached_vertex_bytes = 0;
 +	uint32_t cached_attribute_bytes = 0;
  
  	void _mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, MeshInstance::Surface *mis = nullptr);
  	void _mesh_surface_clear(Mesh *mesh, int p_surface);
+@@ -417,6 +422,8 @@ public:
+ 		return (s->vertex_count <= 65536 && s->vertex_count > 0) ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT;
+ 	}
+ 
++	void mesh_surface_create_canvas_array(Mesh::Surface *p_surface, uint64_t p_input_mask);
++
+ 	// Use this to cache Vertex Array Objects so they are only generated once
+ 	_FORCE_INLINE_ void mesh_surface_get_vertex_arrays_and_format(void *p_surface, uint64_t p_input_mask, GLuint &r_vertex_array_gl) {
+ 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 diff --git a/main/main.cpp b/main/main.cpp
 index 62dafe8..780b144 100644
 --- a/main/main.cpp
@@ -305,7 +352,7 @@ index 62dafe8..780b144 100644
  #ifdef TOOLS_ENABLED
  	if (auto_build_solutions) {
 diff --git a/modules/mono/csharp_script.cpp b/modules/mono/csharp_script.cpp
-index 1ef2a0e..3d737a2 100644
+index 1ef2a0e..e311557 100644
 --- a/modules/mono/csharp_script.cpp
 +++ b/modules/mono/csharp_script.cpp
 @@ -29,6 +29,7 @@
@@ -403,12 +450,22 @@ index 1ef2a0e..3d737a2 100644
  	return GDMonoCache::managed_callbacks.CSharpInstanceBridge_HasMethodUnknownParams(
  			gchandle.get_intptr(), &p_method);
  }
-@@ -1700,10 +1738,38 @@ int CSharpInstance::get_method_argument_count(const StringName &p_method, bool *
+@@ -1700,10 +1738,48 @@ int CSharpInstance::get_method_argument_count(const StringName &p_method, bool *
  Variant CSharpInstance::callp(const StringName &p_method, const Variant **p_args, int p_argcount, Callable::CallError &r_error) {
  	ERR_FAIL_COND_V(script.is_null(), Variant());
  
 +#if defined(ANDROID_ENABLED) && !defined(TOOLS_ENABLED)
 +	uint16_t bit = 0;
++	// SetProcess(true) can enable notifications even without an override.
++	// Only reuse an explicit Ready probe miss; a mod, an inherited override
++	// or a node with an unprobed script must still run the managed dispatcher.
++	if (p_argcount == 1 && script->sts2_game_node && !base_ref_counted && Thread::is_main_thread() &&
++			(script->sts2_absent_hooks & (16 | 32)) && !gchandle.is_released() && script->valid &&
++			(((script->sts2_absent_hooks & 16) && p_method == SNAME("_process")) ||
++					((script->sts2_absent_hooks & 32) && p_method == SNAME("_physics_process")))) {
++		r_error.error = Callable::CallError::CALL_ERROR_INVALID_METHOD;
++		return Variant();
++	}
 +	if (!p_argcount && script->sts2_game_node && !base_ref_counted && Thread::is_main_thread() && !gchandle.is_released() && script->valid) {
 +		if (p_method == SNAME("_enter_tree")) {
 +			bit = 128;
@@ -443,7 +500,7 @@ index 1ef2a0e..3d737a2 100644
  	return ret;
  }
  
-@@ -1956,6 +2022,22 @@ void CSharpInstance::notification(int p_notification, bool p_reversed) {
+@@ -1956,6 +2032,22 @@ void CSharpInstance::notification(int p_notification, bool p_reversed) {
  }
  
  void CSharpInstance::_call_notification(int p_notification, bool p_reversed) {
@@ -466,7 +523,7 @@ index 1ef2a0e..3d737a2 100644
  	Variant arg = p_notification;
  	const Variant *args[1] = { &arg };
  
-@@ -2270,6 +2352,10 @@ void CSharpScript::update_script_class_info(Ref<CSharpScript> p_script) {
+@@ -2270,6 +2362,10 @@ void CSharpScript::update_script_class_info(Ref<CSharpScript> p_script) {
  			&methods_array, &rpc_functions_dict, &signals_dict, &base_script);
  
  	p_script->type_info = type_info;
@@ -1139,10 +1196,10 @@ index 7bad977..54845c5 100644
  	ClassDB::bind_static_method("Node", D_METHOD("get_orphan_node_ids"), &Node::get_orphan_node_ids);
  	ClassDB::bind_method(D_METHOD("add_sibling", "sibling", "force_readable_name"), &Node::add_sibling, DEFVAL(false));
 diff --git a/scene/main/scene_tree.cpp b/scene/main/scene_tree.cpp
-index 4c13700..c34065f 100644
+index 4c13700..f88f89f 100644
 --- a/scene/main/scene_tree.cpp
 +++ b/scene/main/scene_tree.cpp
-@@ -29,6 +29,7 @@
+@@ -29,18 +29,34 @@
  /**************************************************************************/
  
  #include "scene_tree.h"
@@ -1150,7 +1207,13 @@ index 4c13700..c34065f 100644
  
  #include "core/config/project_settings.h"
  #include "core/input/input.h"
-@@ -41,6 +42,20 @@
+ #include "core/io/image_loader.h"
+ #include "core/io/resource_loader.h"
+ #include "core/object/message_queue.h"
++#include "core/object/script_instance.h"
+ #include "core/object/worker_thread_pool.h"
+ #include "core/os/os.h"
+ #include "node.h"
  #include "scene/animation/tween.h"
  #include "scene/debugger/scene_debugger.h"
  #include "scene/gui/control.h"
@@ -1171,7 +1234,7 @@ index 4c13700..c34065f 100644
  #include "scene/main/multiplayer_api.h"
  #include "scene/main/viewport.h"
  #include "scene/main/window.h"
-@@ -144,8 +159,49 @@ void SceneTree::tree_changed() {
+@@ -144,8 +160,49 @@ void SceneTree::tree_changed() {
  	emit_signal(tree_changed_name);
  }
  
@@ -1221,7 +1284,7 @@ index 4c13700..c34065f 100644
  }
  
  void SceneTree::node_removed(Node *p_node) {
-@@ -171,7 +227,12 @@ SceneTree::Group *SceneTree::add_to_group(const StringName &p_group, Node *p_nod
+@@ -171,7 +228,12 @@ SceneTree::Group *SceneTree::add_to_group(const StringName &p_group, Node *p_nod
  		E = group_map.insert(p_group, Group());
  	}
  
@@ -1234,7 +1297,7 @@ index 4c13700..c34065f 100644
  	E->value.nodes.push_back(p_node);
  	E->value.changed = true;
  	return &E->value;
-@@ -385,7 +446,7 @@ void SceneTree::call_group_flagsp(uint32_t p_call_flags, const StringName &p_gro
+@@ -385,7 +447,7 @@ void SceneTree::call_group_flagsp(uint32_t p_call_flags, const StringName &p_gro
  		nodes_copy = g.nodes;
  	}
  
@@ -1243,7 +1306,7 @@ index 4c13700..c34065f 100644
  	int gr_node_count = nodes_copy.size();
  
  	{
-@@ -457,7 +518,7 @@ void SceneTree::notify_group_flags(uint32_t p_call_flags, const StringName &p_gr
+@@ -457,7 +519,7 @@ void SceneTree::notify_group_flags(uint32_t p_call_flags, const StringName &p_gr
  		nodes_copy = g.nodes;
  	}
  
@@ -1252,7 +1315,7 @@ index 4c13700..c34065f 100644
  	int gr_node_count = nodes_copy.size();
  
  	{
-@@ -519,7 +580,7 @@ void SceneTree::set_group_flags(uint32_t p_call_flags, const StringName &p_group
+@@ -519,7 +581,7 @@ void SceneTree::set_group_flags(uint32_t p_call_flags, const StringName &p_group
  
  		nodes_copy = g.nodes;
  	}
@@ -1261,7 +1324,7 @@ index 4c13700..c34065f 100644
  	int gr_node_count = nodes_copy.size();
  
  	{
-@@ -673,6 +734,7 @@ void SceneTree::iteration_end() {
+@@ -673,6 +735,7 @@ void SceneTree::iteration_end() {
  }
  
  bool SceneTree::process(double p_time) {
@@ -1269,7 +1332,7 @@ index 4c13700..c34065f 100644
  	// First pass of scene tree fixed timestep interpolation.
  	if (get_scene_tree_fti().is_enabled()) {
  		// Special, we need to ensure RenderingServer is up to date
-@@ -810,6 +872,7 @@ void SceneTree::process_timers(double p_delta, bool p_physics_frame) {
+@@ -810,6 +873,7 @@ void SceneTree::process_timers(double p_delta, bool p_physics_frame) {
  }
  
  void SceneTree::process_tweens(double p_delta, bool p_physics) {
@@ -1277,16 +1340,70 @@ index 4c13700..c34065f 100644
  	_THREAD_SAFE_METHOD_
  	// This methods works similarly to how SceneTreeTimers are handled.
  	const List<Ref<Tween>>::Element *L = tweens.back();
-@@ -1173,7 +1236,7 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
+@@ -1173,7 +1237,10 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
  	Vector<Node *> nodes_copy = nodes;
  
  	uint32_t node_count = nodes_copy.size();
 -	Node **nodes_ptr = (Node **)nodes_copy.ptr(); // Force cast, pointer will not change.
 +	Node *const *nodes_ptr = nodes_copy.ptr();
++#if defined(ANDROID_ENABLED) && !defined(TOOLS_ENABLED)
++	const bool main_process = !p_physics && Thread::is_main_thread();
++#endif
  
  	for (uint32_t i = 0; i < node_count; i++) {
  		Node *n = nodes_ptr[i];
-@@ -1214,6 +1277,7 @@ void SceneTree::_process_groups_thread(uint32_t p_index, bool p_physics) {
+@@ -1183,24 +1250,44 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
+ 			continue;
+ 		}
+ 
+-		if (!n->can_process() || !n->is_inside_tree()) {
++		// can_process checks tree membership, suspension and the live pause
++		// owner. Read each flag after the preceding callback, never in bulk.
++		if (!n->can_process()) {
+ 			continue;
+ 		}
+ 
+ 		if (p_physics) {
+-			if (n->is_physics_processing_internal()) {
++			if (n->data.physics_process_internal) {
+ 				n->notification(Node::NOTIFICATION_INTERNAL_PHYSICS_PROCESS);
+ 			}
+-			if (n->is_physics_processing()) {
++			if (n->data.physics_process) {
+ 				n->notification(Node::NOTIFICATION_PHYSICS_PROCESS);
+ 			}
+ 		} else {
+-			if (n->is_processing_internal()) {
++			if (n->data.process_internal) {
+ 				n->notification(Node::NOTIFICATION_INTERNAL_PROCESS);
+ 			}
+-			if (n->is_processing()) {
+-				n->notification(Node::NOTIFICATION_PROCESS);
++			if (!n->data.process) {
++				continue;
+ 			}
++#if defined(ANDROID_ENABLED) && !defined(TOOLS_ENABLED)
++			// On these exact 4.5.1 built-ins only Node handles PROCESS. Avoid
++			// walking the empty CanvasItem/Control notification switches. Keep
++			// the virtual process call and fetch the script again afterwards:
++			// _process can replace it before _notification is dispatched.
++			if (main_process && !n->_get_extension()) {
++				const StringName &type = n->get_class_name();
++				if (type == SNAME("Control") || type == SNAME("Node2D") || type == SNAME("TextureRect") ||
++						type == SNAME("Label") || type == SNAME("RichTextLabel")) {
++					n->Node::_notification(Node::NOTIFICATION_PROCESS);
++					if (ScriptInstance *script = n->get_script_instance()) {
++						script->notification(Node::NOTIFICATION_PROCESS, false);
++					}
++					continue;
++				}
++			}
++#endif
++			n->notification(Node::NOTIFICATION_PROCESS);
+ 		}
+ 	}
+ 
+@@ -1214,6 +1301,7 @@ void SceneTree::_process_groups_thread(uint32_t p_index, bool p_physics) {
  }
  
  void SceneTree::_process(bool p_physics) {
@@ -1294,7 +1411,7 @@ index 4c13700..c34065f 100644
  	if (process_groups_dirty) {
  		{
  			// First, remove dirty groups.
-@@ -1421,7 +1485,7 @@ void SceneTree::_call_input_pause(const StringName &p_group, CallInputType p_cal
+@@ -1421,7 +1509,7 @@ void SceneTree::_call_input_pause(const StringName &p_group, CallInputType p_cal
  	}
  
  	int gr_node_count = nodes_copy.size();
@@ -1303,7 +1420,7 @@ index 4c13700..c34065f 100644
  
  	{
  		_THREAD_SAFE_METHOD_
-@@ -1540,7 +1604,7 @@ TypedArray<Node> SceneTree::_get_nodes_in_group(const StringName &p_group) {
+@@ -1540,7 +1628,7 @@ TypedArray<Node> SceneTree::_get_nodes_in_group(const StringName &p_group) {
  
  	ret.resize(nc);
  
@@ -1312,7 +1429,7 @@ index 4c13700..c34065f 100644
  	for (int i = 0; i < nc; i++) {
  		ret[i] = ptr[i];
  	}
-@@ -1591,7 +1655,7 @@ void SceneTree::get_nodes_in_group(const StringName &p_group, List<Node *> *p_li
+@@ -1591,7 +1679,7 @@ void SceneTree::get_nodes_in_group(const StringName &p_group, List<Node *> *p_li
  	if (nc == 0) {
  		return;
  	}
@@ -1321,7 +1438,7 @@ index 4c13700..c34065f 100644
  	for (int i = 0; i < nc; i++) {
  		p_list->push_back(ptr[i]);
  	}
-@@ -1599,6 +1663,7 @@ void SceneTree::get_nodes_in_group(const StringName &p_group, List<Node *> *p_li
+@@ -1599,6 +1687,7 @@ void SceneTree::get_nodes_in_group(const StringName &p_group, List<Node *> *p_li
  
  void SceneTree::_flush_delete_queue() {
  	_THREAD_SAFE_METHOD_
@@ -1329,7 +1446,7 @@ index 4c13700..c34065f 100644
  
  	while (delete_queue.size()) {
  		Object *obj = ObjectDB::get_instance(delete_queue.front()->get());
-@@ -1947,6 +2012,10 @@ void SceneTree::_bind_methods() {
+@@ -1947,6 +2036,10 @@ void SceneTree::_bind_methods() {
  	ADD_SIGNAL(MethodInfo("scene_changed"));
  	ADD_SIGNAL(MethodInfo("tree_process_mode_changed")); //editor only signal, but due to API hash it can't be removed in run-time
  	ADD_SIGNAL(MethodInfo("node_added", PropertyInfo(Variant::OBJECT, "node", PROPERTY_HINT_RESOURCE_TYPE, "Node")));
@@ -1881,7 +1998,7 @@ index 61eeb06..6a28031 100644
  }
  
 diff --git a/drivers/gles3/shader_gles3.cpp b/drivers/gles3/shader_gles3.cpp
-index 02443b0..4e3a26c 100644
+index 02443b0..ce7a918 100644
 --- a/drivers/gles3/shader_gles3.cpp
 +++ b/drivers/gles3/shader_gles3.cpp
 @@ -37,6 +37,18 @@
@@ -2105,7 +2222,7 @@ index 02443b0..4e3a26c 100644
  	p_version->variants.reserve(variant_count);
  	for (int i = 0; i < variant_count; i++) {
  		AHashMap<uint64_t, Version::Specialization> variant;
-@@ -711,11 +749,291 @@ void ShaderGLES3::_initialize_version(Version *p_version) {
+@@ -711,11 +749,297 @@ void ShaderGLES3::_initialize_version(Version *p_version) {
  		_compile_specialization(spec, i, p_version, specialization_default_mask);
  		p_version->variants[i].insert(specialization_default_mask, spec);
  	}
@@ -2139,7 +2256,7 @@ index 02443b0..4e3a26c 100644
 +	}
 +	// The three base hashes include the raw vendor, renderer, driver version,
 +	// built-in GLSL and platform defines. Never use the shortened adapter name.
-+	return "2d-v2:GLSC" + itos(cache_file_version) + ":" + canvas + ":" + particles + ":" + copy;
++	return "2d-v3:GLSC" + itos(cache_file_version) + ":" + canvas + ":" + particles + ":" + copy;
 +}
 +
 +// These are usage bits, not a GLSL specialization. A shared shader can be
@@ -2177,15 +2294,20 @@ index 02443b0..4e3a26c 100644
 +	}
 +	Ref<Resource> source = ResourceCache::get_ref(p_path);
 +	if (source.is_null() && p_load) {
-+		if (p_path.ends_with(".tscn")) {
-+			source = ResourceLoaderText::load_material_scene(p_path, p_scan.get_type() == Variant::DICTIONARY ? Dictionary(p_scan) : Dictionary());
-+		} else if (p_path.ends_with(".tres") && ResourceLoader::get_resource_type(ResourceLoader::path_remap(p_path)) == "AtlasTexture") {
-+			// Common includes hundreds of atlas regions. Loading even one
-+			// pulls in its entire backing image but contributes no program.
-+			return Array();
-+		}
-+		if (source.is_null()) {
-+			source = ResourceLoader::load(p_path);
++		if (p_path.ends_with(".tscn") || p_path.ends_with(".scn")) {
++			// Never fall back to decoding a whole scene on a scan failure.
++			source = ResourceLoaderText::load_material_scene(p_path);
++		} else if (p_path.ends_with(".tres") || p_path.ends_with(".res")) {
++			const StringName type = ResourceLoader::get_resource_type(ResourceLoader::path_remap(p_path));
++			if (type.is_empty()) {
++				return Variant();
++			}
++			if (!ClassDB::is_parent_class(type, SNAME("Material")) && !ClassDB::is_parent_class(type, SNAME("Shader"))) {
++				return Array(); // Atlas, Spine, curves and other non-program roots.
++			}
++			source = ResourceLoaderText::load_material_scene(p_path);
++		} else if (p_path.ends_with(".gdshader")) {
++			source = ResourceLoader::load(p_path, "Shader", ResourceFormatLoader::CACHE_MODE_IGNORE_DEEP);
 +		}
 +	}
 +	if (source.is_null()) {
@@ -2218,8 +2340,9 @@ index 02443b0..4e3a26c 100644
 +			if (type == SNAME("GPUParticles3D")) {
 +				continue;
 +			}
-+			// Instance-local overrides live on this state, not the template.
-+			if (type.is_empty()) {
++			// Startup visits templates separately, even for cached menu scenes.
++			// Do not re-enter excluded debug templates through live instances.
++			if (!p_load && type.is_empty()) {
 +				Ref<PackedScene> nested = state->get_node_instance(i);
 +				if (nested.is_valid()) {
 +					pending.push_back(nested);
@@ -2398,7 +2521,7 @@ index 02443b0..4e3a26c 100644
  void ShaderGLES3::version_set_code(RID p_version, const HashMap<String, String> &p_code, const String &p_uniforms, const String &p_vertex_globals, const String &p_fragment_globals, const Vector<String> &p_custom_defines, const LocalVector<ShaderGLES3::TextureUniformData> &p_texture_uniforms, bool p_initialize) {
  	Version *version = version_owner.get_or_null(p_version);
  	ERR_FAIL_NULL(version);
-@@ -776,6 +1094,12 @@ void ShaderGLES3::initialize(const String &p_general_defines, int p_base_texture
+@@ -776,6 +1100,12 @@ void ShaderGLES3::initialize(const String &p_general_defines, int p_base_texture
  		hash_build.append(base_sha256);
  		hash_build.append("[general_defines]");
  		hash_build.append(general_defines.get_data());
@@ -2817,7 +2940,7 @@ index 0393fbb..58b5c22 100644
  	code += "		TRANSFORM = EMISSION_TRANSFORM * TRANSFORM;\n";
  	code += "	}\n";
 diff --git a/scene/resources/resource_format_text.cpp b/scene/resources/resource_format_text.cpp
-index 3665fdd..cccb772 100644
+index 3665fdd..58f3eca 100644
 --- a/scene/resources/resource_format_text.cpp
 +++ b/scene/resources/resource_format_text.cpp
 @@ -36,6 +36,15 @@
@@ -2836,71 +2959,75 @@ index 3665fdd..cccb772 100644
  void ResourceLoaderText::_printerr() {
  	ERR_PRINT(vformat("%s:%d - Parse Error: %s.", res_path, lines, error_text));
  }
-@@ -122,6 +131,38 @@ Error ResourceLoaderText::_parse_sub_resource(VariantParser::Stream *p_stream, R
+@@ -122,6 +131,32 @@ Error ResourceLoaderText::_parse_sub_resource(VariantParser::Stream *p_stream, R
  	return OK;
  }
  
 +#ifdef ANDROID_ENABLED
 +// This state is for inspection only: never publish a partially loaded scene
 +// or subresource to ResourceCache, a load token, or an editor override.
-+Ref<PackedScene> ResourceLoaderText::load_material_scene(const String &p_path, const Dictionary &p_scheduled) {
++Ref<Resource> ResourceLoaderText::load_material_scene(const String &p_path, unsigned int p_depth) {
 +	const String remapped = ResourceLoader::path_remap(p_path);
-+	if (!remapped.ends_with(".tscn")) {
-+		return Ref<PackedScene>();
++	if (p_depth > 32 || (!remapped.ends_with(".tscn") && !remapped.ends_with(".tres"))) {
++		return Ref<Resource>();
 +	}
 +	Ref<FileAccess> file = FileAccess::open(remapped, FileAccess::READ);
 +	if (file.is_null()) {
-+		return Ref<PackedScene>();
++		return Ref<Resource>();
 +	}
 +	ResourceLoaderText loader(TEXT_READAHEAD);
 +	loader.local_path = p_path;
 +	loader.res_path = p_path;
 +	loader.cache_mode = ResourceFormatLoader::CACHE_MODE_IGNORE;
-+	loader.material_scan = &p_scheduled;
++	loader.cache_mode_for_external = ResourceFormatLoader::CACHE_MODE_IGNORE_DEEP;
++	loader.material_scan = p_depth;
 +	loader.open(file);
-+	if (!loader.is_scene || loader.load() != OK) {
-+		return Ref<PackedScene>();
++	if (loader.is_scene != p_path.ends_with(".tscn") || loader.load() != OK) {
++		return Ref<Resource>();
 +	}
 +	return loader.get_resource();
-+}
-+
-+static bool sts2_node_asset(const String &p_type, const String &p_path, const Dictionary &p_scheduled) {
-+	// Templates already scheduled for private inspection need no full load
-+	// here. Instance-local overrides are still parsed on the owning node.
-+	return p_type == "Texture2D" || p_type == "SpineSkeletonDataResource" || p_type == "FontVariation" ||
-+			(p_type == "PackedScene" && p_scheduled.has(p_path));
 +}
 +#endif
 +
  Error ResourceLoaderText::_parse_ext_resource(VariantParser::Stream *p_stream, Ref<Resource> &r_res, int &line, String &r_err_str) {
  	VariantParser::Token token;
  	VariantParser::get_token(p_stream, token, line, r_err_str);
-@@ -142,6 +183,17 @@ Error ResourceLoaderText::_parse_ext_resource(VariantParser::Stream *p_stream, R
+@@ -142,7 +177,26 @@ Error ResourceLoaderText::_parse_ext_resource(VariantParser::Stream *p_stream, R
  		String path = ext_resources[id].path;
  		String type = ext_resources[id].type;
  		Ref<ResourceLoader::LoadToken> &load_token = ext_resources[id].load_token;
+-
 +#ifdef ANDROID_ENABLED
-+		// A texture used by a material, curve or VisualShader is still a real
-+		// dependency. Only omit the node-only use of an otherwise unused ID.
-+		if (material_scan && !reading_nodes && load_token.is_null()) {
-+			load_token = ResourceLoader::_load_start(path, type, ResourceLoader::LOAD_THREAD_FROM_CURRENT, cache_mode_for_external);
-+			if (load_token.is_null()) {
-+				r_err_str = "Missing material dependency: " + path;
-+				return ERR_FILE_MISSING_DEPENDENCIES;
++		if (material_scan) {
++			// Other scenes get their own pass. Skip node assets, scripts and image
++			// uniforms: they do not affect the generated GLSL. Particle curves do
++			// affect the program key, so retain their actual type and presence.
++			r_res.unref();
++			if (ClassDB::is_parent_class(type, SNAME("Material")) || ClassDB::is_parent_class(type, SNAME("Shader")) ||
++					(particle_inputs && ClassDB::is_parent_class(type, SNAME("Texture2D")))) {
++				Ref<Resource> &input = ext_resources[id].scan_resource;
++				if (input.is_null()) {
++					input = path.ends_with(".tres") ? load_material_scene(path, material_scan + 1) : ResourceLoader::load(path, type, cache_mode_for_external);
++				}
++				if (input.is_null()) {
++					r_err_str = "Missing material dependency: " + path;
++					return ERR_PARSE_ERROR;
++				}
++				r_res = input;
 +			}
-+		}
++		} else
 +#endif
- 
  		if (load_token.is_valid()) { // If not valid, it's OK since then we know this load accepts broken dependencies.
  			Ref<Resource> res = ResourceLoader::_load_complete(*load_token.ptr(), &err);
-@@ -181,7 +233,14 @@ Error ResourceLoaderText::_parse_ext_resource(VariantParser::Stream *p_stream, R
+ 			if (res.is_null()) {
+@@ -181,7 +235,14 @@ Error ResourceLoaderText::_parse_ext_resource(VariantParser::Stream *p_stream, R
  }
  
  Ref<PackedScene> ResourceLoaderText::_parse_node_tag(VariantParser::ResourceParser &parser) {
 -	Ref<PackedScene> packed_scene = ResourceLoader::get_resource_ref_override(local_path);
 +	Ref<PackedScene> packed_scene;
 +#ifdef ANDROID_ENABLED
-+	reading_nodes = true;
++	particle_inputs = false;
 +	if (!material_scan)
 +#endif
 +	{
@@ -2909,7 +3036,7 @@ index 3665fdd..cccb772 100644
  	if (packed_scene.is_null()) {
  		packed_scene.instantiate();
  	}
-@@ -460,15 +519,20 @@ Error ResourceLoaderText::load() {
+@@ -460,15 +521,20 @@ Error ResourceLoaderText::load() {
  
  		ext_resources[id].path = path;
  		ext_resources[id].type = type;
@@ -2923,7 +3050,7 @@ index 3665fdd..cccb772 100644
 -			} else {
 -				ResourceLoader::notify_dependency_error(local_path, path, type);
 +#ifdef ANDROID_ENABLED
-+		if (!material_scan || !sts2_node_asset(type, path, *material_scan))
++		if (!material_scan)
 +#endif
 +		{
 +			ext_resources[id].load_token = ResourceLoader::_load_start(path, type, use_sub_threads ? ResourceLoader::LOAD_THREAD_DISTRIBUTE : ResourceLoader::LOAD_THREAD_FROM_CURRENT, cache_mode_for_external);
@@ -2939,7 +3066,37 @@ index 3665fdd..cccb772 100644
  			}
  		}
  
-@@ -869,8 +933,8 @@ void ResourceLoaderText::set_translation_remapped(bool p_remapped) {
+@@ -534,6 +600,14 @@ Error ResourceLoaderText::load() {
+ 
+ 		MissingResource *missing_resource = nullptr;
+ 
++#ifdef ANDROID_ENABLED
++		particle_inputs = material_scan && type == "ParticleProcessMaterial";
++		// Still consume all assignments and register the ID, but never construct
++		// embedded scripts, fonts, skeletons or animation tracks for inspection.
++		if (!material_scan || ClassDB::is_parent_class(type, SNAME("Material")) || ClassDB::is_parent_class(type, SNAME("Shader")) ||
++				ClassDB::is_parent_class(type, SNAME("VisualShaderNode")) || ClassDB::is_parent_class(type, SNAME("Texture2D")) ||
++				ClassDB::is_parent_class(type, SNAME("Noise")) || type == "Gradient" || type == "Curve")
++#endif
+ 		if (res.is_null()) { //not reuse
+ 			Ref<Resource> cache = ResourceCache::get_ref(path);
+ 			if (cache_mode != ResourceFormatLoader::CACHE_MODE_IGNORE && cache.is_valid()) { //only if it doesn't exist
+@@ -679,7 +753,13 @@ Error ResourceLoaderText::load() {
+ 
+ 		MissingResource *missing_resource = nullptr;
+ 
+-		resource = ResourceLoader::get_resource_ref_override(local_path);
++#ifdef ANDROID_ENABLED
++		particle_inputs = material_scan && res_type == "ParticleProcessMaterial";
++		if (!material_scan)
++#endif
++		{
++			resource = ResourceLoader::get_resource_ref_override(local_path);
++		}
+ 		if (resource.is_null()) {
+ 			Ref<Resource> cache = ResourceCache::get_ref(local_path);
+ 			if (cache_mode == ResourceFormatLoader::CACHE_MODE_REPLACE && cache.is_valid() && cache->get_class() == res_type) {
+@@ -869,8 +949,8 @@ void ResourceLoaderText::set_translation_remapped(bool p_remapped) {
  	translation_remapped = p_remapped;
  }
  
@@ -2950,7 +3107,7 @@ index 3665fdd..cccb772 100644
  
  void ResourceLoaderText::get_dependencies(Ref<FileAccess> p_f, List<String> *p_dependencies, bool p_add_types) {
  	open(p_f);
-@@ -1386,7 +1450,7 @@ Ref<Resource> ResourceFormatLoaderText::load(const String &p_path, const String
+@@ -1386,7 +1466,7 @@ Ref<Resource> ResourceFormatLoaderText::load(const String &p_path, const String
  
  	ERR_FAIL_COND_V_MSG(err != OK, Ref<Resource>(), "Cannot open file '" + p_path + "'.");
  
@@ -2959,7 +3116,7 @@ index 3665fdd..cccb772 100644
  	String path = !p_original_path.is_empty() ? p_original_path : p_path;
  	switch (p_cache_mode) {
  		case CACHE_MODE_IGNORE:
-@@ -1458,7 +1522,7 @@ void ResourceFormatLoaderText::get_classes_used(const String &p_path, HashSet<St
+@@ -1458,7 +1538,7 @@ void ResourceFormatLoaderText::get_classes_used(const String &p_path, HashSet<St
  		return; // Could not read.
  	}
  
@@ -2968,7 +3125,7 @@ index 3665fdd..cccb772 100644
  	loader.local_path = ProjectSettings::get_singleton()->localize_path(p_path);
  	loader.res_path = loader.local_path;
  	loader.open(f);
-@@ -1480,7 +1544,7 @@ String ResourceFormatLoaderText::get_resource_type(const String &p_path) const {
+@@ -1480,7 +1560,7 @@ String ResourceFormatLoaderText::get_resource_type(const String &p_path) const {
  		return ""; //could not read
  	}
  
@@ -2977,7 +3134,7 @@ index 3665fdd..cccb772 100644
  	loader.local_path = ProjectSettings::get_singleton()->localize_path(p_path);
  	loader.res_path = loader.local_path;
  	String r = loader.recognize(f);
-@@ -1500,7 +1564,7 @@ String ResourceFormatLoaderText::get_resource_script_class(const String &p_path)
+@@ -1500,7 +1580,7 @@ String ResourceFormatLoaderText::get_resource_script_class(const String &p_path)
  		return ""; //could not read
  	}
  
@@ -2986,7 +3143,7 @@ index 3665fdd..cccb772 100644
  	loader.local_path = ProjectSettings::get_singleton()->localize_path(p_path);
  	loader.res_path = loader.local_path;
  	return loader.recognize_script_class(f);
-@@ -1518,7 +1582,7 @@ ResourceUID::ID ResourceFormatLoaderText::get_resource_uid(const String &p_path)
+@@ -1518,7 +1598,7 @@ ResourceUID::ID ResourceFormatLoaderText::get_resource_uid(const String &p_path)
  		return ResourceUID::INVALID_ID; //could not read
  	}
  
@@ -2995,7 +3152,7 @@ index 3665fdd..cccb772 100644
  	loader.local_path = ProjectSettings::get_singleton()->localize_path(p_path);
  	loader.res_path = loader.local_path;
  	return loader.get_uid(f);
-@@ -1534,7 +1598,7 @@ void ResourceFormatLoaderText::get_dependencies(const String &p_path, List<Strin
+@@ -1534,7 +1614,7 @@ void ResourceFormatLoaderText::get_dependencies(const String &p_path, List<Strin
  		ERR_FAIL();
  	}
  
@@ -3005,31 +3162,41 @@ index 3665fdd..cccb772 100644
  	loader.res_path = loader.local_path;
  	loader.get_dependencies(f, p_dependencies, p_add_types);
 diff --git a/scene/resources/resource_format_text.h b/scene/resources/resource_format_text.h
-index 644b90b..1dd4045 100644
+index 644b90b..b193229 100644
 --- a/scene/resources/resource_format_text.h
 +++ b/scene/resources/resource_format_text.h
-@@ -68,6 +68,10 @@ private:
+@@ -59,6 +59,9 @@ private:
+ 
+ 	struct ExtResource {
+ 		Ref<ResourceLoader::LoadToken> load_token;
++#ifdef ANDROID_ENABLED
++		Ref<Resource> scan_resource;
++#endif
+ 		String path;
+ 		String type;
+ 	};
+@@ -68,6 +71,10 @@ private:
  	String res_type;
  
  	bool ignore_resource_parsing = false;
 +#ifdef ANDROID_ENABLED
-+	const Dictionary *material_scan = nullptr;
-+	bool reading_nodes = false;
++	unsigned int material_scan = 0;
++	bool particle_inputs = false;
 +#endif
  
  	HashMap<String, ExtResource> ext_resources;
  	HashMap<String, Ref<Resource>> int_resources;
-@@ -124,6 +128,9 @@ private:
+@@ -124,6 +131,9 @@ private:
  	Ref<PackedScene> _parse_node_tag(VariantParser::ResourceParser &parser);
  
  public:
 +#ifdef ANDROID_ENABLED
-+	static Ref<PackedScene> load_material_scene(const String &p_path, const Dictionary &p_scheduled);
++	static Ref<Resource> load_material_scene(const String &p_path, unsigned int p_depth = 1);
 +#endif
  	Ref<Resource> get_resource();
  	Error load();
  	Error set_uid(Ref<FileAccess> p_f, ResourceUID::ID p_uid);
-@@ -139,7 +146,7 @@ public:
+@@ -139,7 +149,7 @@ public:
  	Error rename_dependencies(Ref<FileAccess> p_f, const String &p_path, const HashMap<String, String> &p_map);
  	Error get_classes_used(HashSet<StringName> *r_classes);
  

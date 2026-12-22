@@ -84,23 +84,33 @@ index af9987869..9de32b48d 100644
  set(OS_LIBS pthread m dl)
  elseif(HOST_WIN32)
 diff --git a/src/mono/mono/mini/method-to-ir.c b/src/mono/mono/mini/method-to-ir.c
-index 97985da73..96b125970 100644
+index 97985da73..3509ba85d 100644
 --- a/src/mono/mono/mini/method-to-ir.c
 +++ b/src/mono/mono/mini/method-to-ir.c
-@@ -102,6 +102,29 @@ MONO_DISABLE_WARNING(4127) /* conditional expression is constant */
+@@ -102,6 +102,39 @@ MONO_DISABLE_WARNING(4127) /* conditional expression is constant */
  /* Used to LLVM JIT */
  #define LLVM_JIT_INLINE_LENGTH_LIMIT 100
  
 +#ifdef __ANDROID__
 +// A synchronous GetFunctionPointer request, never a global JIT mode. A warm
 +// compile may not initialize other classes as a side effect of optimization.
-+// The caller also excludes methods whose own type needs initialization: the
++// Only the menu thread may request an entry point on a .cctor owner. The
 +// usual post-publication mono_runtime_class_init_full must remain in place.
 +MONO_API void mono_sts2_warm_token_v1 (guint32 token);
 +void
 +mono_sts2_warm_token_v1 (guint32 token)
 +{
 +	mono_tls_get_jit_tls ()->sts2_warm_token = token;
++}
++
++// RuntimeMethodHandle.Value is a MonoMethod* on this VM. Only inspect the
++// already published vtable; never create one or run/wait for a constructor.
++MONO_API int mono_sts2_cctor_completed_v1 (MonoMethod *cctor);
++int
++mono_sts2_cctor_completed_v1 (MonoMethod *cctor)
++{
++	MonoVTable *vt = mono_class_try_get_vtable (cctor->klass);
++	return vt && vt->initialized && !vt->init_failed;
 +}
 +
 +static gboolean
@@ -110,14 +120,14 @@ index 97985da73..96b125970 100644
 +	if (!tls || !tls->sts2_warm_token || cfg->method->token != tls->sts2_warm_token || cfg->compile_aot || cfg->method->wrapper_type)
 +		return FALSE;
 +	const char *name = m_class_get_image (cfg->method->klass)->assembly_name;
-+	return name && !strcmp (name, "sts2");
++	return name && (!strcmp (name, "sts2") || !strcmp (name, "STS2Mobile"));
 +}
 +#endif
 +
  static const gboolean debug_tailcall = FALSE;               // logging
  static const gboolean debug_tailcall_try_all = FALSE;       // consider any call followed by ret
  
-@@ -1521,6 +1544,8 @@ mono_compile_get_interface_var (MonoCompile *cfg, int slot, MonoInst *ins)
+@@ -1521,6 +1554,8 @@ mono_compile_get_interface_var (MonoCompile *cfg, int slot, MonoInst *ins)
  	case STACK_PTR:
  	case STACK_MP:
  	case STACK_OBJ:
@@ -126,7 +136,7 @@ index 97985da73..96b125970 100644
  		if ((vnum = cfg->intvars [pos]))
  			return cfg->varinfo [vnum];
  		res = mono_compile_create_var (cfg, type, OP_LOCAL);
-@@ -4113,6 +4138,10 @@ mono_method_check_inlining (MonoCompile *cfg, MonoMethod *method)
+@@ -4113,6 +4148,10 @@ mono_method_check_inlining (MonoCompile *cfg, MonoMethod *method)
  					return FALSE;
  				}
  				if (!cfg->compile_aot) {
@@ -137,7 +147,7 @@ index 97985da73..96b125970 100644
  					if (!mono_runtime_class_init_full (vtable, error)) {
  						mono_error_cleanup (error);
  						return FALSE;
-@@ -4860,7 +4889,7 @@ inline_method (MonoCompile *cfg, MonoMethod *cmethod, MonoMethodSignature *fsig,
+@@ -4860,7 +4899,7 @@ inline_method (MonoCompile *cfg, MonoMethod *cmethod, MonoMethodSignature *fsig,
  	if (ip && *ip == CEE_CALLVIRT && !(cmethod->flags & METHOD_ATTRIBUTE_STATIC))
  		virtual_ = TRUE;
  
@@ -146,7 +156,7 @@ index 97985da73..96b125970 100644
  
  	ret_var_set = cfg->ret_var_set;
  
-@@ -6379,6 +6408,8 @@ branch_target:
+@@ -6379,6 +6418,8 @@ branch_target:
   *
   * Translate the .net IL into linear IR.
   *
@@ -155,7 +165,7 @@ index 97985da73..96b125970 100644
   * @start_bblock: if not NULL, the starting basic block, used during inlining.
   * @end_bblock: if not NULL, the ending basic block, used during inlining.
   * @return_var: if not NULL, the place where the return value is stored, used during inlining.
-@@ -6395,7 +6426,7 @@ branch_target:
+@@ -6395,7 +6436,7 @@ branch_target:
   * Returns: the inline cost, or -1 if there was an error processing this method.
   */
  int
@@ -164,7 +174,7 @@ index 97985da73..96b125970 100644
  		   MonoInst *return_var, MonoInst **inline_args,
  		   guint inline_offset, gboolean is_virtual_call)
  {
-@@ -6408,7 +6439,6 @@ mono_method_to_ir (MonoCompile *cfg, MonoMethod *method, MonoBasicBlock *start_b
+@@ -6408,7 +6449,6 @@ mono_method_to_ir (MonoCompile *cfg, MonoMethod *method, MonoBasicBlock *start_b
  	MonoSimpleBasicBlock *bb = NULL, *original_bb = NULL;
  	MonoMethod *method_definition;
  	MonoInst **arg_array;
@@ -172,7 +182,7 @@ index 97985da73..96b125970 100644
  	MonoImage *image;
  	guint32 token, ins_flag;
  	MonoClass *klass;
-@@ -6452,14 +6482,6 @@ mono_method_to_ir (MonoCompile *cfg, MonoMethod *method, MonoBasicBlock *start_b
+@@ -6452,14 +6492,6 @@ mono_method_to_ir (MonoCompile *cfg, MonoMethod *method, MonoBasicBlock *start_b
  	dont_verify_stloc |= method->wrapper_type == MONO_WRAPPER_NATIVE_TO_MANAGED;
  	dont_verify_stloc |= method->wrapper_type == MONO_WRAPPER_STELEMREF;
  
@@ -187,7 +197,7 @@ index 97985da73..96b125970 100644
  	generic_container = mono_method_get_generic_container (method);
  	sig = mono_method_signature_internal (method);
  	num_args = sig->hasthis + sig->param_count;
-@@ -10469,7 +10491,14 @@ calli_end:
+@@ -10469,7 +10501,14 @@ calli_end:
  				CHECK_TYPELOAD (klass);
  
  				if (!addr) {
@@ -203,7 +213,7 @@ index 97985da73..96b125970 100644
  						if (!(g_slist_find (class_inits, klass))) {
  							emit_class_init (cfg, klass, TRUE);
  							if (cfg->verbose_level > 2)
-@@ -12942,7 +12971,7 @@ mono_handle_global_vregs (MonoCompile *cfg)
+@@ -12942,7 +12981,7 @@ mono_handle_global_vregs (MonoCompile *cfg)
  	gint32 *vreg_to_bb;
  	MonoBasicBlock *bb;
  
@@ -251,6 +261,48 @@ index 210c1619f..d666b63af 100644
  		reginfo = (RegTrack *)mono_mempool_alloc (cfg->mempool, sizeof (RegTrack) * cfg->reginfo_len);
  		cfg->reginfo = reginfo;
  	}
+diff --git a/src/mono/mono/mini/mini-runtime.c b/src/mono/mono/mini/mini-runtime.c
+index bcd7754da..24abee0e5 100644
+--- a/src/mono/mono/mini/mini-runtime.c
++++ b/src/mono/mono/mini/mini-runtime.c
+@@ -2305,6 +2305,9 @@ typedef struct {
+ 	int threads_waiting; /* Number of threads waiting on this job */
+ 	gboolean has_cond; /* True if @cond was initialized */
+ 	gboolean done; /* True if the method finished JIT'ing */
++#ifdef __ANDROID__
++	gboolean warm_owner; /* A foreground request must not wait behind a low-priority warmup. */
++#endif
+ 	MonoCoopCond cond; /* Cond sleeping threads wait one */
+ } JitCompilationEntry;
+ 
+@@ -2394,6 +2397,12 @@ wait_or_register_method_to_compile (MonoMethod *method)
+ 	if (!(entry = find_method (method))) {
+ 		entry = g_new0 (JitCompilationEntry, 1);
+ 		entry->method = method;
++#ifdef __ANDROID__
++		if (jit_tls->sts2_warm_token && method->token == jit_tls->sts2_warm_token && !method->wrapper_type) {
++			const char *name = m_class_get_image (method->klass)->assembly_name;
++			entry->warm_owner = name && (!strcmp (name, "sts2") || !strcmp (name, "STS2Mobile"));
++		}
++#endif
+ 		entry->compilation_count = entry->ref_count = 1;
+ 		g_ptr_array_add (compilation_data.in_flight_methods, entry);
+ 		g_assert (find_method (method) == entry);
+@@ -2401,7 +2410,13 @@ wait_or_register_method_to_compile (MonoMethod *method)
+ 
+ 		unlock_compilation_data ();
+ 		return FALSE;
+-	} else if (jit_tls->active_jit_methods > 0 || mono_threads_is_current_thread_in_protected_block ()) {
++	} else if (
++#ifdef __ANDROID__
++		// Reuse Mono's existing concurrent compile and single-winner publication
++		// path. A background requester still waits for a foreground-owned job.
++		(entry->warm_owner && !jit_tls->sts2_warm_token) ||
++#endif
++		jit_tls->active_jit_methods > 0 || mono_threads_is_current_thread_in_protected_block ()) {
+ 		//We can't suspend the current thread if it's already JITing a method.
+ 		//Dependency management is too compilated and we want to get rid of this anyways.
+ 
 diff --git a/src/mono/mono/mini/mini-runtime.h b/src/mono/mono/mini/mini-runtime.h
 index 7779909bd..d1bab8bdf 100644
 --- a/src/mono/mono/mini/mini-runtime.h

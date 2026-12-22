@@ -59,6 +59,15 @@ public final class ExtraSettingsRepository {
 	public static final String DISPLAY_REFRESH_RATE_SYSTEM = "system";
 	public static final String KEY_SCREEN_ROTATION_MODE = "android_screen_rotation_mode";
 	public static final String KEY_COMBAT_RENDER_SCALE_ENABLED = "android_combat_render_scale_enabled";
+	static final String KEY_LOW_LEVEL_OPTIMIZATION_ENABLED = "android_low_level_optimization_enabled";
+	static final String KEY_OPTIMIZATION_GLES_ENABLED = "android_optimization_gles_enabled";
+	static final String KEY_OPTIMIZATION_COMBAT_CODE_ENABLED = "android_optimization_combat_code_enabled";
+	static final String KEY_OPTIMIZATION_VFX_ENABLED = "android_optimization_vfx_enabled";
+	static final String KEY_OPTIMIZATION_LEARNING_ENABLED = "android_optimization_learning_enabled";
+	private static final String[] OPTIMIZATION_DETAIL_KEYS = {
+		KEY_OPTIMIZATION_GLES_ENABLED, KEY_OPTIMIZATION_COMBAT_CODE_ENABLED,
+		KEY_OPTIMIZATION_VFX_ENABLED, KEY_OPTIMIZATION_LEARNING_ENABLED
+	};
 	public static final String KEY_IN_GAME_OVERLAY_ENABLED = "android_in_game_overlay_enabled";
 	public static final String KEY_FLOATING_MOUSE_ENABLED = "android_floating_mouse_enabled";
 	public static final String KEY_BUILTIN_FULL_KEYBOARD = "android_builtin_full_keyboard";
@@ -189,6 +198,7 @@ public final class ExtraSettingsRepository {
 		putVector(settings, "window_size", 1920, 1080);
 		putVector(settings, "fullscreen_render_size", 0, 0);
 		settings.put(KEY_COMBAT_RENDER_SCALE_ENABLED, true);
+		ensureOptimizationDefaults(settings);
 		settings.put("preload_enabled", true);
 		settings.put("preload_render_warmup_enabled", false);
 		settings.put("preload_startup_common_enabled", true);
@@ -254,6 +264,7 @@ public final class ExtraSettingsRepository {
 		changed |= putIfMissing(settings, "schema_version", SETTINGS_SCHEMA_VERSION);
 		changed |= putIfMissing(settings, "aspect_ratio", "auto");
 		changed |= putIfMissing(settings, "shader_compatibility_mode", false);
+		changed |= ensureOptimizationDefaults(settings);
 		changed |= putIfMissing(settings, "preload_enabled", true);
 		changed |= putIfMissing(settings, "preload_render_warmup_enabled", false);
 		changed |= putIfMissing(settings, "preload_startup_common_enabled", true);
@@ -618,6 +629,22 @@ public final class ExtraSettingsRepository {
 		applyAspectRatio("auto");
 		applyDisplayPreset(DISPLAY_PRESET_ORIGINAL);
 		applyOperationPreset(OPERATION_PRESET_TOUCH);
+	}
+
+	private boolean ensureOptimizationDefaults(JSONObject settings) throws JSONException {
+		boolean changed = putIfMissing(settings, KEY_LOW_LEVEL_OPTIMIZATION_ENABLED, true);
+		for (String key : OPTIMIZATION_DETAIL_KEYS) {
+			changed |= putIfMissing(settings, key, true);
+		}
+		return changed;
+	}
+
+	public void resetOptimizationDefaults() throws Exception {
+		saveSetting(settings -> {
+			for (String key : OPTIMIZATION_DETAIL_KEYS) {
+				settings.put(key, true);
+			}
+		});
 	}
 
 	public void resetPreloadAdvancedDefaults() throws Exception {

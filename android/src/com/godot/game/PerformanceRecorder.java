@@ -46,8 +46,24 @@ public final class PerformanceRecorder {
 	private static final String TAG = "Sts2Perf";
 	private static final int KEEP_FILES = 8;
 	private static final long SEGMENT_BYTES = 16L * 1024 * 1024;
+	private static final long SLOW_FRAME_NS = 25_000_000L;
 	private static final AtomicReference<PerformanceRecorder> active = new AtomicReference<>();
 
+	private static native long nativeStart();
+	private static native void nativeStop(long epoch);
+	private static native void nativeBeginFrame(long epoch);
+	private static native int nativeFinishFrame(long epoch, String[] labels, long[] values);
+
+	private static long startTrace() {
+		try {
+			System.loadLibrary("sts2_frame_trace");
+			return nativeStart();
+		} catch (UnsatisfiedLinkError | SecurityException unavailable) {
+			return 0; // Keep the five base measurements without managed spans.
+		}
+	}
+
+	private final long traceEpoch;
 	private final Context context;
 	private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(r -> {
 		Thread thread = new Thread(r, "Sts2PerfWriter");
@@ -75,6 +91,7 @@ public final class PerformanceRecorder {
 
 	private PerformanceRecorder(Context context) {
 		this.context = context.getApplicationContext();
+		traceEpoch = startTrace();
 	}
 
 	static File recordsDirectory(Context context) throws IOException {
@@ -96,6 +113,7 @@ public final class PerformanceRecorder {
 	synchronized Future<?> stop() {
 		if (finishing == null) {
 			active.compareAndSet(this, null);
+			if (traceEpoch != 0) nativeStop(traceEpoch);
 			finishing = worker.submit(() -> flush(true));
 			worker.shutdown();
 		}
@@ -109,6 +127,7 @@ public final class PerformanceRecorder {
 		r.swapStartNs = -1;
 		r.startCpuNs = Debug.threadCpuTimeNanos();
 		r.startNs = SystemClock.elapsedRealtimeNanos();
+		if (r.traceEpoch != 0) nativeBeginFrame(r.traceEpoch);
 	}
 
 	public static void beforeSwap() {
@@ -134,6 +153,16 @@ public final class PerformanceRecorder {
 		long endNs = SystemClock.elapsedRealtimeNanos();
 		long cpuNs = Debug.threadCpuTimeNanos() - startCpuNs;
 		frameThread = null;
+		long interval = previousNs < 0 || previousVulkan != vulkan ? -1 : endNs - previousNs;
+		Evidence evidence = null;
+		if (traceEpoch != 0) {
+			if (success && duration(interval, endNs - startNs) > SLOW_FRAME_NS) {
+				evidence = new Evidence();
+				evidence.size = nativeFinishFrame(traceEpoch, evidence.labels, evidence.values);
+			} else {
+				nativeFinishFrame(traceEpoch, null, null);
+			}
+		}
 		synchronized (this) {
 			if (active.get() != this) return;
 			if (!success) {
@@ -141,13 +170,13 @@ public final class PerformanceRecorder {
 				previousNs = -1;
 				return;
 			}
-			long interval = previousNs < 0 || previousVulkan != vulkan ? -1 : endNs - previousNs;
 			previousNs = endNs;
 			previousVulkan = vulkan;
 			if (pending.size == Batch.CAPACITY) {
 				pending.dropped++;
 				return;
 			}
+			pending.evidence[pending.size] = evidence;
 			int index = pending.size++ * Batch.WIDTH;
 			pending.data[index] = endNs;
 			pending.data[index + 1] = interval;
@@ -157,10 +186,24 @@ public final class PerformanceRecorder {
 		}
 	}
 
+	private static long duration(long interval, long wall) {
+		return interval < 0 ? wall : interval;
+	}
+
+	// JNI copies only a slow frame, before the render thread starts its next
+	// draw. The batch handoff then gives the writer sole ownership.
+	static final class Evidence {
+		private static final int MAX_PHASES = 16; // frame_trace.c
+		final String[] labels = new String[2 + 2 * MAX_PHASES]; // context then phase/detail pairs
+		final long[] values = new long[1 + 3 * MAX_PHASES]; // dropped then exclusive/count/slowest
+		int size;
+	}
+
 	private static final class Batch {
 		static final int CAPACITY = 512;
 		static final int WIDTH = 5;
 		final long[] data = new long[CAPACITY * WIDTH];
+		final Evidence[] evidence = new Evidence[CAPACITY];
 		int size, dropped, errors;
 	}
 
@@ -209,6 +252,8 @@ public final class PerformanceRecorder {
 			.put("manufacturer", Build.MANUFACTURER).put("model", Build.MODEL).put("sdk", Build.VERSION.SDK_INT)
 			.put("renderer_setting", RendererPreference.getSelectedRenderer(context))
 			.put("measurement", "GLES successful EGL swap return; swap_ns=-1: Vulkan GodotLib.step return. Not presentation or GPU time.")
+			.put("slow_frame_threshold_ns", SLOW_FRAME_NS)
+			.put("frame_trace_available", traceEpoch != 0)
 			.put("columns", new JSONArray().put("elapsed_ns").put("interval_ns").put("render_ns").put("thread_cpu_ns").put("swap_ns"));
 		if (Build.VERSION.SDK_INT >= 31) header.put("soc", Build.SOC_MODEL);
 		File settings = new ExtraSettingsRepository(context).getSettingsFile();
@@ -239,6 +284,7 @@ public final class PerformanceRecorder {
 		int n = 0;
 		long sum = 0;
 		StringBuilder rows = new StringBuilder(batch.size * 60);
+		StringBuilder slow = null;
 		for (int i = 0; i < batch.size * Batch.WIDTH; i += Batch.WIDTH) {
 			long interval = batch.data[i + 1];
 			if (interval > 0) {
@@ -249,6 +295,13 @@ public final class PerformanceRecorder {
 			rows.append('[').append(batch.data[i]);
 			for (int j = 1; j < Batch.WIDTH; j++) rows.append(',').append(batch.data[i + j]);
 			rows.append(']');
+			long render = batch.data[i + 2], swap = batch.data[i + 4];
+			if (duration(interval, render + Math.max(0, swap)) <= SLOW_FRAME_NS) continue;
+			if (slow == null) slow = new StringBuilder(480);
+			else slow.append(',');
+			int index = i / Batch.WIDTH;
+			slow.append(slowAttribution(batch.data[i], interval, render, batch.data[i + 3], swap, batch.evidence[index]));
+			batch.evidence[index] = null;
 		}
 		JSONObject stats = new JSONObject().put("event", "frames").put("dropped_samples", batch.dropped).put("egl_errors", batch.errors);
 		if (n > 0) {
@@ -265,7 +318,47 @@ public final class PerformanceRecorder {
 		writer.write(prefix, 0, prefix.length() - 1);
 		writer.write(",\"samples\":[");
 		writer.write(rows.toString());
+		if (slow != null) {
+			writer.write("],\"slow_attribution\":[");
+			writer.write(slow.toString());
+		}
 		writer.write("]}\n");
+	}
+
+	static JSONObject slowAttribution(long elapsed, long interval, long render, long cpu, long swap, Evidence evidence)
+			throws JSONException {
+		long wall = render + Math.max(0, swap);
+		long wait = interval < 0 ? -1 : Math.max(0, interval - wall);
+		long gap = Math.max(0, wall - cpu);
+		JSONObject row = new JSONObject().put("elapsed_ns", elapsed).put("duration_ns", duration(interval, wall))
+			.put("interval_ns", interval).put("inter_frame_wait_ns", wait).put("frame_wall_ns", wall)
+			.put("render_ns", render).put("swap_ns", swap).put("thread_cpu_ns", cpu).put("cpu_gap_ns", gap)
+			.put("renderer", swap < 0 ? "vulkan" : "gles");
+		JSONArray phases = new JSONArray();
+		long measured = 0;
+		if (evidence != null) {
+			if (evidence.labels[0] != null) {
+				row.put("context", new JSONObject().put("phase", evidence.labels[0]).put("detail", evidence.labels[1]));
+			}
+			for (int i = 0; i < evidence.size; i++) {
+				long exclusive = evidence.values[1 + 3 * i];
+				measured += exclusive;
+				phases.put(new JSONObject().put("phase", evidence.labels[2 + 2 * i]).put("detail", evidence.labels[3 + 2 * i])
+					.put("exclusive_ns", exclusive).put("count", evidence.values[2 + 3 * i]).put("slowest_ns", evidence.values[3 + 3 * i]));
+			}
+		}
+		long remaining = Math.max(0, render - measured);
+		String dominant = "unknown";
+		if (wait > Math.max(swap, Math.max(measured, remaining))) dominant = "inter_frame_wait";
+		else if (swap > Math.max(wait, Math.max(measured, remaining))) dominant = "swap";
+		else if (measured > Math.max(remaining, Math.max(wait, swap))) dominant = "measured";
+		// CPU gap overlaps both swap and spans. Only label a dominant residual
+		// when even its lower bound explains most of the unmeasured render time.
+		else if (remaining > Math.max(measured, Math.max(wait, swap)) && gap - Math.max(0, swap) - measured > remaining / 2) {
+			dominant = "cpu_gap";
+		}
+		return row.put("phases", phases).put("measured_ns", measured).put("unattributed_ns", remaining)
+			.put("dropped_spans", evidence == null ? 0 : evidence.values[0]).put("dominant", dominant);
 	}
 
 	private JSONObject systemSample() throws JSONException {

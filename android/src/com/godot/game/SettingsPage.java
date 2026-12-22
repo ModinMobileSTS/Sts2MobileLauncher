@@ -682,7 +682,7 @@ public final class SettingsPage {
 		MaterialButton performanceRecords = ExtraSettingsUi.outlineButton(context, R.string.performance_recording_open_records, R.drawable.ic_folder_24);
 		performanceRecords.setOnClickListener(v -> actions.openPerformanceRecords());
 		ExtraSettingsUi.addSmallSpacing(content, performanceRecords);
-		addSwitchDetailsRow(content, R.drawable.ic_bolt_24, R.string.preload_switch, R.string.preload_hint, settings.optBoolean("preload_enabled", true), checked -> repository.saveSetting(root -> root.put("preload_enabled", checked)), this::showPreloadAdvancedBottomSheet);
+		addPreloadControls(content, settings);
 		addSpinnerRow(content, R.drawable.ic_high_quality_24, R.string.display_refresh_rate_title, buildDisplayRefreshRateLabels(), findStringIndex(DISPLAY_REFRESH_RATE_VALUES, repository.getDisplayRefreshRateMode(settings)), position -> repository.saveDisplayRefreshRateMode(DISPLAY_REFRESH_RATE_VALUES[position]));
 		addSwitchRow(content, R.drawable.ic_ms_tune_24, R.string.in_game_overlay_switch, R.string.in_game_overlay_hint, settings.optBoolean(ExtraSettingsRepository.KEY_IN_GAME_OVERLAY_ENABLED, false), checked -> repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_IN_GAME_OVERLAY_ENABLED, checked)));
 		addSwitchRow(content, R.drawable.ic_ms_build_24, R.string.dev_tools_switch, R.string.dev_tools_hint, settings.optBoolean(ExtraSettingsRepository.KEY_DEV_TOOLS_ENABLED, false), checked -> {
@@ -1113,19 +1113,28 @@ public final class SettingsPage {
 	}
 
 	private void addSwitchRow(LinearLayout parent, int iconRes, int titleRes, int hintRes, boolean checked, BoolSettingOperation operation) {
-		MaterialSwitch switchView = addSwitchRow(parent, iconRes, titleRes, hintRes, checked);
-		switchView.setOnCheckedChangeListener((buttonView, isChecked) -> {
+		bindSwitch(addSwitchRow(parent, iconRes, titleRes, hintRes, checked), operation);
+	}
+
+	private void bindSwitch(MaterialSwitch toggle, BoolSettingOperation operation) {
+		toggle.setOnCheckedChangeListener((button, checked) -> {
+			if (!button.isEnabled()) return;
 			try {
-				operation.apply(isChecked);
+				operation.apply(checked);
 				actions.showMessage(context.getString(R.string.status_settings_saved));
 			} catch (Exception exception) {
+				button.setChecked(!checked);
 				actions.showError(exception);
 			}
 		});
 	}
 
 	private MaterialSwitch addSwitchRow(LinearLayout parent, int iconRes, int titleRes, int hintRes, boolean checked) {
-		MaterialCardView rowCard = ExtraSettingsUi.clickableCard(context);
+		return addSwitchRow(parent, iconRes, titleRes, hintRes, checked, ExtraSettingsUi.clickableCard(context), null);
+	}
+
+	private MaterialSwitch addSwitchRow(LinearLayout parent, int iconRes, int titleRes, int hintRes, boolean checked,
+			MaterialCardView rowCard, MaterialButton details) {
 		rowCard.setCardBackgroundColor(ExtraSettingsUi.COLOR_SURFACE_VARIANT);
 		rowCard.setStrokeWidth(0);
 		rowCard.setRadius(ExtraSettingsUi.dp(context, 16));
@@ -1140,47 +1149,55 @@ public final class SettingsPage {
 			textColumn.addView(ExtraSettingsUi.caption(context, context.getString(hintRes)));
 		}
 		MaterialSwitch switchView = new MaterialSwitch(context);
+		switchView.setContentDescription(context.getString(titleRes));
 		switchView.setChecked(checked);
 		row.addView(switchView);
+		if (details != null) row.addView(details);
 		rowContent.addView(row);
-		rowCard.setOnClickListener(v -> switchView.setChecked(!switchView.isChecked()));
+		rowCard.setOnClickListener(v -> {
+			if (switchView.isEnabled()) switchView.toggle();
+		});
 		ExtraSettingsUi.addSmallSpacing(parent, rowCard);
 		return switchView;
 	}
 
-	private void addSwitchDetailsRow(LinearLayout parent, int iconRes, int titleRes, int hintRes, boolean checked, BoolSettingOperation operation, View.OnClickListener detailsClickListener) {
-		MaterialCardView rowCard = ExtraSettingsUi.clickableCard(context);
-		rowCard.setCardBackgroundColor(ExtraSettingsUi.COLOR_SURFACE_VARIANT);
-		rowCard.setStrokeWidth(0);
-		rowCard.setRadius(ExtraSettingsUi.dp(context, 16));
-		LinearLayout rowContent = ExtraSettingsUi.cardContent(context, rowCard);
-		rowContent.setPadding(ExtraSettingsUi.dp(context, 14), ExtraSettingsUi.dp(context, 12), ExtraSettingsUi.dp(context, 14), ExtraSettingsUi.dp(context, 12));
-		LinearLayout row = ExtraSettingsUi.horizontal(context);
-		row.addView(ExtraSettingsUi.icon(context, iconRes, ExtraSettingsUi.COLOR_ON_SURFACE_VARIANT, 22));
-		LinearLayout textColumn = ExtraSettingsUi.vertical(context);
-		row.addView(textColumn, labelParams());
-		textColumn.addView(ExtraSettingsUi.label(context, titleRes));
-		if (hintRes != 0) {
-			textColumn.addView(ExtraSettingsUi.caption(context, context.getString(hintRes)));
-		}
-		MaterialSwitch switchView = new MaterialSwitch(context);
-		switchView.setChecked(checked);
-		switchView.setOnCheckedChangeListener((buttonView, isChecked) -> {
-			try {
-				operation.apply(isChecked);
-				actions.showMessage(context.getString(R.string.status_settings_saved));
-			} catch (Exception exception) {
-				actions.showError(exception);
-			}
-		});
+	private MaterialButton detailsButton(int title, View.OnClickListener click) {
 		MaterialButton details = ExtraSettingsUi.iconButton(context, R.drawable.ic_chevron_right_24);
-		details.setContentDescription(context.getString(R.string.preload_advanced_title));
-		details.setOnClickListener(detailsClickListener);
-		row.addView(switchView);
-		row.addView(details);
-		rowContent.addView(row);
-		rowCard.setOnClickListener(v -> switchView.setChecked(!switchView.isChecked()));
-		ExtraSettingsUi.addSmallSpacing(parent, rowCard);
+		details.setContentDescription(context.getString(title));
+		details.setOnClickListener(v -> {
+			if (v.isEnabled()) click.onClick(v);
+		});
+		return details;
+	}
+
+	private void addPreloadControls(LinearLayout content, JSONObject settings) {
+		boolean optimized = settings.optBoolean(ExtraSettingsRepository.KEY_LOW_LEVEL_OPTIMIZATION_ENABLED, true);
+		MaterialSwitch mode = addSwitchRow(content, R.drawable.ic_speed_24, R.string.optimization_switch,
+			R.string.optimization_hint, optimized, ExtraSettingsUi.clickableCard(context),
+			detailsButton(R.string.optimization_details, this::showOptimizationDetails));
+		MaterialCardView legacyCard = ExtraSettingsUi.clickableCard(context);
+		MaterialButton legacyDetails = detailsButton(R.string.preload_advanced_title, this::showPreloadAdvancedBottomSheet);
+		MaterialSwitch legacy = addSwitchRow(content, R.drawable.ic_bolt_24, R.string.preload_switch, R.string.preload_hint,
+			false, legacyCard, legacyDetails);
+		// The disabled presentation is not the saved legacy preference.
+		Runnable updateLegacy = () -> {
+			boolean available = !mode.isChecked();
+			legacy.setEnabled(false);
+			legacy.setChecked(available && settings.optBoolean("preload_enabled", true));
+			legacy.setEnabled(available);
+			legacyDetails.setEnabled(available);
+			legacyCard.setEnabled(available);
+			legacyCard.setAlpha(available ? 1f : 0.55f);
+		};
+		updateLegacy.run();
+		bindSwitch(legacy, checked -> {
+			repository.saveSetting(root -> root.put("preload_enabled", checked));
+			settings.put("preload_enabled", checked);
+		});
+		bindSwitch(mode, checked -> {
+			repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_LOW_LEVEL_OPTIMIZATION_ENABLED, checked));
+			updateLegacy.run();
+		});
 	}
 
 	private LinearLayout.LayoutParams labelParams() {
@@ -1294,6 +1311,37 @@ public final class SettingsPage {
 			.show();
 	}
 
+	private void showOptimizationDetails(View anchor) {
+		try {
+			JSONObject settings = repository.loadSettingsJson();
+			BottomSheetDialog dialog = new BottomSheetDialog(context);
+			LinearLayout content = ExtraSettingsUi.vertical(context);
+			int padding = ExtraSettingsUi.dp(context, 16);
+			content.setPadding(padding, 0, padding, ExtraSettingsUi.dp(context, 24));
+			content.addView(ExtraSettingsUi.iconTitleRow(context, R.drawable.ic_speed_24,
+				R.string.optimization_details, R.string.optimization_subtitle, null));
+			addOptimizationOption(content, settings, ExtraSettingsRepository.KEY_OPTIMIZATION_GLES_ENABLED,
+				R.drawable.ic_auto_awesome_24, R.string.optimization_gles, R.string.optimization_gles_hint);
+			addOptimizationOption(content, settings, ExtraSettingsRepository.KEY_OPTIMIZATION_VFX_ENABLED,
+				R.drawable.ic_layers_24, R.string.optimization_vfx, R.string.optimization_vfx_hint);
+			addOptimizationOption(content, settings, ExtraSettingsRepository.KEY_OPTIMIZATION_COMBAT_CODE_ENABLED,
+				R.drawable.ic_speed_24, R.string.preload_combat_code_switch, R.string.preload_combat_code_hint);
+			addOptimizationOption(content, settings, ExtraSettingsRepository.KEY_OPTIMIZATION_LEARNING_ENABLED,
+				R.drawable.ic_list_24, R.string.preload_learned_assets_switch, R.string.preload_learned_assets_hint);
+			addPreloadActions(content, dialog, true);
+			ScrollableBottomSheet.setContent(dialog, content);
+			configureBottomSheetWindow(dialog);
+			dialog.show();
+		} catch (Exception exception) {
+			actions.showError(exception);
+		}
+	}
+
+	private void addOptimizationOption(LinearLayout content, JSONObject settings, String key, int icon, int title, int hint) {
+		addSwitchRow(content, icon, title, hint, settings.optBoolean(key, true),
+			checked -> repository.saveSetting(root -> root.put(key, checked)));
+	}
+
 	private void showPreloadAdvancedBottomSheet(View anchor) {
 		try {
 			BottomSheetDialog dialog = new BottomSheetDialog(context);
@@ -1334,13 +1382,19 @@ public final class SettingsPage {
 		addSwitchRow(content, R.drawable.ic_save_24, R.string.preload_protect_warm_cache_switch, R.string.preload_protect_warm_cache_hint, settings.optBoolean("preload_protect_warm_cache_enabled", true), checked -> repository.saveSetting(root -> root.put("preload_protect_warm_cache_enabled", checked)));
 		addSwitchRow(content, R.drawable.ic_layers_24, R.string.preload_gameplay_assets_switch, R.string.preload_gameplay_assets_hint, settings.optBoolean("preload_gameplay_assets_enabled", false), checked -> repository.saveSetting(root -> root.put("preload_gameplay_assets_enabled", checked)));
 		addSwitchRow(content, R.drawable.ic_list_24, R.string.preload_learned_assets_switch, R.string.preload_learned_assets_hint, settings.optBoolean("preload_learned_assets_enabled", true), checked -> repository.saveSetting(root -> root.put("preload_learned_assets_enabled", checked)));
+		addPreloadActions(content, dialog, false);
+		return scrollView;
+	}
+
+	private void addPreloadActions(LinearLayout content, BottomSheetDialog dialog, boolean optimized) {
 		LinearLayout buttons = ExtraSettingsUi.horizontal(context);
 		MaterialButton reset = ExtraSettingsUi.outlineButton(context, R.string.preload_restore_defaults, R.drawable.ic_restart_alt_24);
 		MaterialButton close = ExtraSettingsUi.tonalButton(context, android.R.string.ok, 0);
 		reset.setOnClickListener(v -> {
 			try {
-				repository.resetPreloadAdvancedDefaults();
-				actions.showMessage(context.getString(R.string.preload_defaults_restored));
+				if (optimized) repository.resetOptimizationDefaults();
+				else repository.resetPreloadAdvancedDefaults();
+				actions.showMessage(context.getString(optimized ? R.string.optimization_defaults_restored : R.string.preload_defaults_restored));
 				dialog.dismiss();
 			} catch (Exception exception) {
 				actions.showError(exception);
@@ -1350,7 +1404,6 @@ public final class SettingsPage {
 		buttons.addView(reset, weighted(0));
 		buttons.addView(close, weighted(10));
 		ExtraSettingsUi.addSmallSpacing(content, buttons);
-		return scrollView;
 	}
 
 	private void showCustomScaleDialog() {

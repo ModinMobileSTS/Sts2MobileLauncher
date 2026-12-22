@@ -96,6 +96,7 @@ public class PerformanceRecordingSettingsTest {
 		List<JSONObject> lines = read(onlyRecording());
 		assertEquals(120, lines.get(0).getInt("fps_limit"));
 		assertFalse(lines.toString().contains("never-include-me"));
+		assertFalse(lines.stream().anyMatch(line -> line.has("slow_attribution")));
 		List<JSONArray> rows = samples(lines);
 		assertEquals(3, rows.size());
 		assertEquals(-1, rows.get(0).getLong(1));
@@ -108,6 +109,115 @@ public class PerformanceRecordingSettingsTest {
 		assertEquals(100, end.getDouble("fps"), 0.001);
 		assertEquals(10, end.getDouble("max_ms"), 0.001);
 		assertTrue(lines.stream().anyMatch(line -> "system".equals(line.optString("event")) && line.has("cpu_process_ms")));
+	}
+
+	@Test public void slowFrameAttributionIsSparseAndStrictlyAboveTwentyFiveMs() throws Exception {
+		start();
+		glesFrame(12, 13, EGL14.EGL_SUCCESS); // exactly 25 ms: no attribution
+		glesFrame(23, 2, EGL14.EGL_SUCCESS); // exactly 25 ms frame and interval: still no attribution
+		advance(5); // the interval includes this pacing gap; the current frame remains 26 ms
+		glesFrame(24, 2, EGL14.EGL_SUCCESS);
+		stop();
+
+		List<JSONObject> lines = read(onlyRecording());
+		List<JSONArray> rows = samples(lines);
+		assertEquals(3, rows.size());
+		List<JSONObject> slow = attributions(lines);
+		assertEquals(1, slow.size());
+		JSONObject item = slow.get(0);
+		assertEquals(rows.get(2).getLong(0), item.getLong("elapsed_ns"));
+		assertEquals("gles", item.getString("renderer"));
+		assertEquals(31_000_000L, item.getLong("duration_ns"));
+		assertEquals(26_000_000L, item.getLong("frame_wall_ns"));
+		assertEquals(24_000_000L, item.getLong("render_ns"));
+		assertEquals(2_000_000L, item.getLong("swap_ns"));
+		assertEquals(5_000_000L, item.getLong("inter_frame_wait_ns"));
+	}
+
+	@Test public void slowEvidenceEscapesLabelsAndDoesNotCountContextOrSwapAsMeasuredWork() throws Exception {
+		PerformanceRecorder.Evidence evidence = new PerformanceRecorder.Evidence();
+		evidence.size = 2;
+		evidence.labels[0] = "room";
+		evidence.labels[1] = "fight\n\"A\"";
+		evidence.labels[2] = "asset\tload";
+		evidence.labels[3] = "res://路径/\"card\"\\line\n\u0000.tscn";
+		evidence.labels[4] = "attach";
+		evidence.values[0] = 1;
+		evidence.values[1] = 15_000_000;
+		evidence.values[2] = 2;
+		evidence.values[3] = 11_000_000;
+		evidence.values[4] = 7_000_000;
+		evidence.values[5] = 1;
+		evidence.values[6] = 7_000_000;
+		String line = PerformanceRecorder.slowAttribution(100_000_000, 32_000_000, 25_000_000, 3_000_000, 4_000_000, evidence).toString();
+		assertFalse(line.contains("\n"));
+		JSONObject row = new JSONObject(line);
+		assertEquals("measured", row.getString("dominant"));
+		assertEquals(22_000_000, row.getLong("measured_ns"));
+		assertEquals(3_000_000, row.getLong("unattributed_ns"));
+		assertEquals(1, row.getInt("dropped_spans"));
+		assertEquals("fight\n\"A\"", row.getJSONObject("context").getString("detail"));
+		JSONArray phases = row.getJSONArray("phases");
+		JSONObject first = phases.getJSONObject(0);
+		assertEquals("asset\tload", first.getString("phase"));
+		assertEquals(evidence.labels[3], first.getString("detail"));
+		assertEquals(2, first.getInt("count"));
+		assertEquals(15_000_000, first.getLong("exclusive_ns"));
+		assertEquals(11_000_000, first.getLong("slowest_ns"));
+		assertFalse(phases.getJSONObject(1).has("detail"));
+	}
+
+	@Test public void dominantGapRequiresEvidenceOutsideSwapAndMeasuredWork() throws Exception {
+		assertEquals("unknown", PerformanceRecorder.slowAttribution(0, -1, 30_000_000, 22_000_000, -1, null).getString("dominant"));
+		assertEquals("cpu_gap", PerformanceRecorder.slowAttribution(0, -1, 30_000_000, 8_000_000, -1, null).getString("dominant"));
+		assertEquals("unknown", PerformanceRecorder.slowAttribution(0, -1, 30_000_000, 21_000_000, 17_000_000, null).getString("dominant"));
+		start();
+		glesFrame(1, 28, EGL14.EGL_SUCCESS);
+		stop();
+		List<JSONObject> lines = read(onlyRecording());
+		assertEquals(5, samples(lines).get(0).length());
+		JSONObject swap = attributions(lines).get(0);
+		assertEquals("swap", swap.getString("dominant"));
+		assertEquals(0, swap.getJSONArray("phases").length());
+		assertEquals(1_000_000L, swap.getLong("unattributed_ns"));
+		assertFalse(swap.has("context"));
+	}
+
+	private static List<JSONObject> attributions(List<JSONObject> lines) throws Exception {
+		List<JSONObject> result = new ArrayList<>();
+		for (JSONObject line : lines) {
+			JSONArray slow = line.optJSONArray("slow_attribution");
+			if (slow == null) continue;
+			for (int i = 0; i < slow.length(); i++) result.add(slow.getJSONObject(i));
+		}
+		return result;
+	}
+
+	@Test public void longFirstStepAndPacingGapDoNotBridgeRenderersOrEglFailures() throws Exception {
+		start();
+		glesFrame(50, 1, EGL14.EGL_CONTEXT_LOST);
+		advance(40);
+		glesFrame(23, 3, EGL14.EGL_SUCCESS);
+		advance(50);
+		PerformanceRecorder.beginFrame();
+		advance(27);
+		PerformanceRecorder.afterVulkanStep();
+		advance(25);
+		PerformanceRecorder.beginFrame();
+		advance(1);
+		PerformanceRecorder.afterVulkanStep();
+		stop();
+		List<JSONObject> slow = attributions(read(onlyRecording()));
+		assertEquals(3, slow.size());
+		assertEquals(-1, slow.get(0).getLong("interval_ns"));
+		assertEquals(26_000_000L, slow.get(0).getLong("duration_ns"));
+		assertEquals("vulkan", slow.get(1).getString("renderer"));
+		assertEquals(-1, slow.get(1).getLong("inter_frame_wait_ns"));
+		assertEquals(-1, slow.get(1).getLong("swap_ns"));
+		assertEquals(27_000_000L, slow.get(1).getLong("frame_wall_ns"));
+		assertEquals(25_000_000L, slow.get(2).getLong("inter_frame_wait_ns"));
+		assertEquals("inter_frame_wait", slow.get(2).getString("dominant"));
+		assertEquals(1_000_000L, slow.get(2).getLong("unattributed_ns"));
 	}
 
 	@Test public void actualVulkanRendererRecordsStepWithoutEglAndDoesNotBridgePause() throws Exception {

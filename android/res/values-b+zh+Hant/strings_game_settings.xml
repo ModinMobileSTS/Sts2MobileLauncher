@@ -1091,7 +1091,16 @@
     <string name="display_refresh_rate_high_desc">優先使用目前解析度下裝置支援的最高更新率。實際 FPS 仍受遊戲影格率上限限制。</string>
     <string name="display_refresh_rate_60hz_desc">僅請求裝置支援的約 60 Hz 模式；不支援時交回系統，不把其他更新率當作 60 Hz。系統可能不採納請求。</string>
     <string name="display_refresh_rate_system_desc">撤銷本應用程式的視窗與渲染 Surface 更新率偏好，由 Android 決定。</string>
-    <string name="preload_hint">這裡只控制總開關。點選右側箭頭可詳細管理預載入專案。</string>
+    <string name="optimization_switch">使用底層最佳化</string>
+    <string name="optimization_hint">接管啟動和進入遊戲的預載入。點選右側箭頭設定，下次啟動遊戲生效。</string>
+    <string name="optimization_details">底層最佳化細項</string>
+    <string name="optimization_subtitle">需使用配套的最佳化相容套件。僅開啟底層最佳化時生效，不改變原預載入設定。</string>
+    <string name="optimization_gles">OpenGL ES 著色器預編譯</string>
+    <string name="optimization_gles_hint">首次啟動時編譯並快取，進入遊戲和房間時補齊。需開啟著色器快取，Vulkan 不適用。</string>
+    <string name="optimization_vfx">快取全部戰鬥特效</string>
+    <string name="optimization_vfx_hint">快取全部戰鬥特效場景，不提前播放。預計額外占用 150–220 MB 記憶體或顯示記憶體。記憶體不足時可單獨關閉，保留漏載學習作為備援。</string>
+    <string name="optimization_defaults_restored">已恢復底層最佳化細項預設值</string>
+    <string name="preload_hint">關閉底層最佳化後可用。原有選擇會保留，點選右側箭頭管理細項。</string>
     <string name="preload_advanced_title">預載入詳細管理</string>
     <string name="preload_advanced_subtitle">選擇啟動和執行時分別預熱哪些快取。</string>
     <string name="preload_advanced_master_note">開啟或關閉總開關不會修改下面這些詳細專案的值。</string>
@@ -1127,7 +1136,7 @@
     <string name="preload_combat_hit_effect_warmup_switch">戰鬥命中特效預熱</string>
     <string name="preload_combat_hit_effect_warmup_hint">每個戰鬥房間內，在預熱遮罩後短暫渲染真實傷害數字、命中火花和常見攻擊特效，並以 0 音量預熱受擊音效；不會造成傷害。</string>
     <string name="preload_combat_code_switch">戰鬥程式碼預熱</string>
-    <string name="preload_combat_code_hint">啟動時編譯常用地圖、卡牌和戰鬥程式碼，減少首次使用時的停頓。可能延長啟動時間。</string>
+    <string name="preload_combat_code_hint">啟動時篩選可安全預熱的戰鬥程式碼，進入主選單後在背景編譯，減少首次使用時的停頓。需要配套的 Mono 執行環境。</string>
     <string name="preload_shader_mode_title">Shader 預熱</string>
     <string name="preload_shader_mode_off">關閉</string>
     <string name="preload_shader_mode_load_resources">載入已知 Shader 資源</string>
