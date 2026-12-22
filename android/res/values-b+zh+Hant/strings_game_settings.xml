@@ -71,8 +71,8 @@
     <string name="workshop_disabled">關閉</string>
     <string name="workshop_auto_update_check">自動檢查已記錄工作坊 MOD 更新</string>
     <string name="workshop_direct_access">工作坊相容存取</string>
-    <string name="workshop_direct_access_hint">直連 Steam 超時時，使用與 WorkshopOnAndroid 相同的 Steam 社群/API 路由，併兼容 SteamPipe CDN 下載。</string>
-    <string name="workshop_direct_access_disabled_notice">已關閉工作坊相容存取，部分網路下 Steam 社群或 SteamPipe CDN 可能超時。</string>
+    <string name="workshop_direct_access_hint">自動選擇 Steam 直連或第三方相容線路存取公開頁面、圖片和 API。不切換 MOD 下載來源。</string>
+    <string name="workshop_direct_access_disabled_notice">已改為直連 Steam，部分網路下頁面或前置檢查可能逾時。</string>
     <string name="workshop_supply_station">使用尖塔補給站下載</string>
     <string name="workshop_supply_station_hint">使用apricityx的尖塔補給站實現不登入匿名下載</string>
     <string name="workshop_supply_station_source">尖塔補給站</string>
@@ -87,6 +87,10 @@
     <string name="workshop_supply_station_failure">尖塔補給站下載失敗：%1$s\n\n請稍後重試，或關閉「使用尖塔補給站下載」後嘗試 Steam 下載。此錯誤不代表需要向站點登入 Steam。</string>
     <string name="workshop_supply_station_auth_hint">沒有 Steam 帳號，或目前帳號未購買遊戲時，也可以在「工作坊 → 設定」開啟「使用尖塔補給站下載」，嘗試透過 apricityx 的第三方服務匿名下載。部分項目仍可能不可用，請先閱讀開關左側「關於」中的說明和版權宣告。</string>
     <string name="workshop_supply_station_prerequisites_title">前置 MOD 檢查未完成</string>
+    <string name="workshop_prerequisites_retry">未能從 Steam 確認完整的前置清單。請檢查網路或開啟工作坊相容存取後重試。</string>
+    <string name="workshop_preview_refreshing">正在重新整理，暫時顯示上次的清單</string>
+    <string name="workshop_preview_retry">目前為上次的清單，點此重試</string>
+    <string name="workshop_preview_ready">清單已更新，點此查看</string>
     <string name="workshop_supply_station_prerequisites_failed">無法從 Steam 取得前置 MOD 列表。你可以繼續透過尖塔補給站下載目前項目，但這不代表沒有依賴；請根據 MOD 說明和匯入後的依賴提示補齊前置。</string>
     <string name="workshop_supply_station_disabled_update">此記錄來自尖塔補給站。請先在工作坊設定開啟「使用尖塔補給站下載」再更新；若要改用 Steam，請從項目頁面重新下載並選擇分支。</string>
     <string name="workshop_download_group">匯入分組</string>

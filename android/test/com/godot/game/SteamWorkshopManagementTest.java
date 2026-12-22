@@ -57,6 +57,8 @@ import static org.robolectric.Shadows.shadowOf;
 public class SteamWorkshopManagementTest {
 	private static final long CREATOR = 76561198000000001L;
 	private static volatile int authorPages;
+	private static volatile boolean previewOffline;
+	private static volatile boolean failFirstCheck;
 	private ActivityController<SteamWorkshopActivity> host;
 	private SteamWorkshopActivity activity;
 	private SteamWorkshopLibrary library;
@@ -64,8 +66,14 @@ public class SteamWorkshopManagementTest {
 
 	@Implements(value = SteamWorkshopCatalog.class, isInAndroidSdk = false)
 	public static class Catalog {
+		@Implementation protected SteamWorkshopCatalog.FrontPage cachedFrontPage(int size, SteamWorkshopCatalog.SortOption sort,
+			SteamWorkshopCatalog.TimeWindow time) {
+			return previewOffline ? new SteamWorkshopCatalog.FrontPage(new SteamWorkshopCatalog.SearchResult(1, 1,
+				List.of(item("90045", "Saved item", "Cards"))), true) : null;
+		}
 		@Implementation protected SteamWorkshopCatalog.SearchResult search(String query, int page, int size,
-			SteamWorkshopCatalog.SortOption sort, SteamWorkshopCatalog.TimeWindow time) {
+			SteamWorkshopCatalog.SortOption sort, SteamWorkshopCatalog.TimeWindow time) throws java.io.IOException {
+			if (previewOffline) throw new java.io.IOException("Offline");
 			return new SteamWorkshopCatalog.SearchResult(1, page, List.of(item("90001", "Atlas", "Cards")));
 		}
 		@Implementation protected SteamWorkshopCatalog.SearchResult searchByAuthor(long id, int page, int size) {
@@ -74,10 +82,16 @@ public class SteamWorkshopManagementTest {
 			return new SteamWorkshopCatalog.SearchResult(size + 1, page, List.of(page == 1
 				? item("90002", "Hidden", "TOOLS") : item("90003", "Visible", "Toolset")));
 		}
-		@Implementation protected SteamWorkshopCatalog.Detail loadDetail(SteamWorkshopCatalog.Item item) {
-			List<SteamWorkshopCatalog.RequiredItem> required = !item.getPublishedFileId().equals("90031") ? List.of()
+		@Implementation protected List<SteamWorkshopCatalog.RequiredItem> loadPrerequisites(SteamWorkshopCatalog.Item item) throws java.io.IOException {
+			if (failFirstCheck) {
+				failFirstCheck = false;
+				throw new java.io.IOException("Incomplete dependency list");
+			}
+			return !item.getPublishedFileId().equals("90031") && !item.getPublishedFileId().equals("90001") ? List.of()
 				: List.of(new SteamWorkshopCatalog.RequiredItem(2868840, "90032", "Shared API", "", "", 0L, 0L, 1L, ""));
-			return new SteamWorkshopCatalog.Detail(item, item.getDescription(), List.of(), required);
+		}
+		@Implementation protected SteamWorkshopCatalog.Detail loadDetail(SteamWorkshopCatalog.Item item) throws java.io.IOException {
+			return new SteamWorkshopCatalog.Detail(item, item.getDescription(), List.of(), loadPrerequisites(item));
 		}
 		@Implementation protected String loadChangeNotes(String id) {
 			return "Change history for " + id;
@@ -91,6 +105,8 @@ public class SteamWorkshopManagementTest {
 
 	@Before public void setUp() {
 		authorPages = 0;
+		previewOffline = false;
+		failFirstCheck = false;
 		host = Robolectric.buildActivity(SteamWorkshopActivity.class);
 		activity = host.get();
 		activity.setTheme(R.style.Theme_Sts2ExtraSettings);
@@ -102,6 +118,45 @@ public class SteamWorkshopManagementTest {
 	@After public void tearDown() {
 		if (ShadowDialog.getLatestDialog() != null) ShadowDialog.getLatestDialog().dismiss();
 		host.close();
+	}
+
+	@Test public void failedRefreshKeepsThePreviewUntilTheUserCanRecover() throws Exception {
+		previewOffline = true;
+		host.setup();
+		View list = field("searchList");
+		View screen = field("screenHost");
+		String retry = activity.getString(R.string.workshop_preview_retry);
+		await(() -> find(list, "Saved item") != null && find(screen, retry) != null);
+		previewOffline = false;
+		find(screen, retry).performClick();
+		await(() -> find(list, "Atlas") != null);
+		assertNull(find(list, "Saved item"));
+		assertNull(find(screen, retry));
+	}
+
+	@Test public void retryAfterFailedPreflightStillChecksMissingLocalManifestBeforeQueuing() throws Exception {
+		seed(record("90032", "public", 100)); // A record is not proof the dependency still exists.
+		failFirstCheck = true;
+		SteamWorkshopPreferences.setSupplyStationEnabled(activity, true);
+		host.setup();
+		View list = field("searchList");
+		String download = activity.getString(R.string.workshop_download_and_import);
+		await(() -> find(list, download) != null);
+		find(list, download).performClick();
+		await(() -> ShadowDialog.getLatestDialog() instanceof AlertDialog d && d.isShowing()
+			&& find(d.getWindow().getDecorView(), activity.getString(R.string.workshop_supply_station_prerequisites_title)) != null);
+		AlertDialog failure = (AlertDialog) ShadowDialog.getLatestDialog();
+		assertTrue(((List<?>) field("pendingDownloadQueue")).isEmpty());
+		assertTrue(((Map<?, ?>) field("downloadTasks")).isEmpty());
+		find(failure.getWindow().getDecorView(), activity.getString(R.string.mod_install_retry)).performClick();
+		await(() -> ShadowDialog.getLatestDialog() instanceof AlertDialog d && d.isShowing()
+			&& find(d.getWindow().getDecorView(), "Shared API") != null);
+		AlertDialog missing = (AlertDialog) ShadowDialog.getLatestDialog();
+		assertNotNull(find(missing.getWindow().getDecorView(), "#90032"));
+		missing.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+		shadowOf(Looper.getMainLooper()).idle();
+		assertTrue(((List<?>) field("pendingDownloadQueue")).isEmpty());
+		assertTrue(((Map<?, ?>) field("downloadTasks")).isEmpty());
 	}
 
 	@Test public void fullyHiddenFirstAuthorPageDoesNotStrandTheNextResult() throws Exception {

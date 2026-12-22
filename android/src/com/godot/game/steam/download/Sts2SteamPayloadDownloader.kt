@@ -158,6 +158,11 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
                     manifests += PreparedCandidate(candidate, depotKey, manifest)
                     val percent = 8 + ((index + 1) * 12 / candidates.size.coerceAtLeast(1))
                     emit(listener, Progress("resolve", percent, "Manifest ${candidate.depotId}: ${manifest.files.size} file(s)"))
+                    if (manifests.any { prepared ->
+                        REQUIRED_PAYLOAD_PATHS.all { prepared.manifest.containsPath(it) }
+                    }) {
+                        break
+                    }
                 } catch (error: Throwable) {
                     // Some shared depots may be unavailable or unrelated. Keep probing candidates.
                     rethrowIfCancelled(control, error)

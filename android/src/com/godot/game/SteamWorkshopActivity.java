@@ -24,10 +24,12 @@ import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.format.Formatter;
 import android.text.style.ForegroundColorSpan;
+import android.util.Log;
 import android.util.LruCache;
 import android.view.Gravity;
 import android.view.Menu;
 import android.view.MenuItem;
+import android.view.MotionEvent;
 import android.view.SubMenu;
 import android.view.View;
 import android.view.ViewGroup;
@@ -43,6 +45,7 @@ import android.widget.TextView;
 
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.PopupMenu;
+import androidx.core.view.OneShotPreDrawListener;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.AsyncListDiffer;
@@ -117,6 +120,8 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private LinearLayout drawer;
 	private boolean drawerOpen;
 	private RecyclerView searchList;
+	private MaterialButton previewNotice;
+	private boolean previewTouched;
 	private TextView workshopListTitle;
 	private MaterialButton workshopListSearchButton;
 	private WorkshopListAdapter searchAdapter;
@@ -240,6 +245,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			routeWorkshopIntent(getIntent());
 		}
 		if (!openedFromMods) requestFirstPage(currentQuery, false);
+		SteamWorkshopRouteWarmup.INSTANCE.start(getApplicationContext());
 	}
 
 	@Override protected void onSaveInstanceState(Bundle out) {
@@ -310,7 +316,11 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		resumed = false;
 		if (!showingSubscriptions && (loadingFirstPage || loadingMoreResults)) {
 			listGeneration++;
-			resumePublicPage = loadingFirstPage;
+			resumePublicPage = loadingFirstPage && lastSearchResult == null;
+			if (lastSearchResult != null) {
+				if (previewNotice.getVisibility() == View.VISIBLE) offerPreviewRefresh();
+				searchAdapter.notifyDataSetChanged(); // Rebind retained controls to the new generation.
+			}
 			loadingFirstPage = false;
 			loadingMoreResults = false;
 			updateLoadMoreView();
@@ -619,6 +629,10 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		progressWrap.setGravity(Gravity.CENTER);
 		progressWrap.addView(progressBar, new LinearLayout.LayoutParams(ExtraSettingsUi.dp(this, 36), ExtraSettingsUi.dp(this, 36)));
 		screen.addView(progressWrap, fullWidthTopMargin(8));
+		previewNotice = ExtraSettingsUi.textButton(this, "", R.drawable.ic_sync_24);
+		previewNotice.setMinHeight(ExtraSettingsUi.dp(this, 48));
+		previewNotice.setVisibility(View.GONE);
+		progressWrap.addView(previewNotice);
 		searchList = new RecyclerView(this);
 		searchList.setItemAnimator(null);
 		searchList.setClipToPadding(false);
@@ -628,6 +642,12 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		searchAdapter = new WorkshopListAdapter();
 		searchList.setAdapter(searchAdapter);
 		configureGrid(searchList, "browse");
+		searchList.addOnItemTouchListener(new RecyclerView.SimpleOnItemTouchListener() {
+			@Override public boolean onInterceptTouchEvent(RecyclerView view, MotionEvent event) {
+				if (event.getActionMasked() == MotionEvent.ACTION_DOWN) previewTouched = true;
+				return false;
+			}
+		});
 		searchList.addOnScrollListener(new RecyclerView.OnScrollListener() {
 			@Override public void onScrolled(RecyclerView view, int dx, int dy) { maybeLoadMoreSearchResults(); }
 		});
@@ -1300,6 +1320,9 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		refreshFilterLabels();
 		currentPage = 1;
 		lastSearchResult = null;
+		previewTouched = false;
+		previewNotice.setVisibility(View.GONE);
+		previewNotice.setOnClickListener(null);
 		loadingFirstPage = true;
 		updateTopSpinner();
 		loadingMoreResults = false;
@@ -1353,6 +1376,32 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		loadListPage(listGeneration, currentPage + 1);
 	}
 
+	private void offerPreviewRefresh() {
+		previewNotice.setText(R.string.workshop_preview_retry);
+		previewNotice.setEnabled(true);
+		previewNotice.setOnClickListener(v -> {
+			if (loadingFirstPage) return;
+			loadingFirstPage = true;
+			loadingMoreResults = false;
+			previewTouched = false;
+			previewNotice.setEnabled(false);
+			previewNotice.setText(R.string.workshop_preview_refreshing);
+			listGeneration++;
+			updateLoadMoreView();
+			searchAdapter.notifyDataSetChanged();
+			loadListPage(listGeneration, 1);
+		});
+	}
+
+	private void displayFirstPage(SteamWorkshopCatalog.SearchResult result, int generation, long started) {
+		showSearchResults(result);
+		OneShotPreDrawListener.add(searchList, () -> {
+			if (generation == listGeneration && searchList.isShown() && searchList.getChildCount() > 0) {
+				Log.i("STS2WorkshopPerf", "list_predraw elapsed_ms=" + (SystemClock.elapsedRealtime() - started));
+			}
+		});
+	}
+
 	private void loadListPage(int generation, int page) {
 		final String query = currentQuery;
 		final SteamWorkshopCatalog.SortOption sortOption = currentSortOption;
@@ -1360,17 +1409,37 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		final boolean subscriptions = showingSubscriptions;
 		final long creator = authorId;
 		final String accountKey = subscriptionsAccountKey;
+		final long started = SystemClock.elapsedRealtime();
 		startWorkshopBackgroundThread("sts2-workshop-page", () -> {
 			if (destroyed || generation != listGeneration) return;
 			SteamWorkshopCatalog.SearchResult result = null;
+			boolean cached = false;
 			Exception failure = null;
 			SteamAuthStore.AuthSnapshot identity = subscriptions ? SteamAuthStore.readSnapshot(this) : null;
 			if (destroyed || generation != listGeneration) return;
 			if (!subscriptions || accountKey.equals(steamAccountKey(identity))) {
 				try {
-					result = subscriptions ? catalog.loadSubscriptions(page, WORKSHOP_PAGE_SIZE)
-						: creator != 0 ? catalog.searchByAuthor(creator, page, WORKSHOP_PAGE_SIZE)
-						: catalog.search(query, page, WORKSHOP_PAGE_SIZE, sortOption, timeWindow);
+					if (generation == 1 && page == 1 && !subscriptions && creator == 0 && query.isEmpty()) {
+						SteamWorkshopCatalog.FrontPage previous = catalog.cachedFrontPage(WORKSHOP_PAGE_SIZE, sortOption, timeWindow);
+						if (previous != null && previous.getStale()) {
+							runOnUiThreadIfActive(() -> {
+								if (generation != listGeneration) return;
+								previewNotice.setText(R.string.workshop_preview_refreshing);
+								previewNotice.setEnabled(false);
+								previewNotice.setVisibility(View.VISIBLE);
+								updateTopSpinner();
+								displayFirstPage(previous.getResult(), generation, started);
+							});
+						} else if (previous != null) {
+							result = previous.getResult();
+							cached = true;
+						}
+					}
+					if (!cached) {
+						result = subscriptions ? catalog.loadSubscriptions(page, WORKSHOP_PAGE_SIZE)
+							: creator != 0 ? catalog.searchByAuthor(creator, page, WORKSHOP_PAGE_SIZE)
+							: catalog.search(query, page, WORKSHOP_PAGE_SIZE, sortOption, timeWindow);
+					}
 				} catch (Exception exception) {
 					failure = exception;
 				}
@@ -1379,6 +1448,8 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 				if (destroyed || generation != listGeneration) return;
 				if (subscriptions) identity = SteamAuthStore.readSnapshot(this);
 			}
+			Log.i("STS2WorkshopPerf", "list page=" + page + " cached=" + cached + " success=" + (failure == null)
+				+ " elapsed_ms=" + (SystemClock.elapsedRealtime() - started));
 			SteamAuthStore.AuthSnapshot checkedIdentity = identity;
 			SteamWorkshopCatalog.SearchResult loaded = result;
 			Exception error = failure;
@@ -1388,8 +1459,27 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 				if (page == 1) {
 					loadingFirstPage = false;
 					updateTopSpinner();
-					if (error == null) showSearchResults(loaded);
-					else if (Integer.valueOf(SCREEN_LIST).equals(screenHost.getTag())) showError(error);
+					boolean preview = previewNotice.getVisibility() == View.VISIBLE;
+					if (error != null) {
+						if (preview) offerPreviewRefresh();
+						else if (Integer.valueOf(SCREEN_LIST).equals(screenHost.getTag())) showError(error);
+					} else if (preview && (previewTouched || searchList.canScrollVertically(-1) || !searchList.isShown())) {
+						// Never replace a row beneath a finger, or jump back to the top during a download.
+						previewNotice.setText(R.string.workshop_preview_ready);
+						previewNotice.setEnabled(true);
+						previewNotice.setOnClickListener(v -> {
+							if (generation != listGeneration) return;
+							listGeneration++; // Discard a late page from the preview.
+							previewNotice.setVisibility(View.GONE);
+							previewNotice.setOnClickListener(null);
+							searchList.scrollToPosition(0);
+							showSearchResults(loaded);
+						});
+						searchList.post(this::maybeLoadMoreSearchResults);
+					} else {
+						previewNotice.setVisibility(View.GONE);
+						displayFirstPage(loaded, generation, started);
+					}
 				} else if (error == null) {
 					appendLoadedSearchResults(query, sortOption, timeWindow, loaded);
 				} else {
@@ -1793,10 +1883,13 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		detailContainer.addView(buildLoadingView(R.string.workshop_status_loading_detail), fullWidthTopMargin(24));
 		startWorkshopBackgroundThread("sts2-workshop-detail", () -> {
 			if (destroyed || generation != detailGeneration) return;
+			long started = SystemClock.elapsedRealtime();
 			try {
 				finishDetailLoad(generation, privateAccount, catalog.loadDetail(item), null);
 			} catch (Exception exception) {
 				finishDetailLoad(generation, privateAccount, null, exception);
+			} finally {
+				Log.i("STS2WorkshopPerf", "detail elapsed_ms=" + (SystemClock.elapsedRealtime() - started));
 			}
 		});
 	}
@@ -2526,37 +2619,46 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			queueDownloads(selected);
 			return;
 		}
-		// Installed rows follow Update All. Reinstalls still need the normal prerequisite check.
+		checkReinstallPrerequisites(selected, missing);
+	}
+
+	private void checkReinstallPrerequisites(List<SteamWorkshopLibrary.Entry> selected, Set<SteamWorkshopLibrary.Entry> missing) {
 		int session = localSession;
 		showMessage(getString(R.string.workshop_status_checking_prerequisites));
 		runOperation(() -> {
-			Map<String, SteamWorkshopCatalog.Detail> details = new LinkedHashMap<>();
+			Map<String, SteamWorkshopCatalog.Item> itemsById = new LinkedHashMap<>();
 			for (SteamWorkshopLibrary.Entry entry : missing) {
-				requireLocalSession(session);
-				if (!details.containsKey(entry.publishedFileId)) details.put(entry.publishedFileId, catalog.loadDetail(entryToItem(entry)));
+				if (!itemsById.containsKey(entry.publishedFileId)) itemsById.put(entry.publishedFileId, entryToItem(entry));
 			}
+			Map<String, List<SteamWorkshopCatalog.RequiredItem>> details = catalog.loadPrerequisiteBatch(
+				new ArrayList<>(itemsById.values()), () -> requireLocalSession(session));
+			requireLocalSession(session);
 			Map<String, SteamWorkshopCatalog.RequiredItem> dependencies = new LinkedHashMap<>();
-			for (SteamWorkshopCatalog.Detail detail : details.values()) {
-				for (SteamWorkshopCatalog.RequiredItem required : detail.getRequiredItems()) dependencies.put(required.getPublishedFileId(), required);
+			for (List<SteamWorkshopCatalog.RequiredItem> items : details.values()) {
+				for (SteamWorkshopCatalog.RequiredItem required : items) dependencies.put(required.getPublishedFileId(), required);
 			}
-			Set<String> absent = new LinkedHashSet<>();
+			Map<String, SteamWorkshopCatalog.RequiredItem> absent = new LinkedHashMap<>();
 			for (SteamWorkshopCatalog.RequiredItem required : findMissingRequiredItems(new ArrayList<>(dependencies.values()), session)) {
-				absent.add(required.getPublishedFileId());
+				absent.put(required.getPublishedFileId(), required);
 			}
 			return (Runnable) () -> confirmDownloadSelection(selected, missing, details, absent, session);
-		}, Runnable::run, error -> {
-			if (!SteamWorkshopPreferences.isSupplyStationEnabled(this)) {
-				showError(error);
-				return;
-			}
-			localActionDialog = new MaterialAlertDialogBuilder(this)
-				.setTitle(R.string.workshop_supply_station_prerequisites_title)
-				.setMessage(R.string.workshop_supply_station_prerequisites_failed)
-				.setNegativeButton(android.R.string.cancel, null)
-				.setPositiveButton(R.string.workshop_download_selected, (d, which) -> {
-					if (localSessionReady(session)) queueDownloads(selected);
-				}).show();
-		}, false);
+		}, Runnable::run, error -> showPrerequisiteFailure(session, () -> checkReinstallPrerequisites(selected, missing),
+			R.string.workshop_download_selected, () -> queueDownloads(selected)), false);
+	}
+
+	private void showPrerequisiteFailure(int session, Runnable retry, int overrideLabel, Runnable downloadOnly) {
+		boolean station = SteamWorkshopPreferences.isSupplyStationEnabled(this);
+		MaterialAlertDialogBuilder dialog = new MaterialAlertDialogBuilder(this)
+			.setTitle(R.string.workshop_supply_station_prerequisites_title)
+			.setMessage(station ? R.string.workshop_supply_station_prerequisites_failed : R.string.workshop_prerequisites_retry)
+			.setNegativeButton(android.R.string.cancel, null)
+			.setPositiveButton(R.string.mod_install_retry, (d, which) -> {
+				if (localSessionReady(session)) retry.run();
+			});
+		if (station) dialog.setNeutralButton(overrideLabel, (d, which) -> {
+			if (localSessionReady(session) && SteamWorkshopPreferences.isSupplyStationEnabled(this)) downloadOnly.run();
+		});
+		localActionDialog = dialog.show();
 	}
 
 	private static String requestKey(PendingDownload request) {
@@ -2564,17 +2666,18 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	}
 
 	private void confirmDownloadSelection(List<SteamWorkshopLibrary.Entry> selected, Set<SteamWorkshopLibrary.Entry> missing,
-		Map<String, SteamWorkshopCatalog.Detail> details, Set<String> absent, int session) {
+		Map<String, List<SteamWorkshopCatalog.RequiredItem>> details, Map<String, SteamWorkshopCatalog.RequiredItem> absent, int session) {
 		Map<String, PendingDownload> prerequisites = new LinkedHashMap<>();
 		List<PendingDownload> requests = new ArrayList<>();
 		for (SteamWorkshopLibrary.Entry entry : selected) {
-			SteamWorkshopCatalog.Detail detail = details.get(entry.publishedFileId);
-			PendingDownload request = pendingWorkshopUpdate(detail == null ? entryToItem(entry) : detail.getItem(), entry);
+			PendingDownload request = pendingWorkshopUpdate(entryToItem(entry), entry);
 			requests.add(request);
-			if (detail == null || !missing.contains(entry)) continue;
-			for (SteamWorkshopCatalog.RequiredItem required : detail.getRequiredItems()) {
-				if (!absent.contains(required.getPublishedFileId())) continue;
-				PendingDownload prerequisite = new PendingDownload(required.toItem(), request.selectedOption, false);
+			List<SteamWorkshopCatalog.RequiredItem> items = details.get(entry.publishedFileId);
+			if (items == null || !missing.contains(entry)) continue;
+			for (SteamWorkshopCatalog.RequiredItem required : items) {
+				SteamWorkshopCatalog.RequiredItem dependency = absent.get(required.getPublishedFileId());
+				if (dependency == null) continue;
+				PendingDownload prerequisite = new PendingDownload(dependency.toItem(), request.selectedOption, false);
 				prerequisites.put(requestKey(prerequisite), prerequisite);
 			}
 		}
@@ -2972,6 +3075,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		}), fullWidthTopMargin(8));
 		content.addView(settingsSwitchRow(R.drawable.ic_open_in_new_24, R.string.workshop_direct_access, getString(R.string.workshop_direct_access_hint), SteamWorkshopPreferences.isDirectAccessEnabled(this), checked -> {
 			SteamWorkshopPreferences.setDirectAccessEnabled(this, checked);
+			SteamWorkshopRouteWarmup.INSTANCE.start(getApplicationContext());
 			refreshSettingsSummary();
 			if (!checked) {
 				showMessage(getString(R.string.workshop_direct_access_disabled_notice));
@@ -3118,33 +3222,28 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			DownloadTask checking = ensurePendingDownloadTask(item, getString(R.string.workshop_status_checking_prerequisites));
 			runOperation(
 				() -> {
-					SteamWorkshopCatalog.Detail detail = catalog.loadDetail(item);
-					requireLocalSession(session);
-					return new WorkshopPrerequisites(detail.getItem(), findMissingRequiredItems(detail.getRequiredItems(), session));
+					long started = SystemClock.elapsedRealtime();
+					try {
+						List<SteamWorkshopCatalog.RequiredItem> required = catalog.loadPrerequisites(item);
+						requireLocalSession(session);
+						return findMissingRequiredItems(required, session);
+					} finally {
+						Log.i("STS2WorkshopPerf", "prerequisites elapsed_ms=" + (SystemClock.elapsedRealtime() - started));
+					}
 				},
-				result -> {
+				missing -> {
 					if (checking.cancelled) return;
-					if (result.missing.isEmpty()) {
-						downloadAndImport(result.item, false);
+					if (missing.isEmpty()) {
+						downloadAndImport(item, false);
 					} else {
-						showMissingPrerequisitesDialog(result.item, result.missing);
+						showMissingPrerequisitesDialog(item, missing);
 					}
 				},
 				exception -> {
 					if (checking.cancelled) return;
 					finishDownloadTask(item.getPublishedFileId());
-					if (SteamWorkshopPreferences.isSupplyStationEnabled(this)) {
-						localActionDialog = new MaterialAlertDialogBuilder(this)
-							.setTitle(R.string.workshop_supply_station_prerequisites_title)
-							.setMessage(R.string.workshop_supply_station_prerequisites_failed)
-							.setNegativeButton(android.R.string.cancel, null)
-							.setPositiveButton(R.string.workshop_download_current_only, (dialog, which) -> {
-								if (localSessionReady(session)) downloadAndImport(item, false);
-							})
-							.show();
-					} else {
-						showError(exception);
-					}
+					showPrerequisiteFailure(session, () -> downloadAndImport(item),
+						R.string.workshop_download_current_only, () -> downloadAndImport(item, false));
 				},
 				false
 			);
@@ -3152,15 +3251,6 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		}
 		downloadTasks.remove(item.getPublishedFileId()); // Prerequisite check has finished.
 		enqueueDownload(pendingDownload(item));
-	}
-
-	private static final class WorkshopPrerequisites {
-		final SteamWorkshopCatalog.Item item;
-		final List<SteamWorkshopCatalog.RequiredItem> missing;
-		WorkshopPrerequisites(SteamWorkshopCatalog.Item item, List<SteamWorkshopCatalog.RequiredItem> missing) {
-			this.item = item;
-			this.missing = missing;
-		}
 	}
 
 	private void downloadWorkshopUpdate(SteamWorkshopLibrary.Entry entry, SteamWorkshopCatalog.Item item) {
@@ -3400,30 +3490,19 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	}
 
 	private List<SteamWorkshopCatalog.RequiredItem> findMissingRequiredItems(List<SteamWorkshopCatalog.RequiredItem> requiredItems, int session) throws InterruptedIOException {
-		List<SteamWorkshopCatalog.RequiredItem> missing = new ArrayList<>();
-		if (requiredItems == null || requiredItems.isEmpty()) {
-			return missing;
-		}
-		List<SteamWorkshopLibrary.Entry> libraryEntries = library.listEntries();
-		requireLocalSession(session);
+		if (requiredItems.isEmpty()) return Collections.emptyList();
+		Map<String, SteamWorkshopCatalog.RequiredItem> absent = new LinkedHashMap<>();
+		for (SteamWorkshopCatalog.RequiredItem required : requiredItems) absent.put(required.getPublishedFileId(), required);
 		SteamWorkshopLibrary.Scope scope = library.getCurrentScope();
-		for (SteamWorkshopCatalog.RequiredItem required : requiredItems) {
+		for (SteamWorkshopLibrary.Entry entry : library.listEntries()) {
 			requireLocalSession(session);
-			if (!isRequiredItemInstalled(required, libraryEntries, scope)) {
-				missing.add(required);
+			if (absent.containsKey(entry.publishedFileId) && !findInstalledModsForWorkshop(entry, scope).isEmpty()) {
+				absent.remove(entry.publishedFileId);
+				if (absent.isEmpty()) return Collections.emptyList();
 			}
 		}
-		return missing;
-	}
-
-	private boolean isRequiredItemInstalled(SteamWorkshopCatalog.RequiredItem required, List<SteamWorkshopLibrary.Entry> libraryEntries, SteamWorkshopLibrary.Scope scope) {
-		String requiredId = required.getPublishedFileId();
-		for (SteamWorkshopLibrary.Entry entry : libraryEntries) {
-			if (requiredId.equals(entry.publishedFileId) && !findInstalledModsForWorkshop(entry, scope).isEmpty()) {
-				return true;
-			}
-		}
-		return false;
+		requireLocalSession(session);
+		return catalog.enrichRequiredItems(new ArrayList<>(absent.values()));
 	}
 
 	private void showMissingPrerequisitesDialog(SteamWorkshopCatalog.Item item, List<SteamWorkshopCatalog.RequiredItem> missing) {
@@ -4102,7 +4181,9 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	}
 
 	private void updateTopSpinner() {
-		if (progressBar != null) progressBar.setVisibility(loadingFirstPage || operationShowsSpinner ? View.VISIBLE : View.GONE);
+		if (progressBar == null) return;
+		boolean waitingForList = loadingFirstPage && previewNotice.getVisibility() != View.VISIBLE;
+		progressBar.setVisibility(waitingForList || operationShowsSpinner ? View.VISIBLE : View.GONE);
 	}
 
 	private void startWorkshopBackgroundThread(String name, Runnable task) {
@@ -4664,7 +4745,6 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 
 	private static final class WorkshopImageLoader {
 		private final SteamWorkshopActivity activity;
-		private final OkHttpClient defaultClient;
 		private final OkHttpClient originalClient;
 		private final OkHttpClient directClient;
 		private static final int MAX_ACTIVE = 3;
@@ -4687,19 +4767,18 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 
 		WorkshopImageLoader(SteamWorkshopActivity activity) {
 			this.activity = activity;
-			this.defaultClient = buildClient(activity, WorkshopHttpRouteMode.DEFAULT);
-			this.originalClient = buildClient(activity, WorkshopHttpRouteMode.ORIGINAL_ONLY);
-			this.directClient = buildClient(activity, WorkshopHttpRouteMode.DIRECT_ONLY);
+			originalClient = buildClient(WorkshopHttpRouteMode.ORIGINAL_ONLY);
+			directClient = buildClient(WorkshopHttpRouteMode.DIRECT_ONLY);
 		}
 
-		private OkHttpClient buildClient(SteamWorkshopActivity activity, WorkshopHttpRouteMode mode) {
+		private OkHttpClient buildClient(WorkshopHttpRouteMode mode) {
 			return SteamWorkshopDirectAccess.INSTANCE.buildClient(activity, mode, builder -> {
-				builder.connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS);
+				builder.connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS);
 				builder.readTimeout(16, java.util.concurrent.TimeUnit.SECONDS);
 				builder.writeTimeout(8, java.util.concurrent.TimeUnit.SECONDS);
 				builder.callTimeout(20, java.util.concurrent.TimeUnit.SECONDS);
 				builder.protocols(java.util.Collections.singletonList(Protocol.HTTP_1_1));
-				builder.connectionPool(new ConnectionPool(0, 1, java.util.concurrent.TimeUnit.MILLISECONDS));
+				builder.connectionPool(new ConnectionPool(4, 30, java.util.concurrent.TimeUnit.SECONDS));
 				builder.retryOnConnectionFailure(true);
 				return kotlin.Unit.INSTANCE;
 			});
@@ -4833,17 +4912,16 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		}
 
 		private Bitmap fetchBitmap(ImageJob job) throws IOException {
-			IOException lastError = null;
-			for (OkHttpClient client : new OkHttpClient[] { defaultClient, originalClient, directClient }) {
+			IOException failure = null;
+			for (WorkshopHttpRouteMode mode : SteamWorkshopDirectAccess.INSTANCE.imageRoutes(activity, job.url)) {
 				if (job.cancelled || Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Image request cancelled.");
 				try {
-					return fetchBitmap(client, job);
-				} catch (IOException exception) {
-					if (job.cancelled || Thread.currentThread().isInterrupted()) throw exception;
-					lastError = exception;
+					return fetchBitmap(mode == WorkshopHttpRouteMode.DIRECT_ONLY ? directClient : originalClient, job);
+				} catch (IOException error) {
+					failure = error;
 				}
 			}
-			throw lastError == null ? new IOException("Image request failed.") : lastError;
+			throw failure;
 		}
 
 		private Bitmap fetchBitmap(OkHttpClient client, ImageJob job) throws IOException {
@@ -4919,7 +4997,6 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			pending.clear();
 			// Call.cancel() stops I/O; interrupting OkHttp's connect wait can escape as InterruptedException.
 			workers.shutdown();
-			defaultClient.dispatcher().cancelAll();
 			originalClient.dispatcher().cancelAll();
 			directClient.dispatcher().cancelAll();
 			memoryCache.evictAll();

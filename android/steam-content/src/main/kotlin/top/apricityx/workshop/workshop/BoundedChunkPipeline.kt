@@ -1,6 +1,5 @@
 package top.apricityx.workshop.workshop
 
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
@@ -9,15 +8,15 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 
 /**
  * One unique chunk fetch and every output location that should receive its payload.
  *
- * [estimatedBytes] is the in-flight memory reservation held from immediately before [fetch]
- * starts until [write] returns. A chunk larger than the configured budget is allowed to run,
- * but it reserves the entire budget and therefore runs alone.
+ * [estimatedBytes] counts against both pipeline and process budgets from immediately before
+ * fetch until write returns. A chunk larger than either budget runs alone within that budget.
  */
 internal data class PlannedChunk<Chunk, Destination>(
     val chunk: Chunk,
@@ -107,10 +106,10 @@ internal suspend fun <Chunk, Destination, Payload> runBoundedChunkPipeline(
 
     return supervisorScope {
         val nextPlanIndex = AtomicInteger(0)
-        val byteBudget = EstimatedByteBudget(options.maxEstimatedBytesInFlight)
+        val budget = ChunkResourceLimiter.Pipeline(options.maxEstimatedBytesInFlight)
         val results = Channel<FetchedChunk<Chunk, Destination, Payload>>(
             capacity = options.resultBufferCapacity,
-            onUndeliveredElement = { fetched -> fetched.reservation.release() },
+            onUndeliveredElement = { fetched -> budget.release(fetched.plan.estimatedBytes) },
         )
         val producer = async {
             try {
@@ -124,18 +123,18 @@ internal suspend fun <Chunk, Destination, Payload> runBoundedChunkPipeline(
                                     break
                                 }
                                 val plan = plans[planIndex]
-                                val reservation = byteBudget.acquire(plan.estimatedBytes)
-                                var handedToChannel = false
-                                try {
+                                budget.acquire(plan.estimatedBytes)
+                                val fetched = try {
                                     val payload = fetch(plan)
                                     currentCoroutineContext().ensureActive()
-                                    results.send(FetchedChunk(plan, payload, reservation))
-                                    handedToChannel = true
-                                } finally {
-                                    if (!handedToChannel) {
-                                        reservation.release()
-                                    }
+                                    FetchedChunk(plan, payload)
+                                } catch (error: Throwable) {
+                                    budget.release(plan.estimatedBytes)
+                                    throw error
                                 }
+                                // send can be cancelled after delivery. From here only the writer
+                                // or onUndeliveredElement owns the reservation, never the sender.
+                                results.send(fetched)
                             }
                         }
                     }
@@ -154,7 +153,7 @@ internal suspend fun <Chunk, Destination, Payload> runBoundedChunkPipeline(
                 try {
                     write(fetched.plan, fetched.payload)
                 } finally {
-                    fetched.reservation.release()
+                    budget.release(fetched.plan.estimatedBytes)
                 }
                 completedChunks += 1
                 completedBytes = saturatingAdd(completedBytes, fetched.plan.progressBytes)
@@ -179,63 +178,63 @@ internal suspend fun <Chunk, Destination, Payload> runBoundedChunkPipeline(
 private data class FetchedChunk<Chunk, Destination, Payload>(
     val plan: PlannedChunk<Chunk, Destination>,
     val payload: Payload,
-    val reservation: EstimatedByteReservation,
 )
 
-/**
- * A weighted semaphore specialized for estimated byte reservations.
- *
- * StateFlow provides cancellation-aware change notification without holding a coroutine Mutex
- * from the channel's non-suspending onUndeliveredElement callback.
- */
-private class EstimatedByteBudget(
-    private val maxBytes: Long,
-) {
-    private val lock = Any()
+/** Process-wide fetch-to-write limits, shared by all concurrent depot and Workshop downloads. */
+internal object ChunkResourceLimiter {
+    const val MAX_CHUNKS = 8
+    const val MAX_BYTES = 64L * 1024L * 1024L
+
+    private val shared = Budget(MAX_BYTES)
     private val stateVersion = MutableStateFlow(0L)
-    private var reservedBytes = 0L
 
-    suspend fun acquire(estimatedBytes: Long): EstimatedByteReservation {
-        val requestedBytes = estimatedBytes.coerceAtMost(maxBytes)
-        if (requestedBytes == 0L) {
-            return EstimatedByteReservation {}
-        }
+    class Pipeline(maxBytes: Long) {
+        private val local = Budget(maxBytes)
 
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val observedVersion = stateVersion.value
-            val acquired = synchronized(lock) {
-                if (requestedBytes <= maxBytes - reservedBytes) {
-                    reservedBytes += requestedBytes
-                    true
-                } else {
-                    false
+        suspend fun acquire(bytes: Long) {
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val observedVersion = stateVersion.value
+                // Reserve both budgets atomically so a waiter never holds partial capacity.
+                synchronized(shared) {
+                    if (shared.chunks < MAX_CHUNKS && shared.fits(bytes) && local.fits(bytes)) {
+                        shared.reserve(bytes)
+                        local.reserve(bytes)
+                        return
+                    }
                 }
+                stateVersion.first { it != observedVersion }
             }
-            if (acquired) {
-                return EstimatedByteReservation { release(requestedBytes) }
+        }
+
+        fun release(bytes: Long) {
+            synchronized(shared) {
+                local.release(bytes)
+                shared.release(bytes)
             }
-            stateVersion.first { version -> version != observedVersion }
+            // Channel cleanup cannot suspend. Resume waiters outside the accounting lock.
+            stateVersion.update { it + 1L }
         }
     }
 
-    private fun release(bytes: Long) {
-        synchronized(lock) {
-            check(bytes <= reservedBytes) { "Released more chunk bytes than were reserved" }
+    private class Budget(private val maxBytes: Long) {
+        var chunks = 0
+            private set
+        private var reservedBytes = 0L
+
+        // An empty budget admits even an oversized chunk. Its negative remaining capacity
+        // then excludes every other chunk, including those with a zero-byte estimate.
+        fun fits(bytes: Long): Boolean = chunks == 0 || bytes <= maxBytes - reservedBytes
+
+        fun reserve(bytes: Long) {
+            chunks++
+            reservedBytes += bytes
+        }
+
+        fun release(bytes: Long) {
+            check(chunks > 0 && bytes <= reservedBytes) { "Released unreserved chunk resources" }
+            chunks--
             reservedBytes -= bytes
-            stateVersion.value = stateVersion.value + 1L
-        }
-    }
-}
-
-private class EstimatedByteReservation(
-    private val releaseAction: () -> Unit,
-) {
-    private val released = AtomicBoolean(false)
-
-    fun release() {
-        if (released.compareAndSet(false, true)) {
-            releaseAction()
         }
     }
 }

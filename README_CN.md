@@ -34,6 +34,8 @@
 
 启动器跟随 Android 系统语言。台湾、香港、澳门的繁中用户共用一套繁体中文界面，无需手动切换；这不会改变导入游戏的语言。
 
+**Steam 创意工坊**：5 分钟内再次进入相同的公开列表可复用首页，超过 5 分钟但未满一天时先显示有标记的旧列表并刷新。前置 MOD 会核对 Steam 依赖和当前目录内实际安装的文件，检查不完整时可重试。「创意工坊兼容访问」只为公开页面、图片和 API 选路，不切换 MOD 下载源。UGC 分块默认在非计费网络用 6 路、计费网络用 2 路，手动设置优先。[工坊设置说明](doc/modding/mod-and-compat-notes.md)
+
 **应用核心架构分为三层：**
 1. **Android 启动器外壳 (`android/`)：** 负责游戏数据的导入、Steam 账号登录与本体下载、Steam 创意工坊公开浏览/下载记录（含默认开启的兼容访问路径）、Steam 云存档同步、本地文件/MOD 管理，并在准备就绪后拉起 Godot 游戏进程。
 2. **Android 兼容包 (`port-mod/` 子模块)：** 作为底层 Hook（基于 Harmony），在游戏启动的最早期加载，用于拦截并修复 PC 版在 Android 上的各种水土不服（如输入适配、路径重定向、PC 专有 Shader 替换、MOD 加载器桥接等）。
@@ -68,6 +70,7 @@ Steam Cloud 与 WebDAV 会分别同步普通存档（`profile1–3/saves`）和 
   STS1 的非官方移动端启动器。本作的 `steam-protocol` (Steam 协议)、`steam-content` (SteamPipe 游戏下载) 以及 Steam Cloud 云存档的逆向接入方案与源码主要移植/改编自该项目。
 - **[WorkshopAndroidDownloader](https://github.com/Apricityx/WorkshopAndroidDownloader)**
   Android Steam 创意工坊下载器参考项目，用于本启动器的工坊浏览、下载和更新记录流程。
+- **[SteamTracking/Protobufs](https://github.com/SteamTracking/Protobufs)**（The Unlicense）：核对 Steam 工坊条目依赖数量和子项 ID 的协议字段。
 - **[STS2-RitsuLib](https://github.com/BAKAOLC/STS2-RitsuLib) / [BaseLib-StS2](https://github.com/Alchyr/BaseLib-StS2)**
   作为 Android 端 MOD 兼容性排查的重要测试基准参考库。
 - **[Google Material Symbols](https://fonts.google.com/icons)**

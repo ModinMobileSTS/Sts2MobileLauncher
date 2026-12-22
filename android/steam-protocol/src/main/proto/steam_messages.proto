@@ -283,6 +283,10 @@ message CPlayer_GetPlayerLinkDetails_Response {
 }
 
 message PublishedFileDetails {
+  message Child {
+    optional uint64 publishedfileid = 1;
+  }
+
   message Tag {
     optional string tag = 1;
     optional string display_name = 3;
@@ -319,7 +323,9 @@ message PublishedFileDetails {
   optional uint32 subscriptions = 36;
   optional uint32 lifetime_subscriptions = 39;
   optional uint32 views = 42;
+  optional uint32 num_children = 49;
   repeated Tag tags = 52;
+  repeated Child children = 53;
   repeated KVTag kvtags = 54;
   optional VoteData vote_data = 55;
   optional string metadata = 58;
@@ -394,6 +400,17 @@ message CPublishedFile_GetChangeHistory_Response {
 
   repeated ChangeLog changes = 1;
   optional uint32 total = 2;
+}
+
+message CPublishedFile_GetDetails_Request {
+  repeated fixed64 publishedfileids = 1;
+  optional bool includechildren = 4;
+  optional bool short_description = 8;
+  optional uint32 appid = 14;
+}
+
+message CPublishedFile_GetDetails_Response {
+  repeated PublishedFileDetails publishedfiledetails = 1;
 }
 
 message CPublishedFile_QueryFiles_Request {

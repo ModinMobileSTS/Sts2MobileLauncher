@@ -240,6 +240,77 @@ class SteamCdnTransportTest {
     }
 
     @Test
+    fun failedOriginIsCooledAndHealthyOriginIsSelectedNext() = runBlocking {
+        val tracker = SteamCdnHealthTracker()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    val host = chain.request().url.host
+                    response(chain, if (host == "bad.example") 503 else 200, if (host == "bad.example") "" else "data")
+                },
+            )
+            .build()
+        val transport = SteamCdnTransport(client, healthTracker = tracker)
+        val bad = server(host = "bad.example", type = "CDN")
+        val healthy = server(host = "healthy.example", type = "CDN")
+
+        assertFailsWith<WorkshopDownloadException> {
+            transport.requestBytes(
+                server = bad,
+                path = "chunk",
+                query = null,
+                proxyServer = null,
+                expectedLength = 4L,
+            )
+        }
+        assertEquals(healthy, transport.rankServers(listOf(bad, healthy)).first())
+        assertContentEquals(
+            "data".encodeToByteArray(),
+            transport.requestBytes(
+                server = healthy,
+                path = "chunk",
+                query = null,
+                proxyServer = null,
+                expectedLength = 4L,
+            ),
+        )
+    }
+
+    @Test
+    fun startupProbePromotesReachableSteamServersWithoutCredentials() = runBlocking {
+        val probes = CopyOnWriteArrayList<okhttp3.Request>()
+        val preference = top.apricityx.workshop.steam.protocol.SteamServerPreference()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    probes += chain.request()
+                    response(chain, 404, "")
+                },
+            )
+            .build()
+        val transport = SteamCdnTransport(
+            client,
+            healthTracker = SteamCdnHealthTracker(),
+            localPreference = preference,
+        )
+        val first = server(host = "first.example", type = "CDN")
+        val second = server(host = "second.example", type = "CDN")
+
+        val probed = transport.probeServers(1u, listOf(first, second))
+
+        assertEquals(setOf(first, second), probed.toSet())
+        assertEquals(probed, transport.rankServers(probed.reversed()))
+        assertEquals(setOf("first.example", "second.example"), probes.map { it.url.host }.toSet())
+        for (probe in probes) {
+            assertEquals("HEAD", probe.method)
+            assertEquals("/", probe.url.encodedPath)
+            assertEquals(null, probe.url.query)
+            assertEquals(null, probe.header("Authorization"))
+            assertEquals(null, probe.header("Cookie"))
+        }
+    }
+
+    @Test
     fun rejectsDeclaredOversizeBeforeOpeningResponseBody() = runBlocking {
         val readCalls = AtomicInteger()
         val oversizedBody = object : ResponseBody() {

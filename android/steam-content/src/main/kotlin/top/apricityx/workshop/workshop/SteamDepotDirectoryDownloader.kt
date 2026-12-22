@@ -96,6 +96,7 @@ class SteamDepotDirectoryDownloader(
     private val sessionFactory: () -> SteamCmSession,
     private val sessionConnector: suspend (SteamCmSession, List<CmServer>) -> SessionContext,
 ) {
+    private val cdnTransport = SteamCdnTransport.shared(client)
     suspend fun loadManifest(
         request: SteamDepotManifestRequest,
         waitIfPaused: suspend () -> Unit = {},
@@ -103,7 +104,6 @@ class SteamDepotDirectoryDownloader(
         withCancellationPolling(waitIfPaused) {
             waitIfPaused()
             val cmServers = directoryClient.loadServers()
-            val cdnTransport = SteamCdnTransport(client)
             sessionFactory().use { session ->
                 waitIfPaused()
                 sessionConnector(session, cmServers)
@@ -124,6 +124,7 @@ class SteamDepotDirectoryDownloader(
                 require(contentServers.isNotEmpty()) { "No CDN servers available for SteamPipe" }
                 val serverPool = cdnTransport.buildServerPool(request.appId, contentServers)
                 require(serverPool.downloadServers.isNotEmpty()) { "No CDN download servers available for app=${request.appId}" }
+                val downloadServers = cdnTransport.rankServers(serverPool.downloadServers)
                 val tokenCache = SteamCdnAuthTokenCache()
                 val manifest = downloadManifest(
                     appId = request.appId,
@@ -132,7 +133,7 @@ class SteamDepotDirectoryDownloader(
                     branch = request.branch,
                     manifestRequestCode = manifestRequestCode,
                     depotKey = request.depotKey,
-                    contentServers = serverPool.downloadServers,
+                    contentServers = downloadServers,
                     proxyServer = serverPool.proxyServer,
                     contentClient = contentClient,
                     cdnTransport = cdnTransport,
@@ -152,7 +153,6 @@ class SteamDepotDirectoryDownloader(
         withCancellationPolling(waitIfPaused) {
             waitIfPaused()
             val cmServers = directoryClient.loadServers()
-            val cdnTransport = SteamCdnTransport(client)
             sessionFactory().use { session ->
                 waitIfPaused()
                 sessionConnector(session, cmServers)
@@ -162,6 +162,7 @@ class SteamDepotDirectoryDownloader(
                 require(contentServers.isNotEmpty()) { "No CDN servers available for SteamPipe" }
                 val serverPool = cdnTransport.buildServerPool(request.appId, contentServers)
                 require(serverPool.downloadServers.isNotEmpty()) { "No CDN download servers available for app=${request.appId}" }
+                val downloadServers = cdnTransport.rankServers(serverPool.downloadServers)
                 val tokenCache = SteamCdnAuthTokenCache()
                 val preparedManifest = request.preparedManifest?.also { prepared ->
                     requirePreparedManifestMatches(request, prepared)
@@ -185,7 +186,7 @@ class SteamDepotDirectoryDownloader(
                         branch = request.branch,
                         manifestRequestCode = manifestRequestCode,
                         depotKey = request.depotKey,
-                        contentServers = serverPool.downloadServers,
+                        contentServers = downloadServers,
                         proxyServer = serverPool.proxyServer,
                         contentClient = contentClient,
                         cdnTransport = cdnTransport,
@@ -205,7 +206,7 @@ class SteamDepotDirectoryDownloader(
                     outputRoot = request.outputRoot,
                     files = files,
                     maxConcurrentChunks = request.maxConcurrentChunks,
-                    contentServers = serverPool.downloadServers,
+                    contentServers = downloadServers,
                     proxyServer = serverPool.proxyServer,
                     contentClient = contentClient,
                     cdnTransport = cdnTransport,
@@ -232,7 +233,7 @@ class SteamDepotDirectoryDownloader(
         waitIfPaused: suspend () -> Unit,
     ): DepotManifest {
         var lastError: Throwable? = null
-        for (server in distinctPhysicalServers(contentServers)) {
+        for (server in distinctPhysicalServers(cdnTransport.rankServers(contentServers))) {
             waitIfPaused()
             try {
                 val bytes = requestBytes(
@@ -500,12 +501,12 @@ class SteamDepotDirectoryDownloader(
         if (contentServers.isEmpty()) {
             throw WorkshopDownloadException("No distinct Steam CDN server is available")
         }
-        val weightedOffset = (chunk.idHex.hashCode() and Int.MAX_VALUE) % contentServers.size
-        val servers = distinctPhysicalServers(rotateServers(contentServers, weightedOffset))
+        val servers = distinctPhysicalServers(contentServers)
         for (attempt in 1..MAX_CHUNK_DOWNLOAD_ATTEMPTS) {
             currentCoroutineContext().ensureActive()
             waitIfPaused()
-            for (server in rotateServers(servers, attempt - 1).take(MAX_CHUNK_SERVER_CANDIDATES)) {
+            val attemptServers = cdnTransport.rankServers(servers)
+            for (server in attemptServers.take(MAX_CHUNK_SERVER_CANDIDATES)) {
                 currentCoroutineContext().ensureActive()
                 waitIfPaused()
                 try {
@@ -775,11 +776,6 @@ class SteamDepotDirectoryDownloader(
             zip.closeEntry()
             return output.toByteArray()
         }
-    }
-
-    private fun rotateServers(servers: List<CdnServer>, offset: Int): List<CdnServer> {
-        if (servers.isEmpty()) return emptyList()
-        return List(servers.size) { index -> servers[(index + offset) % servers.size] }
     }
 
     private fun resolveSafeOutputFile(root: File, rawPath: String): File {

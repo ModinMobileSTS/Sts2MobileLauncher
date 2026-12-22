@@ -42,6 +42,7 @@ final class WorkshopTransfers {
 	private final Context app;
 	private final ExtraSettingsRepository repository;
 	private final SteamWorkshopLibrary library;
+	private final SteamWorkshopDownloader downloader;
 	private WeakReference<SteamWorkshopActivity> observer = new WeakReference<>(null);
 	private WorkshopDownloadService service;
 	private boolean starting;
@@ -52,6 +53,7 @@ final class WorkshopTransfers {
 		this.app = app;
 		repository = new ExtraSettingsRepository(app);
 		library = new SteamWorkshopLibrary(app);
+		downloader = new SteamWorkshopDownloader(app);
 	}
 
 	static final class Notice {
@@ -241,7 +243,6 @@ final class WorkshopTransfers {
 		try {
 			task.cancellationToken.throwIfCancelled();
 			requireDownloadAllowed(request);
-			SteamWorkshopDownloader downloader = new SteamWorkshopDownloader(app);
 			SteamWorkshopDownloader.BranchOption option = request.selectedOption;
 			if (TextUtils.isEmpty(option.getManifestId()) && TextUtils.isEmpty(option.getSource())) {
 				option = downloader.loadBranchOption(request.item, option.getBranch());

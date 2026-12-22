@@ -41,6 +41,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import top.apricityx.workshop.workshop.SteamContentRequest
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [35], application = Application::class, shadows = [AndroidLinuxTestShadow::class])
@@ -195,6 +196,30 @@ class SteamWorkshopDirectAccessTest {
             assertEquals(2, attempts.get())
             assertEquals(listOf(FORWARD_HOST, LOGICAL_HOST), dns.lookups.toList())
             assertFalse(parent.isCanceled())
+        }
+    }
+
+    @Test fun gatewayTimeoutFallsBackButAuthorizationFailureDoesNotChangeRoutes() {
+        LocalPeer(Reply(code = 504), Reply(body = "origin"), Reply(code = 403)).use { peer ->
+            val dns = LoopbackDns()
+            val client = client(dns)
+            client.newCall(peer.request()).execute().use { assertEquals("origin", it.body.string()) }
+            client.newCall(peer.request()).execute().use { assertEquals(403, it.code) }
+            assertEquals(listOf(FORWARD_HOST, LOGICAL_HOST, FORWARD_HOST), dns.lookups.toList())
+        }
+    }
+
+    @Test fun contentAndCredentialBearingRequestsNeverUseCompatibilityRelay() {
+        LocalPeer(Reply(), Reply(), Reply()).use { peer ->
+            val dns = LoopbackDns()
+            val client = client(dns)
+            val requests = listOf(
+                peer.request().newBuilder().tag(SteamContentRequest::class.java, SteamContentRequest).build(),
+                peer.request().newBuilder().header("Cookie", "test=private").build(),
+                peer.request().newBuilder().header("Authorization", "Bearer private").build(),
+            )
+            for (request in requests) client.newCall(request).execute().close()
+            assertEquals(List(3) { LOGICAL_HOST }, dns.lookups.toList())
         }
     }
 

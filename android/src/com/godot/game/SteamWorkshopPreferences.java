@@ -2,6 +2,7 @@ package com.godot.game;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
 
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -44,7 +45,10 @@ public final class SteamWorkshopPreferences {
 	}
 
 	public static int getConcurrentChunks(Context context) {
-		return Math.max(1, Math.min(8, preferences(context).getInt(KEY_CONCURRENT_CHUNKS, 2)));
+		int configured = preferences(context).getInt(KEY_CONCURRENT_CHUNKS, 0);
+		if (configured > 0) return Math.min(8, configured);
+		ConnectivityManager network = context.getSystemService(ConnectivityManager.class);
+		return network != null && !network.isActiveNetworkMetered() ? 6 : 2;
 	}
 
 	public static void setConcurrentChunks(Context context, int value) {

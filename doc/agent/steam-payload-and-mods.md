@@ -77,15 +77,16 @@
 ## 5. Steam 创意工坊、尖塔补给站与 NexusMods
 
 - **浏览与登录（`SteamWorkshopActivity`）**：
-  - 列表/详情/已下载/设置四屏；参考 `WorkshopAndroidDownloader`。未登录公开匿名浏览，已登录优先复用 Steam 中心 refresh token/SteamID64 走 CM（缺 SteamID64 先验证补齐，失败回落公开）；支持 ID/URL 直达详情、底部自动翻页、原图优先与兼容访问重试。
-  - 默认开启“创意工坊兼容访问”：对 `steamcommunity.com`/Steam 媒体域/`api.steampowered.com` 走 `steamcommunity.rmbgame.net`/`steamstore.rmbgame.net` 转发，允许 SteamPipe HTTP CDN 与区域节点 301/302 跳转。
+  - 列表/详情/已下载/设置四屏。公开列表不等待账号或预热；空查询仅在首次进入时可读相同语言/排序/时间/页大小的公开首页（5 分钟内复用，5 分钟至 24 小时仅展示带提示的旧列表并后台刷新，单页 ≤512 KiB），刷新、搜索、作者、账号结果及订阅不读该缓存。用户已操作的列表不直接重排；失败保留旧列表并可重试，错误页不当成合法空结果。默认周热门的文本搜索有账号时优先 CM，限时回落公开；空查询的周热门可在公开请求失败时用等价 CM 条件，不能用来替代其他筛选。工坊 CM 建连总预算 7 秒，不改变登录事务/本体超时。回归：`SteamWorkshopCatalogParsingTest`、`SteamNetworkRoutesTest`。
+  - 默认开启“创意工坊兼容访问”：公开社区/媒体/API 可在原站和 `steamcommunity.rmbgame.net`/`steamstore.rmbgame.net` 间择优，关闭不探测第三方线路；启动预热只用无账号的 CM 握手和无凭据 HEAD。带 `Authorization`、`Cookie` 或 `SteamContentRequest`（直链/manifest/chunk/内容探测）的请求均不得改写到兼容线路。分块保留 Steam 指定 proxy → origin、区域重定向及授权刷新语义。
   - **已订阅 MOD**：仅 Steam 中心已登录时在侧栏显示，与普通浏览/已下载分离；用当前账号 CM 会话调 `PublishedFile.GetUserFiles#1`（`type=mysubscriptions`、`appid=2868840`、`sortmethod=subscriptiondate`），失败不得回落公开列表，禁用旧 UCM 或公开订阅页；按服务端 total 和已请求页结束分页；注销/切换账号清空旧结果并用 generation + 账号身份拒迟到回调。回归：`SteamWorkshopSubscriptionsTest`。
   - 侧栏记住普通排序、时间、内容语言及自定义标签（按完整标签忽略大小写过滤，按未过滤分页位置继续，不过滤前置检查）；作者按 Steam 身份查本游戏作品；三页分开保存自动/列表/网格布局。
 - **分支解析与下载队列**：
   - “下载分支”默认 `auto`（优先 payload 的 `source.steam.branch`，其次兼容包 target 的 `steam_branch`，都无才询问），也可固定或“每次询问”。
   - 解析顺序：`PublishedFile.GetItemInfo#1` author snapshots → `PublishedFile.GetChangeHistory#1` saved snapshots → 默认 manifest（可派生目标分支的按分支请求默认 manifest 候选并标 fallback 原因）→ 公开 WebAPI `hcontent_file`/`file_url`。固定分支或 `auto` 已推断时直接进后台任务内部解析，避免串行阻塞一键队列；选定 branch 传给 `ContentServerDirectory.GetManifestRequestCode#1`。
-  - 下载前检查 `RequiredItems`（结合 `<files>/workshop/library/index.json` 与 item 目录内真实 manifest），缺失弹窗可一键排队下载。安装边界为 `<group>/<branch>/<published_file_id>/`，索引按 `published_file_id@workshop_branch` 记录，更新沿用已安装分支并覆盖清理旧 legacy 索引。
-  - 后台传输由 `dataSync` 前台服务持有（不把 Activity、令牌或冲突审批交给通知）；UGC 分块默认并发 2（可调 1–8）；导入成功即刻静默删 staging，每天最多一次清理残留 `downloads/`；下载管理按当前 MOD 根、工坊 ID、分支和安装身份选中，不能按标题或单独 ID 批删；默认只删记录，勾选才按事务删本地条目，清理缺失记录须后台重排除其他作用域/未解析路径/非空异常目录/已恢复文件。回归：`SteamWorkshopManagementTest`、`SteamWorkshopReadinessTest`、`SteamWorkshopDownloadQueueTest`。
+  - 下载前检查 Steam 依赖：普通条目同版本、5 分钟内的 `num_children` 才可用，显式零或数量一致且 ID 有效、唯一、非自身的 `children` 才是完整结果；`children=[]` 但数量大于零必须继续查，旧预览不得作依据。校验社区页身份、完整性和 `RequiredItems`，失败再用匿名 `PublishedFile.GetDetails#1`；批量先按 ID 去重，最多 100 项一批，仅缺项再分组并发取页面。同一条目/更新时间/语言的成功详情可复用 60 秒。每次仍结合 `<files>/workshop/library/index.json` 与当前作用域 item 目录内真实 manifest 核查，失败不自动排队，重试重新核查。回归：`SteamPublishedFileClientTest`、`SteamWorkshopCatalogParsingTest`、`SteamWorkshopManagementTest`。
+  - 安装边界为 `<group>/<branch>/<published_file_id>/`，索引按 `published_file_id@workshop_branch` 记录，更新沿用已安装分支并覆盖清理旧 legacy 索引。`.download_identity` 等下载辅助文件不能参与单归档判断或进入导入目录。
+  - 后台传输由 `dataSync` 前台服务持有（不把 Activity、令牌或冲突审批交给通知）；UGC 分块非计费网络默认 6、计费/未知默认 2（手动 1–8 优先），进程内共享 8 分块预算。元数据超时与大文件分开；CM 失败走公开 CDN 时不再逐项重连请求 code/key/token。导入成功即刻静默删 staging，每天最多一次清理残留 `downloads/`；下载管理按当前 MOD 根、工坊 ID、分支和安装身份选中，不能按标题或单独 ID 批删；默认只删记录，勾选才按事务删本地条目，清理缺失记录须后台重排除其他作用域/未解析路径/非空异常目录/已恢复文件。回归：`SteamWorkshopManagementTest`、`SteamWorkshopReadinessTest`、`SteamWorkshopDownloadQueueTest`、`WorkshopUnsignedManifestTest`、`ModImportSafetyTest`。
 - **尖塔补给站（`SpireSupplyStationClient`）**：
   - 开关 `sts2_steam_workshop.supply_station_enabled`（默认 `false`，非 `settings.save`/C# 协议），排队时锁定下载源和分支推断结果。
   - 用 `/api/workshop/versions` 的 `MATCH` 候选支持询问；条目未启用多分支匹配（`enabled=false`）时回退提供 `public`/`public-beta` 默认分支选项并记录 `fallbackReason`（`enabled=true` 但无 `MATCH` 不回退）；用 `gameBranch` 请求 descriptor/CDN 授权，拒绝分支或 manifest 不符的响应，不回退未验证默认内容或 Steam。

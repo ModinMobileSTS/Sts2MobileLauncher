@@ -59,6 +59,7 @@ class DirectWorkshopDownloader(private val client: OkHttpClient) {
                     val request =
                         Request.Builder()
                             .url(item.fileUrl)
+                            .tag(SteamContentRequest::class.java, SteamContentRequest)
                             .apply {
                                 if (existingBytes > 0L) {
                                     header("Range", "bytes=$existingBytes-")

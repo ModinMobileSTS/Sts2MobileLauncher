@@ -2970,7 +2970,7 @@ public final class ExtraSettingsRepository {
 			return false;
 		}
 		String name = file.getName();
-		return ".chunks".equals(name) || "metadata.json".equals(name) || "download.log".equals(name);
+		return ".chunks".equals(name) || ".download_identity".equals(name) || "metadata.json".equals(name) || "download.log".equals(name);
 	}
 
 	private void validateRestoredDataRoot(File restoredDataRoot) throws IOException {

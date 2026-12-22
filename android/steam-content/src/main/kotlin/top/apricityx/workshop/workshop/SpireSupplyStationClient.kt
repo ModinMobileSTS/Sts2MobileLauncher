@@ -24,9 +24,9 @@ import top.apricityx.workshop.steam.protocol.CdnAuthToken
 import top.apricityx.workshop.steam.protocol.CdnServer
 
 /** Native client for the public download protocol; never receives Steam account credentials. */
-class SpireSupplyStationClient(private val client: OkHttpClient) {
+class SpireSupplyStationClient(private val client: OkHttpClient, metadataClient: OkHttpClient = client) {
     private val apiClient =
-        client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        metadataClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun loadBranchOptions(appId: UInt, publishedFileId: ULong): List<WorkshopVariantCandidate> {
@@ -85,7 +85,7 @@ class SpireSupplyStationClient(private val client: OkHttpClient) {
         private var current = original
         private val refreshLock = Mutex()
         private val tokens = SteamCdnAuthTokenCache()
-        private val transport = SteamCdnTransport(client, followSslRedirects = false)
+        private val transport = SteamCdnTransport.shared(client, followSslRedirects = false)
         private val endpoints = original.endpoints.associateBy { checkedOrigin(it.origin).host }
         val item: ResolvedWorkshopItem
 
@@ -159,15 +159,17 @@ class SpireSupplyStationClient(private val client: OkHttpClient) {
             log: suspend (String) -> Unit,
         ) {
             val ugc = item as ResolvedWorkshopItem.UgcManifestItem
+            val servers = endpoints.values.map { toServer(it.origin) }
             downloader.downloadAuthorized(
-                request,
-                ugc,
-                endpoints.values.map { toServer(it.origin) },
-                depotKey(original),
-                original.requestCode!!.toULong(),
-                ::fetchBytes,
-                emit,
-                log,
+                request = request,
+                item = ugc,
+                servers = servers,
+                depotKey = depotKey(original),
+                manifestRequestCode = original.requestCode!!.toULong(),
+                serverRanker = transport::rankServers,
+                fetchBytes = ::fetchBytes,
+                emit = emit,
+                log = log,
             )
         }
 

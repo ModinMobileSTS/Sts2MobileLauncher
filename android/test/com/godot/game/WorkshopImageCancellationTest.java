@@ -109,9 +109,7 @@ public class WorkshopImageCancellationTest {
         PendingConnectSockets sockets = new PendingConnectSockets();
         OkHttpClient client = new OkHttpClient.Builder().proxy(Proxy.NO_PROXY)
             .socketFactory(sockets).callTimeout(30, TimeUnit.SECONDS).build();
-        for (String name : new String[] { "defaultClient", "originalClient", "directClient" }) {
-            setField(loader, name, client);
-        }
+        setField(loader, "originalClient", client);
         ImageView image = target();
         try {
             load("http://127.0.0.1:9/preview.png", image);

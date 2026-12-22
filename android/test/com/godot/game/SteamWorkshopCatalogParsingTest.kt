@@ -10,12 +10,15 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import top.apricityx.workshop.steam.protocol.WorkshopChildren
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [35], application = Application::class, shadows = [AndroidLinuxTestShadow::class])
@@ -109,6 +112,133 @@ class SteamWorkshopCatalogParsingTest {
         val expanded = catalog.loadDetail(result.items.last())
         assertTrue(expanded.description.contains("完整内容"))
         assertTrue(expanded.description.endsWith("结尾"))
+    }
+
+    @Test fun publicFrontPageKeepsLocalizedFieldsWithoutCrossingFiltersOrLanguage() {
+        val cn = SteamWorkshopPreferences.Language.SCHINESE
+        val catalog = catalog(cn) { browsePage() }
+        val sort = SteamWorkshopCatalog.SortOption.MOST_POPULAR
+        val window = SteamWorkshopCatalog.TimeWindow.ONE_WEEK
+        val page = catalog.search("", 1, 30, sort, window)
+        val reopened = catalog(cn) { error("Reading a saved page must not contact Steam") }
+        assertEquals(page, reopened.cachedFrontPage(30, sort, window)?.result)
+        assertNull(reopened.cachedFrontPage(30, SteamWorkshopCatalog.SortOption.MOST_RECENT, window))
+        assertNull(reopened.cachedFrontPage(30, sort, SteamWorkshopCatalog.TimeWindow.ALL_TIME))
+        assertNull(reopened.cachedFrontPage(10, sort, window))
+        SteamWorkshopPreferences.setChoice(RuntimeEnvironment.getApplication(), "language", SteamWorkshopPreferences.Language.ENGLISH)
+        assertNull(reopened.cachedFrontPage(30, sort, window))
+    }
+
+    @Test fun failedDetailsNeverMeanNoDependenciesAndNewVersionsInvalidatePreflight() {
+        var page = "<html>Service unavailable</html>"
+        val catalog = catalog(SteamWorkshopPreferences.Language.SCHINESE) { request ->
+            when (request.url.encodedPath) {
+                "/workshop/browse/" -> browsePage()
+                "/sharedfiles/filedetails/" -> page
+                WEB_API -> details(request.detailsIds("schinese")) { put("title", "Shared API") }
+                else -> error("Unexpected path ${request.url.encodedPath}")
+            }
+        }
+        val item = catalog.search("", 1, 30).items.first()
+        assertTrue(catalog.loadDetail(item).requiredItems.isEmpty())
+        assertThrows(java.io.IOException::class.java) { catalog.loadPrerequisites(item) }
+        page = communityDetails("1", "73")
+        val detail = catalog.loadDetail(item)
+        assertEquals("73", detail.requiredItems.single().publishedFileId)
+        page = communityDetails("1")
+        assertEquals(detail.requiredItems, catalog.loadPrerequisites(detail.item))
+        assertTrue(catalog.loadPrerequisites(item.copy(timeUpdatedEpochSeconds = 2040)).isEmpty())
+    }
+
+    @Test fun emptyChildArrayDoesNotOverrideAPositiveCountAndFreshZeroIsExplicit() {
+        val catalog = catalog(SteamWorkshopPreferences.Language.SCHINESE) { request ->
+            when (request.url.encodedPath) {
+                "/workshop/browse/" -> browsePage { id ->
+                    put("num_children", if (id == 1) 0 else 2).put("children", JSONArray())
+                }
+                "/sharedfiles/filedetails/" -> if (request.url.queryParameter("id") == "2") {
+                    communityDetails("2", "73", "74")
+                } else throw java.io.IOException("Community unavailable")
+                else -> error("The dependency check must not wait for decorative metadata")
+            }
+        }
+        val rows = catalog.search("", 1, 30).items
+        assertTrue(catalog.loadPrerequisites(rows.first()).isEmpty())
+        assertEquals(listOf("73", "74"), catalog.loadPrerequisites(rows.last()).map { it.publishedFileId })
+        assertThrows(java.io.IOException::class.java) {
+            catalog.loadPrerequisites(rows.first().copy(timeUpdatedEpochSeconds = 3000))
+        }
+    }
+
+    @Test fun stalePreviewCannotAuthorizeEmptyDependenciesOrCrossItsMaximumAge() {
+        val catalog = catalog(SteamWorkshopPreferences.Language.SCHINESE) { request ->
+            if (request.url.encodedPath != "/workshop/browse/") throw java.io.IOException("Offline")
+            browsePage { put("num_children", 0).put("children", JSONArray()) }
+        }
+        val sort = SteamWorkshopCatalog.SortOption.MOST_POPULAR
+        val window = SteamWorkshopCatalog.TimeWindow.ONE_WEEK
+        catalog.search("", 1, 30)
+        val fresh = requireNotNull(catalog.cachedFrontPage(30, sort, window))
+        assertTrue(catalog.loadPrerequisites(fresh.result.items.first()).isEmpty())
+        val file = java.io.File(RuntimeEnvironment.getApplication().cacheDir, "workshop-front-v1.json")
+        val page = JSONObject(file.readText())
+        file.writeText(page.put("saved", System.currentTimeMillis() - 3600_000L).toString())
+        val stale = requireNotNull(catalog.cachedFrontPage(30, sort, window))
+        assertTrue(stale.stale)
+        assertThrows(java.io.IOException::class.java) { catalog.loadPrerequisites(stale.result.items.first()) }
+        file.writeText(page.put("saved", System.currentTimeMillis() - 2 * 86_400_000L).toString())
+        assertNull(catalog.cachedFrontPage(30, sort, window))
+    }
+
+    @Test fun communityFailureUsesTheCompleteAnonymousSteamResponseNotAFalseZero() {
+        val catalog = catalog(SteamWorkshopPreferences.Language.SCHINESE, children = { ids ->
+            mapOf(ids.single().toString() to requireNotNull(WorkshopChildren.from(ids.single().toString(), 1, listOf("73"))))
+        }) { request ->
+            if (request.url.encodedPath == "/workshop/browse/") browsePage { id -> put("num_children", id) }
+            else "<html>Too many requests</html>"
+        }
+        val items = catalog.search("", 1, 30).items
+        assertEquals("73", catalog.loadPrerequisites(items.first()).single().publishedFileId)
+        assertThrows(java.io.IOException::class.java) { catalog.loadPrerequisites(items.last()) }
+    }
+
+    @Test fun missingCountWrongItemAndPartialHtmlCannotSilentlyPass() {
+        var html = ""
+        val catalog = catalog(SteamWorkshopPreferences.Language.SCHINESE) { request ->
+            if (request.url.encodedPath == "/workshop/browse/") browsePage { id ->
+                if (id == 2) put("num_children", 2)
+                put("children", JSONArray())
+            } else html
+        }
+        val items = catalog.search("", 1, 30).items
+        for (invalid in listOf(communityDetails("999"), communityDetails("1").substringBefore("</html>"),
+            communityDetails("1", "1"), communityDetails("1", "73", "73"), communityDetails("1", "73", "bad"))) {
+            html = invalid
+            assertThrows(java.io.IOException::class.java) { catalog.loadPrerequisites(items.first()) }
+        }
+        html = communityDetails("2", "73")
+        assertThrows(java.io.IOException::class.java) { catalog.loadPrerequisites(items.last()) }
+    }
+
+    @Test fun batchCombinesVerifiedCmIdsWithHtmlOnlyForUnresolvedItems() {
+        val catalog = catalog(SteamWorkshopPreferences.Language.SCHINESE, children = { ids ->
+            assertEquals(listOf(1uL, 2uL), ids)
+            mapOf("1" to requireNotNull(WorkshopChildren.from("1", 1, listOf("77"))))
+        }) { request ->
+            if (request.url.encodedPath == "/workshop/browse/") browsePage() else {
+                assertEquals("2", request.url.queryParameter("id"))
+                communityDetails("2", "78", "79")
+            }
+        }
+        val list = catalog.loadPrerequisiteBatch(catalog.search("", 1, 30).items) {}
+        assertEquals(listOf("77"), list.getValue("1").map { it.publishedFileId })
+        assertEquals(listOf("78", "79"), list.getValue("2").map { it.publishedFileId })
+    }
+
+    private fun communityDetails(id: String, vararg ids: String): String {
+        val links = ids.joinToString("") { """<a href="https://steamcommunity.com/workshop/filedetails/?id=$it" target="_blank"><div class="requiredItem">Library $it</div></a>""" }
+        val required = if (ids.isEmpty()) "" else """<div class="requiredItemsContainer" id="RequiredItems">$links</div>"""
+        return """<html><script>var publishedfileid = '$id';</script><div class="workshopItemTitle">Test</div><div id="rightContents">$required</div></html>"""
     }
 
     @Test fun openByIdSelectsTheOwnerNotAnotherContributorOrCommenter() {
@@ -213,7 +343,7 @@ class SteamWorkshopCatalogParsingTest {
         </div>
     """
 
-    private fun browsePage(): String {
+    private fun browsePage(customize: JSONObject.(Int) -> Unit = {}): String {
         val results = JSONArray()
         for (id in 1..2) {
             results.put(JSONObject()
@@ -221,6 +351,7 @@ class SteamWorkshopCatalogParsingTest {
                 .put("title", "模组 $id").put("short_description", if (id == 1) "第一项的描述" else "第二个 模组…")
                 .put("time_created", 1099).put("time_updated", 2033)
                 .put("metadata", JSONObject().put("version", "1.7.3"))
+                .put("file_type", 0).put("consumer_appid", 2868840).apply { customize(id) }
                 .put("tags", JSONArray().put(JSONObject().put("tag", "Cards").put("display_name", "卡牌"))
                     .put("Relics").put("Cards").put(JSONObject.NULL)))
         }
@@ -251,7 +382,9 @@ class SteamWorkshopCatalogParsingTest {
         return JSONObject().put("response", JSONObject().put("publishedfiledetails", rows)).toString()
     }
 
-    private fun catalog(language: SteamWorkshopPreferences.Language, reply: (Request) -> String): SteamWorkshopCatalog {
+    private fun catalog(language: SteamWorkshopPreferences.Language,
+        children: suspend (List<ULong>) -> Map<String, WorkshopChildren> = { emptyMap() },
+        reply: (Request) -> String): SteamWorkshopCatalog {
         val context = RuntimeEnvironment.getApplication()
         SteamWorkshopPreferences.setChoice(context, "language", language)
         val client = OkHttpClient.Builder().addInterceptor { chain ->
@@ -259,7 +392,7 @@ class SteamWorkshopCatalogParsingTest {
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(reply(request).toResponseBody()).build()
         }.build()
-        return SteamWorkshopCatalog(context) { _, _ -> client }
+        return SteamWorkshopCatalog(context, children) { _, _ -> client }
     }
 
     private companion object {

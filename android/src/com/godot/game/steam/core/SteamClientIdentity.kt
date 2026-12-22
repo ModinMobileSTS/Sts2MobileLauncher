@@ -35,7 +35,8 @@ class SteamClientIdentity(context: Context) {
         )
     }
 
-    fun createSession(client: OkHttpClient): OkHttpSteamCmSession = OkHttpSteamCmSession(
+    fun createSession(client: OkHttpClient, connectBudgetMs: Long? = null): OkHttpSteamCmSession = OkHttpSteamCmSession(
+        connectBudgetMs = connectBudgetMs,
         client = client,
         machineName = machineName.ifBlank { DEFAULT_MACHINE_NAME },
         machineId = machineId,

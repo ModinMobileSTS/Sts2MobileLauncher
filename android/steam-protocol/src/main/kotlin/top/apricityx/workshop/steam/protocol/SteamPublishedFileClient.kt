@@ -1,11 +1,14 @@
 package top.apricityx.workshop.steam.protocol
 
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import top.apricityx.workshop.steam.proto.CPlayer_GetPlayerLinkDetails_Request
 import top.apricityx.workshop.steam.proto.CPlayer_GetPlayerLinkDetails_Response
 import top.apricityx.workshop.steam.proto.CPublishedFile_GetChangeHistory_Request
 import top.apricityx.workshop.steam.proto.CPublishedFile_GetChangeHistory_Response
+import top.apricityx.workshop.steam.proto.CPublishedFile_GetDetails_Request
+import top.apricityx.workshop.steam.proto.CPublishedFile_GetDetails_Response
 import top.apricityx.workshop.steam.proto.CPublishedFile_GetUserFiles_Request
 import top.apricityx.workshop.steam.proto.CPublishedFile_GetUserFiles_Response
 import top.apricityx.workshop.steam.proto.CPublishedFile_GetItemInfo_Request
@@ -47,7 +50,29 @@ data class SteamPublishedFileItem(
     val tags: List<String> = emptyList(),
     val metadata: String = "",
     val keyValueTags: Map<String, String> = emptyMap(),
+    val children: WorkshopChildren? = null,
 )
+
+/** A count is not an enumeration: Steam commonly returns num_children > 0 and no IDs. */
+class WorkshopChildren private constructor(val count: Int, val ids: List<String>?) {
+    companion object {
+        fun from(parentId: String, count: Int, ids: List<String>): WorkshopChildren? {
+            if (count < 0 || (count == 0 && ids.isNotEmpty())) return null
+            if (count == 0) return WorkshopChildren(0, emptyList())
+            val complete = ids.size == count && ids.all { id ->
+                val value = id.toULongOrNull()
+                value != null && value > 0uL && id == value.toString() && id != parentId
+            } && ids.toSet().size == count
+            return WorkshopChildren(count, ids.takeIf { complete })
+        }
+    }
+}
+
+private fun PublishedFileDetails.workshopChildren(): WorkshopChildren? {
+    if (!hasNumChildren() || !hasFileType() || fileType != 0) return null
+    return WorkshopChildren.from(publishedfileid.toULong().toString(), numChildren,
+        childrenList.map { it.publishedfileid.toULong().toString() })
+}
 
 data class SteamPublishedFileItemInfo(
     val publishedFileId: ULong,
@@ -88,12 +113,14 @@ class SteamPublishedFileClient(
                     methodName = "PublishedFile.QueryFiles#1",
                     request = CPublishedFile_QueryFiles_Request.newBuilder()
                         .setQueryType(query.queryType)
+                        .apply { if (query.queryType == STEAM_PUBLISHED_FILE_QUERY_TYPE_RANKED_BY_TREND) setDays(7) }
                         .setPage(query.page.coerceAtLeast(1))
                         .setNumperpage(query.pageSize.coerceIn(1, 50))
                         .setAppid(query.appId.toInt())
                         .setSearchText(query.searchText)
                         .setLanguage(query.language)
                         .setReturnDetails(true)
+                        .setReturnChildren(true)
                         .setReturnTags(true)
                         .setReturnKvTags(true)
                         .setReturnMetadata(true)
@@ -110,6 +137,7 @@ class SteamPublishedFileClient(
             } catch (error: Throwable) {
                 throw when (error) {
                     is SteamProtocolException -> error
+                    is CancellationException -> error
                     else -> SteamProtocolException("Failed to query Steam published files", error)
                 }
             }
@@ -136,6 +164,7 @@ class SteamPublishedFileClient(
                     .setNumperpage(pageSize.coerceIn(1, 50))
                     .setSortmethod("subscriptiondate")
                     .setLanguage(language)
+                    .setReturnChildren(true)
                     .setReturnTags(true)
                     .setReturnKvTags(true)
                     .setReturnMetadata(true)
@@ -148,6 +177,31 @@ class SteamPublishedFileClient(
                 total = response.total,
                 items = session.publishedItems(response.publishedfiledetailsList),
             )
+        }
+    }
+
+    /** Public metadata only. Do not open the user's Steam account to check a station download. */
+    suspend fun publicChildren(appId: UInt, ids: List<ULong>): Map<String, WorkshopChildren> {
+        require(ids.size in 1..100)
+        val servers = directoryClient.loadServers()
+        if (servers.isEmpty()) return emptyMap()
+        return sessionFactory().use { session ->
+            session.connectAnonymous(servers)
+            val result = session.callServiceMethod(
+                methodName = "PublishedFile.GetDetails#1",
+                request = CPublishedFile_GetDetails_Request.newBuilder()
+                    .setAppid(appId.toInt()).setIncludechildren(true).setShortDescription(true)
+                    .addAllPublishedfileids(ids.map { it.toLong() }).build(),
+                parser = CPublishedFile_GetDetails_Response.parser(),
+            )
+            buildMap {
+                for (row in result.publishedfiledetailsList) {
+                    val id = row.publishedfileid.toULong()
+                    if (row.result != 1 || row.consumerAppid.toUInt() != appId || id !in ids) continue
+                    val children = row.workshopChildren() ?: continue
+                    if (children.ids != null) put(id.toString(), children)
+                }
+            }
         }
     }
 
@@ -194,7 +248,7 @@ class SteamPublishedFileClient(
                 response.workshopItemsList.mapNotNull(::toPublishedFileItemInfo)
             } catch (error: Throwable) {
                 throw when (error) {
-                    is SteamProtocolException -> error
+                    is SteamProtocolException, is CancellationException -> error
                     else -> SteamProtocolException("Failed to get Steam published file item info", error)
                 }
             }
@@ -254,7 +308,7 @@ class SteamPublishedFileClient(
                 response.changesList.mapNotNull(::toPublishedFileChangeLog)
             } catch (error: Throwable) {
                 throw when (error) {
-                    is SteamProtocolException -> error
+                    is SteamProtocolException, is CancellationException -> error
                     else -> SteamProtocolException("Failed to get Steam published file change history", error)
                 }
             }
@@ -298,6 +352,7 @@ class SteamPublishedFileClient(
                 }.distinct(),
                 metadata = detail.metadata,
                 keyValueTags = if (detail.kvtagsCount == 0) emptyMap() else detail.kvtagsList.associate { it.key to it.value },
+                children = detail.workshopChildren(),
             )
         }
     }
@@ -325,4 +380,5 @@ class SteamPublishedFileClient(
 const val STEAM_LANGUAGE_ENGLISH = 0
 const val STEAM_LANGUAGE_SIMPLIFIED_CHINESE = 6
 const val STEAM_LANGUAGE_TRADITIONAL_CHINESE = 7
+const val STEAM_PUBLISHED_FILE_QUERY_TYPE_RANKED_BY_TREND = 3
 const val STEAM_PUBLISHED_FILE_QUERY_TYPE_RANKED_BY_TEXT_SEARCH = 12

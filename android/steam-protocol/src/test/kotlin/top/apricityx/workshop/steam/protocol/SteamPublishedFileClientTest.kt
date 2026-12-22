@@ -12,6 +12,8 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Test
 import top.apricityx.workshop.steam.proto.CPlayer_GetPlayerLinkDetails_Request
 import top.apricityx.workshop.steam.proto.CPlayer_GetPlayerLinkDetails_Response
+import top.apricityx.workshop.steam.proto.CPublishedFile_GetDetails_Request
+import top.apricityx.workshop.steam.proto.CPublishedFile_GetDetails_Response
 import top.apricityx.workshop.steam.proto.CPublishedFile_GetUserFiles_Request
 import top.apricityx.workshop.steam.proto.CPublishedFile_GetUserFiles_Response
 import top.apricityx.workshop.steam.proto.CPublishedFile_QueryFiles_Request
@@ -32,6 +34,7 @@ class SteamPublishedFileClientTest {
                     assertEquals("mysubscriptions", files.type)
                     assertEquals(7, files.language)
                     assertTrue(files.returnTags && files.returnMetadata && files.returnKvTags)
+                    assertTrue(files.returnChildren)
                     CPublishedFile_GetUserFiles_Response.newBuilder().setTotal(33)
                         .addPublishedfiledetails(file(1, 101))
                         .addPublishedfiledetails(file(2, 102))
@@ -67,6 +70,7 @@ class SteamPublishedFileClientTest {
                     val query = request as CPublishedFile_QueryFiles_Request
                     assertEquals(0, query.language)
                     assertTrue(query.returnTags && query.returnMetadata && query.returnKvTags)
+                    assertTrue(query.returnChildren)
                     CPublishedFile_QueryFiles_Response.newBuilder().setTotal(1)
                         .addPublishedfiledetails(file(1, 101)).build()
                 }
@@ -79,6 +83,29 @@ class SteamPublishedFileClientTest {
         assertEquals(101L, file.creatorSteamId)
         assertEquals("", file.authorName)
         assertEquals(listOf("Cards", "Relics"), file.tags)
+    }
+
+    @Test fun publicDependenciesKeepUnsignedIdsAndRejectIncompleteOrUnrelatedRows() = runBlocking {
+        fun report(id: Long, count: Int, vararg children: Long) = file(id, 101).toBuilder().setFileType(0)
+            .setNumChildren(count).apply { children.forEach { addChildren(PublishedFileDetails.Child.newBuilder().setPublishedfileid(it)) } }
+        val result = client(anonymous = true) { method, request ->
+            assertEquals("PublishedFile.GetDetails#1", method)
+            val query = request as CPublishedFile_GetDetails_Request
+            assertEquals(2868840, query.appid)
+            assertTrue(query.includechildren)
+            assertEquals(listOf(1L, 2L, 3L, 4L, 5L, 6L), query.publishedfileidsList)
+            CPublishedFile_GetDetails_Response.newBuilder()
+                .addPublishedfiledetails(report(1, 0))
+                .addPublishedfiledetails(report(2, 2, -2, 99))
+                .addPublishedfiledetails(report(3, 2, 7))
+                .addPublishedfiledetails(report(4, 1, 8).setConsumerAppid(7))
+                .addPublishedfiledetails(report(5, 0).clearNumChildren())
+                .addPublishedfiledetails(report(6, 0).setResult(9))
+                .addPublishedfiledetails(report(7, 0)).build()
+        }.publicChildren(2868840u, (1..6).map { it.toULong() })
+        assertEquals(setOf("1", "2"), result.keys)
+        assertEquals(emptyList<String>(), result.getValue("1").ids)
+        assertEquals(listOf("18446744073709551614", "99"), result.getValue("2").ids)
     }
 
     private fun file(id: Long, creator: Long) = PublishedFileDetails.newBuilder()
@@ -94,17 +121,21 @@ class SteamPublishedFileClientTest {
         .setPublicData(CPlayer_GetPlayerLinkDetails_Response.PlayerLinkDetails.AccountPublicData.newBuilder()
             .setSteamid(id).setPersonaName(name).build()).build()
 
-    private fun client(reply: (String, MessageLite) -> MessageLite): SteamPublishedFileClient {
+    private fun client(anonymous: Boolean = false, reply: (String, MessageLite) -> MessageLite): SteamPublishedFileClient {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
-                .body("""{"response":{"serverlist":[]}}""".toResponseBody()).build()
+                .body("""{"response":{"serverlist":[{"type":"websockets","endpoint":"fixture.example:443"}]}}""".toResponseBody()).build()
         }.build()
         return SteamPublishedFileClient(SteamDirectoryClient(http)) {
             object : SteamCmSession {
                 override val currentSession: StateFlow<SessionContext?> = MutableStateFlow(null)
                 override suspend fun connect(servers: List<CmServer>) = error("Not an anonymous request")
-                override suspend fun connectAnonymous(servers: List<CmServer>): SessionContext = error("Account required")
+                override suspend fun connectAnonymous(servers: List<CmServer>): SessionContext {
+                    assertTrue(anonymous)
+                    return SessionContext(1, 0L, 0u, 30)
+                }
                 override suspend fun connectWithRefreshToken(servers: List<CmServer>, account: SteamAccountSession): SessionContext {
+                    assertTrue(!anonymous)
                     assertEquals(this@SteamPublishedFileClientTest.account, account)
                     return SessionContext(1, account.steamId, 0u, 30)
                 }

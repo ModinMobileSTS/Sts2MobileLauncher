@@ -33,10 +33,11 @@ class SteamDirectoryClient(
             }
             val payload = response.body?.string().orEmpty()
             val parsed = json.decodeFromString<CmDirectoryEnvelope>(payload)
-            parsed.response.serverList
+            val servers = parsed.response.serverList
                 .filter { it.type == "websockets" }
                 .map { CmServer(endpoint = it.endpoint, type = it.type) }
                 .distinctBy(CmServer::websocketUri)
+            SteamNetworkRoutes.current.cm.order(servers, CmServer::endpoint)
         }
     }
 

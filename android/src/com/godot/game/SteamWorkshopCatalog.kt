@@ -2,17 +2,26 @@ package com.godot.game
 
 import android.content.Context
 import android.text.Html
+import android.os.SystemClock
+import android.util.AtomicFile
+import android.util.Log
+import android.util.LruCache
 import com.godot.game.steam.auth.SteamAuthStore
 import com.godot.game.steam.auth.SteamLoginCoordinator
 import com.godot.game.steam.core.SteamClientIdentity
-import com.godot.game.steam.core.SteamNetworkClientFactory
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.FormBody
 import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Protocol
 import okhttp3.Request
@@ -23,25 +32,30 @@ import org.json.JSONTokener
 import top.apricityx.workshop.steam.protocol.STEAM_LANGUAGE_ENGLISH
 import top.apricityx.workshop.steam.protocol.STEAM_LANGUAGE_SIMPLIFIED_CHINESE
 import top.apricityx.workshop.steam.protocol.STEAM_LANGUAGE_TRADITIONAL_CHINESE
+import top.apricityx.workshop.steam.protocol.STEAM_PUBLISHED_FILE_QUERY_TYPE_RANKED_BY_TEXT_SEARCH
+import top.apricityx.workshop.steam.protocol.STEAM_PUBLISHED_FILE_QUERY_TYPE_RANKED_BY_TREND
 import top.apricityx.workshop.steam.protocol.SteamAccountSession
 import top.apricityx.workshop.steam.protocol.SteamDirectoryClient
 import top.apricityx.workshop.steam.protocol.SteamPublishedFileClient
 import top.apricityx.workshop.steam.protocol.SteamPublishedFileItem
 import top.apricityx.workshop.steam.protocol.SteamPublishedFileQuery
 import top.apricityx.workshop.steam.protocol.SteamPublishedFileQueryResult
+import top.apricityx.workshop.steam.protocol.SteamProtocolException
+import top.apricityx.workshop.steam.protocol.WorkshopChildren
 
 class SteamWorkshopCatalog internal constructor(
     private val context: Context,
+    private val lookupChildren: suspend (List<ULong>) -> Map<String, WorkshopChildren>,
     private val clients: (WorkshopHttpRouteMode, Boolean) -> Call.Factory,
 ) {
-    constructor(context: Context) : this(context, { mode, detail ->
+    constructor(context: Context) : this(context, publicChildLookup(context.applicationContext), { mode, detail ->
         SteamWorkshopDirectAccess.buildClient(context, mode) {
-            connectTimeout(if (detail) 5 else 12, TimeUnit.SECONDS)
+            connectTimeout(3, TimeUnit.SECONDS)
             readTimeout(if (detail) 8 else 18, TimeUnit.SECONDS)
             writeTimeout(if (detail) 8 else 12, TimeUnit.SECONDS)
             callTimeout(if (detail) 8 else 25, TimeUnit.SECONDS)
             protocols(listOf(Protocol.HTTP_1_1))
-            connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
+            connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
             retryOnConnectionFailure(true)
         }
     })
@@ -58,6 +72,14 @@ class SteamWorkshopCatalog internal constructor(
     private fun language(): Language {
         val steamName = SteamWorkshopPreferences.getLanguage(context)
         return Language.entries.first { it.steamName == steamName }
+    }
+
+    private val directoryClient by lazy {
+        SteamWorkshopDirectAccess.buildClient(context) {
+            connectTimeout(3, TimeUnit.SECONDS)
+            callTimeout(6, TimeUnit.SECONDS)
+            protocols(listOf(Protocol.HTTP_1_1))
+        }
     }
 
     enum class SortOption(
@@ -86,6 +108,10 @@ class SteamWorkshopCatalog internal constructor(
         val items: List<Item>,
     )
 
+    data class FrontPage(val result: SearchResult, val stale: Boolean)
+
+    data class ChildReport(val children: WorkshopChildren, val updated: Long, val checkedAtMs: Long)
+
     data class Item @JvmOverloads constructor(
         val appId: Int,
         val publishedFileId: String,
@@ -101,6 +127,7 @@ class SteamWorkshopCatalog internal constructor(
         val timeCreatedEpochSeconds: Long = 0L,
         val tags: List<String> = emptyList(),
         val modVersion: String = "",
+        val childReport: ChildReport? = null,
     )
 
     data class Detail(
@@ -147,11 +174,84 @@ class SteamWorkshopCatalog internal constructor(
         sortOption: SortOption,
         timeWindow: TimeWindow,
     ): SearchResult {
-        if (query.isBlank() || sortOption != SortOption.MOST_POPULAR || timeWindow != TimeWindow.ONE_WEEK) {
-            return searchPublic(query, page, pageSize, true, sortOption, timeWindow)
+        val weekly = sortOption == SortOption.MOST_POPULAR && timeWindow == TimeWindow.ONE_WEEK
+        if (weekly && query.isNotBlank()) {
+            return runBlocking { searchWithAuthenticatedFallback(query, page, pageSize, sortOption, timeWindow) }
         }
-        return runBlocking {
-            searchWithAuthenticatedFallback(query, page, pageSize, sortOption, timeWindow)
+        val language = language()
+        val result = try {
+            searchPublic(query, page, pageSize, true, sortOption, timeWindow, language = language)
+        } catch (failure: IOException) {
+            // Only the unfiltered weekly trend has an equivalent CM request. Do not silently
+            // change the selected filter, or persist account-dependent results in the public cache.
+            if (!weekly || query.isNotBlank()) throw failure
+            val app = context.applicationContext
+            val steamId = authSteamIdOrNull(app)?.takeIf { it > 0 } ?: throw failure
+            val auth = SteamAuthStore.readAuthMaterial(app) ?: throw failure
+            return runBlocking { searchAuthenticated(auth.accountName, auth.refreshToken, steamId, "", page, pageSize) }
+        }
+        if (page == 1 && result.page == 1 && query.isBlank() && result.items.isNotEmpty()) {
+            saveFrontPage(frontPageKey(pageSize, sortOption, timeWindow, language), result)
+        }
+        return result
+    }
+
+    // A single, short-lived public page. Never write raw HTML, search terms, account results,
+    // file URLs or download credentials. The Activity reads it only on initial navigation.
+    private fun frontPageKey(size: Int, sort: SortOption, window: TimeWindow, language: Language = language()) =
+        "${language.steamName}:$size:$sort:$window"
+
+    private fun frontPageFile() = AtomicFile(File(context.cacheDir, "workshop-front-v1.json"))
+
+    fun cachedFrontPage(size: Int, sort: SortOption, window: TimeWindow): FrontPage? {
+        val text = synchronized(frontPageLock) {
+            val cache = frontPageFile()
+            if (cache.baseFile.length() !in 1L..MAX_PAGE_BYTES) return null
+            try { cache.readFully().decodeToString() } catch (_: IOException) { return null }
+        }
+        return try {
+            val data = JSONObject(text)
+            val saved = data.getLong("saved")
+            val age = System.currentTimeMillis() - saved
+            if (data.getString("key") != frontPageKey(size, sort, window) || age !in 0L..MAX_PREVIEW_AGE_MS) return null
+            val stale = age > FRONT_PAGE_TTL_MS
+            val rows = data.getJSONArray("items")
+            if (rows.length() !in 1..50) return null
+            val items = List(rows.length()) {
+                val row = rows.getJSONObject(it)
+                val item = parseDetail(row) ?: return null
+                if (stale) item else item.copy(childReport = childReport(row, saved))
+            }
+            FrontPage(SearchResult(data.getInt("total"), 1, items), stale)
+        } catch (_: JSONException) { null }
+    }
+
+    private fun saveFrontPage(key: String, page: SearchResult) {
+        val rows = JSONArray()
+        for (item in page.items) {
+            rows.put(JSONObject().put("result", 1).put("publishedfileid", item.publishedFileId)
+                .put("consumer_appid", item.appId).put("title", item.title).put("author_name", item.authorName)
+                .put("description", item.description).put("preview_url", item.previewUrl)
+                .put("creator", item.creatorSteamId).put("file_size", item.fileSizeBytes)
+                .put("subscriptions", item.subscriptions).put("views", item.views)
+                .put("time_created", item.timeCreatedEpochSeconds).put("time_updated", item.timeUpdatedEpochSeconds)
+                .put("tags", JSONArray(item.tags)).put("mod_version", item.modVersion).apply {
+                    item.freshChildren()?.let { children ->
+                        put("file_type", 0).put("num_children", children.count)
+                        children.ids?.let { put("children", JSONArray(it)) }
+                    }
+                })
+        }
+        val bytes = JSONObject().put("key", key).put("saved", System.currentTimeMillis())
+            .put("total", page.total).put("items", rows).toString().encodeToByteArray()
+        if (bytes.size > MAX_PAGE_BYTES) return
+        synchronized(frontPageLock) {
+            val file = frontPageFile()
+            val stream = try { file.startWrite() } catch (_: IOException) { return }
+            try {
+                stream.write(bytes)
+                file.finishWrite(stream)
+            } catch (_: IOException) { file.failWrite(stream) }
         }
     }
 
@@ -219,10 +319,10 @@ class SteamWorkshopCatalog internal constructor(
             throw IOException(context.getString(R.string.workshop_subscriptions_account_changed))
         }
         val identity = SteamClientIdentity(appContext)
-        val client = SteamNetworkClientFactory.createDefaultClient()
+        val client = directoryClient
         val publishedFileClient = SteamPublishedFileClient(
             directoryClient = SteamDirectoryClient(client),
-            sessionFactory = { identity.createSession(client) },
+            sessionFactory = { identity.createSession(client, WORKSHOP_CM_CONNECT_MS) },
         )
         publishedFileClient.querySubscriptions(
             account = SteamAccountSession(
@@ -381,7 +481,7 @@ class SteamWorkshopCatalog internal constructor(
 
     fun loadDetails(ids: Collection<String>): Map<String, Item> = loadDetails(ids, language())
 
-    private fun loadDetails(ids: Collection<String>, language: Language): Map<String, Item> {
+    private fun loadDetails(ids: Collection<String>, language: Language, optional: Boolean = false): Map<String, Item> {
         if (ids.isEmpty()) return emptyMap()
         val details = linkedMapOf<String, Item>()
         val iterator = ids.iterator()
@@ -401,7 +501,9 @@ class SteamWorkshopCatalog internal constructor(
                 .header("Accept-Language", language.header)
                 .post(body)
                 .build()
-            detailClient.newCall(request).execute().use { response ->
+            val call = detailClient.newCall(request)
+            if (optional) call.timeout().timeout(2, TimeUnit.SECONDS)
+            call.execute().use { response ->
                 if (!response.isSuccessful) {
                     throw IOException("Steam workshop detail request failed: HTTP ${response.code}")
                 }
@@ -419,12 +521,126 @@ class SteamWorkshopCatalog internal constructor(
 
     // A public page is still useful when the legacy WebAPI is unavailable. Explicit
     // library update checks use loadDetails directly so transport failures propagate.
-    private fun availableDetails(ids: List<String>, language: Language): Map<String, Item> = try {
-        loadDetails(ids, language)
+    private fun availableDetails(ids: List<String>, language: Language, optional: Boolean = false): Map<String, Item> = try {
+        loadDetails(ids, language, optional)
     } catch (_: IOException) {
         emptyMap()
     } catch (_: JSONException) {
         emptyMap()
+    }
+
+    private data class RequirementKey(val app: Int, val id: String, val updated: Long, val language: Language)
+    private data class Requirements(val checkedAt: Long, val items: List<RequiredItem>)
+    private val requirements = LruCache<RequirementKey, Requirements>(64)
+
+    private fun Item.freshChildren(): WorkshopChildren? = childReport?.takeIf {
+        it.updated > 0 && it.updated == timeUpdatedEpochSeconds &&
+            System.currentTimeMillis() - it.checkedAtMs in 0L..FRONT_PAGE_TTL_MS
+    }?.children
+
+    private fun childReport(row: JSONObject, timestamp: Long): ChildReport? {
+        if (row.optString("file_type") != "0" || row.optInt("consumer_appid") != SteamWorkshopPreferences.DEFAULT_APP_ID) return null
+        val count = row.optString("num_children").toIntOrNull() ?: return null
+        val children = row.optJSONArray("children")
+        if (children == null && !row.isNull("children")) return null
+        val ids = if (children == null) emptyList() else List(children.length()) { index ->
+            children.optJSONObject(index)?.optString("publishedfileid") ?: children.optString(index)
+        }
+        val report = WorkshopChildren.from(row.optString("publishedfileid"), count, ids) ?: return null
+        return ChildReport(report, row.optLong("time_updated"), timestamp)
+    }
+
+    private fun Item.requirementKey(language: Language) = RequirementKey(appId, publishedFileId, timeUpdatedEpochSeconds, language)
+
+    private fun knownRequirements(item: Item, language: Language): List<RequiredItem>? {
+        val report = item.freshChildren()
+        val cached = requirements.get(item.requirementKey(language))
+        if (cached != null && SystemClock.elapsedRealtime() - cached.checkedAt in 0L..60_000L &&
+            (report == null || report.count == 0 && cached.items.isNotEmpty() || report.count == cached.items.size &&
+                (report.ids == null || report.ids == cached.items.map { it.publishedFileId }))) {
+            Log.i("STS2WorkshopPerf", "dependencies source=detail count=${cached.items.size}")
+            return cached.items
+        }
+        // Steam SSR often returns children=[] even for items with multiple dependencies.
+        // Only an explicit zero or a complete, distinct list of IDs proves the dependency set.
+        return report?.ids?.let { ids ->
+            Log.i("STS2WorkshopPerf", "dependencies source=listing count=${ids.size}")
+            ids.map { requiredItem(item.appId, it) }
+        }
+    }
+
+    private fun resolvedRequirements(item: Item, language: Language, list: List<RequiredItem>): List<RequiredItem> {
+        requirements.put(item.requirementKey(language), Requirements(SystemClock.elapsedRealtime(), list))
+        return list
+    }
+
+    private fun publicChildren(items: List<Item>): Map<String, WorkshopChildren> = try {
+        runBlocking {
+            withTimeoutOrNull(4_500L) { lookupChildren(items.map { it.publishedFileId.toULong() }) }.orEmpty()
+        }
+    } catch (_: IOException) {
+        emptyMap()
+    } catch (_: SteamProtocolException) {
+        emptyMap()
+    } catch (_: kotlinx.serialization.SerializationException) {
+        emptyMap()
+    }
+
+    private fun cmRequirements(item: Item, rows: Map<String, WorkshopChildren>): List<RequiredItem>? {
+        val ids = rows[item.publishedFileId]?.ids ?: return null
+        if (item.freshChildren()?.count?.let { it != ids.size } == true) return null
+        Log.i("STS2WorkshopPerf", "dependencies source=cm count=${ids.size}")
+        return ids.map { requiredItem(item.appId, it) }
+    }
+
+    fun loadPrerequisites(item: Item): List<RequiredItem> {
+        val language = language()
+        knownRequirements(item, language)?.let { return it }
+        val required = try {
+            pageRequirements(item, communityItemPage(item, language))
+        } catch (error: IOException) {
+            // A blocked Community route need not also block the public Steam protocol.
+            cmRequirements(item, publicChildren(listOf(item))) ?: throw error
+        }
+        return resolvedRequirements(item, language, required)
+    }
+
+    fun interface SessionCheck {
+        @Throws(IOException::class) fun check()
+    }
+
+    fun loadPrerequisiteBatch(items: List<Item>, session: SessionCheck): Map<String, List<RequiredItem>> {
+        session.check()
+        if (items.size == 1) return mapOf(items.first().publishedFileId to loadPrerequisites(items.first()))
+        val language = language()
+        val result = linkedMapOf<String, List<RequiredItem>>()
+        val pending = ArrayList<Item>()
+        for (item in items) {
+            val known = knownRequirements(item, language)
+            if (known == null) pending.add(item) else result[item.publishedFileId] = known
+        }
+        for (batch in pending.chunked(MAX_DETAILS_PER_REQUEST)) {
+            session.check()
+            val rows = publicChildren(batch)
+            val incomplete = ArrayList<Item>()
+            for (item in batch) {
+                val required = cmRequirements(item, rows)
+                if (required == null) incomplete.add(item)
+                else result[item.publishedFileId] = resolvedRequirements(item, language, required)
+            }
+            // Only unresolved rows need HTML. Bound the fan-out and keep selection order.
+            for (group in incomplete.chunked(3)) {
+                session.check()
+                val lists = runBlocking {
+                    group.map { item -> async(Dispatchers.IO) {
+                        val required = pageRequirements(item, communityItemPage(item, language))
+                        resolvedRequirements(item, language, required)
+                    } }.awaitAll()
+                }
+                group.forEachIndexed { index, item -> result[item.publishedFileId] = lists[index] }
+            }
+        }
+        return result
     }
 
     fun loadDetail(item: Item): Detail {
@@ -433,12 +649,13 @@ class SteamWorkshopCatalog internal constructor(
             availableDetails(listOf(item.publishedFileId), language)[item.publishedFileId]
         } else null
         val merged = if (api == null) item else item.mergeDetails(api)
-        val community = try {
+        val loaded = try {
             loadCommunityDetail(merged, language)
         } catch (failure: IOException) {
             if (api == null && item.needsDetails()) throw failure
-            CommunityDetail()
+            null
         }
+        val community = loaded ?: CommunityDetail()
         // The legacy WebAPI can return English regardless of the requested locale.
         // Expand a localized listing only with matching text, never a different translation.
         val fromList = item.creatorSteamId > 0L || item.authorName.isNotBlank()
@@ -459,7 +676,9 @@ class SteamWorkshopCatalog internal constructor(
             ),
             description = description,
             screenshotUrls = screenshots,
-            requiredItems = enrichRequiredItems(merged.appId, community.requiredItems, language),
+            requiredItems = loaded?.requiredItems?.let {
+                resolvedRequirements(merged, language, enrichRequiredItems(it, language))
+            } ?: knownRequirements(merged, language).orEmpty(),
         )
     }
 
@@ -481,7 +700,7 @@ class SteamWorkshopCatalog internal constructor(
     ): SearchResult {
         val appContext = context.applicationContext
         val identity = SteamClientIdentity(appContext)
-        val client = SteamNetworkClientFactory.createDefaultClient()
+        val client = directoryClient
         val account = SteamAccountSession(
             accountName = accountName,
             steamId = steamId,
@@ -490,18 +709,22 @@ class SteamWorkshopCatalog internal constructor(
         )
         val publishedFileClient = SteamPublishedFileClient(
             directoryClient = SteamDirectoryClient(client),
-            sessionFactory = { identity.createSession(client) },
+            sessionFactory = { identity.createSession(client, WORKSHOP_CM_CONNECT_MS) },
         )
-        val result = publishedFileClient.queryFiles(
-            account = account,
-            query = SteamPublishedFileQuery(
-                appId = SteamWorkshopPreferences.DEFAULT_APP_ID.toUInt(),
-                searchText = query.trim(),
-                page = page.coerceAtLeast(1),
-                pageSize = pageSize.coerceIn(1, 50),
-                language = language().code,
-            ),
-        )
+        val result = withTimeoutOrNull(8_000L) {
+            publishedFileClient.queryFiles(
+                account = account,
+                query = SteamPublishedFileQuery(
+                    appId = SteamWorkshopPreferences.DEFAULT_APP_ID.toUInt(),
+                    searchText = query.trim(),
+                    queryType = if (query.isBlank()) STEAM_PUBLISHED_FILE_QUERY_TYPE_RANKED_BY_TREND
+                        else STEAM_PUBLISHED_FILE_QUERY_TYPE_RANKED_BY_TEXT_SEARCH,
+                    page = page.coerceAtLeast(1),
+                    pageSize = pageSize.coerceIn(1, 50),
+                    language = language().code,
+                ),
+            )
+        } ?: throw IOException("Steam Workshop query timed out")
         return result.toSearchResult(page.coerceAtLeast(1))
     }
 
@@ -513,10 +736,10 @@ class SteamWorkshopCatalog internal constructor(
         sortOption: SortOption,
         timeWindow: TimeWindow,
         routeMode: WorkshopHttpRouteMode = WorkshopHttpRouteMode.DEFAULT,
+        language: Language = language(),
     ): SearchResult {
         val safePage = page.coerceAtLeast(1)
         val safePageSize = pageSize.coerceIn(1, 50)
-        val language = language()
         val url = "https://steamcommunity.com/workshop/browse/".toHttpUrl().newBuilder()
             .addQueryParameter("appid", SteamWorkshopPreferences.DEFAULT_APP_ID.toString())
             .addQueryParameter("searchtext", query.trim())
@@ -531,18 +754,21 @@ class SteamWorkshopCatalog internal constructor(
                     addQueryParameter("days", timeWindow.daysValue.toString())
                 }
             }
-        val pageResult = parsePublicBrowsePage(communityPage(url, language, routeMode), safePage, safePageSize)
-        return SearchResult(
-            total = pageResult.total,
-            page = pageResult.page,
-            items = if (enrichDetails && pageResult.needsDetails) enrichPublicItems(pageResult.items, language) else pageResult.items,
-        )
+        val started = System.nanoTime()
+        val html = communityPage(url, language, routeMode)
+        val loaded = System.nanoTime()
+        val pageResult = parsePublicBrowsePage(html, safePage, safePageSize)
+        val parsed = System.nanoTime()
+        val items = if (enrichDetails && pageResult.needsDetails) enrichPublicItems(pageResult.items, language) else pageResult.items
+        Log.i("STS2WorkshopPerf", "browse http_ms=${(loaded - started) / 1_000_000} parse_ms=${(parsed - loaded) / 1_000_000} enrich_ms=${elapsedMs(parsed)} rows=${items.size}")
+        return SearchResult(pageResult.total, pageResult.page, items)
     }
 
     private fun communityPage(
         url: HttpUrl.Builder,
         language: Language,
         routeMode: WorkshopHttpRouteMode = WorkshopHttpRouteMode.DEFAULT,
+        itemPage: Boolean = false,
     ): String {
         val request = Request.Builder()
             .url(url.addQueryParameter("l", language.steamName).build())
@@ -550,13 +776,16 @@ class SteamWorkshopCatalog internal constructor(
             .header("Accept-Language", language.header)
             .build()
         val client = if (routeMode == WorkshopHttpRouteMode.DEFAULT) browseClient else clients(routeMode, false)
-        client.newCall(request).execute().use { response ->
+        val call = client.newCall(request)
+        if (itemPage) call.timeout().timeout(8, TimeUnit.SECONDS)
+        call.execute().use { response ->
             if (!response.isSuccessful) throw IOException("Steam workshop page failed: HTTP ${response.code}")
             return response.body?.string().orEmpty()
         }
     }
 
     private fun parsePublicBrowsePage(payload: String, page: Int, pageSize: Int): PublicBrowsePage {
+        parseSsrBrowsePage(payload, page, pageSize)?.let { return it }
         val descriptions = hoverRegex.findAll(payload)
             .mapNotNull { match ->
                 val fileId = match.groupValues[1].takeIf(String::isNotBlank) ?: return@mapNotNull null
@@ -583,8 +812,9 @@ class SteamWorkshopCatalog internal constructor(
                 items = items,
             )
         }
-        return parseSsrBrowsePage(payload, page, pageSize)
-            ?: PublicBrowsePage(page = page, total = estimatedTotal(page, pageSize, 0, false), items = emptyList())
+        // Steam also serves rate-limit and error pages with HTTP 200. They are not a
+        // successful empty result and must not replace a previously usable listing.
+        throw IOException("Steam did not return a Workshop browse page")
     }
 
     private fun parseLegacyWorkshopItem(block: String, descriptions: Map<String, String>): Item? {
@@ -706,6 +936,7 @@ class SteamWorkshopCatalog internal constructor(
             timeCreatedEpochSeconds = objectValue.optLong("time_created", 0L),
             tags = tags(objectValue),
             modVersion = modVersion(objectValue),
+            childReport = childReport(objectValue, System.currentTimeMillis()),
         )
     }
 
@@ -758,6 +989,7 @@ class SteamWorkshopCatalog internal constructor(
             tags = tags,
             modVersion = keyValueTags.entries.firstOrNull { isVersionKey(it.key) }?.value?.trim()
                 .orEmpty().ifBlank { metadataVersion(metadata) },
+            childReport = children?.let { ChildReport(it, timeUpdatedEpochSeconds, System.currentTimeMillis()) },
         )
 
     private fun parseDetail(objectValue: JSONObject): Item? {
@@ -876,10 +1108,20 @@ class SteamWorkshopCatalog internal constructor(
         return fallback
     }
 
-    private fun loadCommunityDetail(item: Item, language: Language): CommunityDetail {
+    private fun communityItemPage(item: Item, language: Language): String {
         val url = "https://steamcommunity.com/sharedfiles/filedetails/".toHttpUrl().newBuilder()
             .addQueryParameter("id", item.publishedFileId)
-        val payload = communityPage(url, language)
+        val payload = communityPage(url, language, itemPage = true)
+        if (!detailTitleRegex.containsMatchIn(payload) && !payload.contains("id=\"highlightContent\"")) {
+            throw IOException("Steam did not return a Workshop details page")
+        }
+        val id = publishedIdRegex.find(payload)?.groupValues?.get(1)
+        if (id != null && id != item.publishedFileId) throw IOException("Steam returned a different Workshop item")
+        return payload
+    }
+
+    private fun loadCommunityDetail(item: Item, language: Language): CommunityDetail {
+        val payload = communityItemPage(item, language)
         val creatorId = item.creatorSteamId.takeIf { it > 0L }
             ?: threadOwnerRegex.find(payload)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
         val creator = extractCreator(payload, creatorId)
@@ -889,7 +1131,8 @@ class SteamWorkshopCatalog internal constructor(
             authorName = creator?.second.orEmpty(),
             description = extractDivInnerHtmlById(payload, "highlightContent")?.let(::decodeHtml).orEmpty(),
             screenshotUrls = extractScreenshotUrls(payload),
-            requiredItems = extractRequiredItems(payload),
+            // A partial page may still have useful text. Never cache it as a dependency check.
+            requiredItems = try { pageRequirements(item, payload) } catch (_: IOException) { null },
         )
     }
 
@@ -1041,39 +1284,58 @@ class SteamWorkshopCatalog internal constructor(
             ?.groupValues
             ?.getOrNull(1)
 
-    private fun extractRequiredItems(payload: String): List<ParsedRequiredItem> {
-        val container = extractDivInnerHtmlById(payload, "RequiredItems") ?: return emptyList()
-        return requiredItemLinkRegex.findAll(container)
-            .mapNotNull { match ->
-                val publishedFileId = match.groupValues.getOrNull(2)?.takeIf(String::isNotBlank) ?: return@mapNotNull null
-                val title = match.groupValues.getOrNull(3)?.let(::stripTagsAndDecode).orEmpty()
-                ParsedRequiredItem(
-                    publishedFileId = publishedFileId,
-                    title = title.ifBlank { "Workshop $publishedFileId" },
-                    workshopUrl = match.groupValues.getOrNull(1)?.let(::decodeHtml).orEmpty(),
-                )
-            }
-            .distinctBy { it.publishedFileId }
-            .toList()
-    }
+    private fun requiredItem(appId: Int, id: String, title: String = ""): RequiredItem = RequiredItem(
+        appId, id, title.ifBlank { "Workshop $id" }, "", "", 0L, 0L, 0L,
+        "https://steamcommunity.com/sharedfiles/filedetails/?id=$id",
+    )
 
-    private fun enrichRequiredItems(fallbackAppId: Int, items: List<ParsedRequiredItem>, language: Language): List<RequiredItem> {
-        if (items.isEmpty()) {
+    private fun pageRequirements(item: Item, payload: String): List<RequiredItem> {
+        val expected = item.freshChildren()?.count
+        if (!publishedIdRegex.containsMatchIn(payload) || !payload.contains("id=\"rightContents\"") ||
+            !payload.contains("</html>", ignoreCase = true)) {
+            throw IOException("Incomplete Steam Workshop dependency page")
+        }
+        val opening = requiredContainerRegex.find(payload)
+        if (opening == null) {
+            if (expected != null && expected > 0 || payload.contains("requiredItem", ignoreCase = true)) {
+                throw IOException("Steam Workshop dependency list missing")
+            }
+            Log.i("STS2WorkshopPerf", "dependencies source=community count=0")
             return emptyList()
         }
-        val details = availableDetails(items.map { it.publishedFileId }, language)
+        val block = extractDivInnerHtml(payload, opening.range.last + 1)
+            ?: throw IOException("Incomplete Steam Workshop dependency list")
+        val items = requiredItemLinkRegex.findAll(block).map { match ->
+            requiredItem(item.appId, match.groupValues[2], stripTagsAndDecode(match.groupValues[3]))
+        }.toList()
+        val count = requiredEntryRegex.findAll(block).count()
+        if (count == 0 || expected != null && expected > 0 && expected != count ||
+            WorkshopChildren.from(item.publishedFileId, count, items.map { it.publishedFileId })?.ids == null) {
+            throw IOException("Incomplete Steam Workshop dependency IDs")
+        }
+        Log.i("STS2WorkshopPerf", "dependencies source=community count=$count")
+        return items
+    }
+
+    // Display metadata is not evidence of a dependency. Query only missing entries, in one batch,
+    // after checking their real install directories; preserve the exact IDs if the API is down.
+    fun enrichRequiredItems(items: List<RequiredItem>): List<RequiredItem> = enrichRequiredItems(items, language())
+
+    private fun enrichRequiredItems(items: List<RequiredItem>, language: Language): List<RequiredItem> {
+        val ids = items.mapNotNull { if (it.timeUpdatedEpochSeconds <= 0) it.publishedFileId else null }
+        if (ids.isEmpty()) return items
+        val details = availableDetails(ids, language, optional = true)
+        if (details.isEmpty()) return items
         return items.map { item ->
-            val detail = details[item.publishedFileId]
-            RequiredItem(
-                appId = detail?.appId?.takeIf { it > 0 } ?: fallbackAppId,
-                publishedFileId = item.publishedFileId,
-                title = detail?.title?.ifBlank { item.title } ?: item.title,
-                description = detail?.description.orEmpty(),
-                previewUrl = detail?.previewUrl.orEmpty(),
-                creatorSteamId = detail?.creatorSteamId ?: 0L,
-                fileSizeBytes = detail?.fileSizeBytes ?: 0L,
-                timeUpdatedEpochSeconds = detail?.timeUpdatedEpochSeconds ?: 0L,
-                workshopUrl = item.workshopUrl.ifBlank { "https://steamcommunity.com/sharedfiles/filedetails/?id=${item.publishedFileId}" },
+            val detail = details[item.publishedFileId] ?: return@map item
+            item.copy(
+                appId = detail.appId.takeIf { it > 0 } ?: item.appId,
+                title = detail.title.ifBlank { item.title },
+                description = detail.description,
+                previewUrl = detail.previewUrl,
+                creatorSteamId = detail.creatorSteamId,
+                fileSizeBytes = detail.fileSizeBytes,
+                timeUpdatedEpochSeconds = detail.timeUpdatedEpochSeconds,
             )
         }
     }
@@ -1139,13 +1401,7 @@ class SteamWorkshopCatalog internal constructor(
         val authorName: String = "",
         val description: String = "",
         val screenshotUrls: List<String> = emptyList(),
-        val requiredItems: List<ParsedRequiredItem> = emptyList(),
-    )
-
-    private data class ParsedRequiredItem(
-        val publishedFileId: String,
-        val title: String,
-        val workshopUrl: String,
+        val requiredItems: List<RequiredItem>? = null,
     )
 
     private fun elapsedMs(startedNs: Long): Long =
@@ -1155,8 +1411,24 @@ class SteamWorkshopCatalog internal constructor(
         error::class.java.simpleName + ": " + (error.message ?: error.toString())
 
     private companion object {
+        fun publicChildLookup(context: Context): suspend (List<ULong>) -> Map<String, WorkshopChildren> {
+            val api by lazy {
+                val http = SteamWorkshopDirectAccess.buildClient(context) {
+                    connectTimeout(3, TimeUnit.SECONDS)
+                    callTimeout(4, TimeUnit.SECONDS)
+                }
+                val identity = SteamClientIdentity(context)
+                SteamPublishedFileClient(SteamDirectoryClient(http)) { identity.createSession(http, 4_000L) }
+            }
+            return { ids -> api.publicChildren(SteamWorkshopPreferences.DEFAULT_APP_ID.toUInt(), ids) }
+        }
+
         const val USER_AGENT = "WorkshopOnAndroid/1.0"
         const val PROFILE_PAGE_SIZE = 30
+        val frontPageLock = Any()
+        const val FRONT_PAGE_TTL_MS = 5 * 60_000L
+        const val MAX_PREVIEW_AGE_MS = 24 * 60 * 60_000L
+        const val MAX_PAGE_BYTES = 512 * 1024L
         const val MAX_DETAILS_PER_REQUEST = 100
         const val STEAM_INDIVIDUAL_BASE = 76561197960265728L
         val htmlOptions = setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
@@ -1255,6 +1527,9 @@ class SteamWorkshopCatalog internal constructor(
             """<meta\b[^>]*property="og:image"[^>]*content="([^"]+)"""",
             setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
         )
+        val publishedIdRegex = Regex("""\bvar\s+publishedfileid\s*=\s*["'](\d+)["']""", RegexOption.IGNORE_CASE)
+        val requiredContainerRegex = Regex("""<div\b[^>]*\bid=["']RequiredItems["'][^>]*>""", RegexOption.IGNORE_CASE)
+        val requiredEntryRegex = Regex("""<div\b[^>]*\bclass=["'][^"']*\brequiredItem\b[^"']*["']""", RegexOption.IGNORE_CASE)
         val requiredItemLinkRegex = Regex(
             """<a\b[^>]*href="([^"]*filedetails/\?[^"]*\bid=(\d+)[^"]*)"[^>]*>\s*<div\b[^>]*class="requiredItem"[^>]*>(.*?)</div>\s*</a>""",
             setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),

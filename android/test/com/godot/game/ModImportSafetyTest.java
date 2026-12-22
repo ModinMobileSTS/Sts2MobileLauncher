@@ -61,6 +61,21 @@ public class ModImportSafetyTest {
 		}
 	}
 
+	@Test public void workshopResumeIdentityDoesNotHideASingleArchiveOrEnterTheInstall() throws Exception {
+		File source = Files.createTempDirectory(context.getCacheDir().toPath(), "workshop-").toFile();
+		Files.write(new File(source, ".download_identity").toPath(), "private-resume-state".getBytes(StandardCharsets.UTF_8));
+		File zip = archive(new JSONObject().put("id", "CardPack").put("pck_name", "payload"));
+		Files.move(zip.toPath(), new File(source, "release.zip").toPath());
+		ExtraSettingsRepository.PreparedModImport prepared = repository.prepareDownloadedModDirectory(source, "CardPack");
+		try {
+			assertEquals("CardPack", prepared.incomingEntries.get(0).modId);
+			assertTrue(new File(prepared.stagingRoot, "CardPack.dll").isFile());
+			assertFalse(new File(prepared.stagingRoot, ".download_identity").exists());
+		} finally {
+			repository.discardPreparedModImport(prepared);
+		}
+	}
+
 	@Test public void existingSymlinkCannotSupplyPayloadFromOutsideModDirectory() throws Exception {
 		File mods = repository.getModsRootDir();
 		Files.createDirectories(mods.toPath());

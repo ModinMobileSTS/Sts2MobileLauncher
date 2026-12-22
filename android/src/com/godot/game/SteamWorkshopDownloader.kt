@@ -1,19 +1,24 @@
 package com.godot.game
 
 import android.content.Context
+import android.os.SystemClock
+import android.util.Log
 import com.godot.game.steam.auth.SteamAuthStore
 import com.godot.game.steam.auth.SteamLoginCoordinator
 import com.godot.game.steam.core.SteamClientIdentity
 import java.io.File
 import java.io.IOException
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import top.apricityx.workshop.workshop.SpireSupplyStationClient
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Protocol
 import kotlinx.serialization.json.Json
 import top.apricityx.workshop.steam.protocol.SteamAccountSession
@@ -24,6 +29,7 @@ import top.apricityx.workshop.workshop.DownloadState
 import top.apricityx.workshop.workshop.PublishedFileChangeHistoryProvider
 import top.apricityx.workshop.workshop.PublishedFileItemInfoProvider
 import top.apricityx.workshop.workshop.PublishedFileResolver
+import top.apricityx.workshop.workshop.PublishedFileWebApiDetails
 import top.apricityx.workshop.workshop.WorkshopDownloadEngine
 import top.apricityx.workshop.workshop.WorkshopDownloadRequest
 import top.apricityx.workshop.workshop.WorkshopItemResolution
@@ -33,6 +39,32 @@ import top.apricityx.workshop.workshop.WorkshopVariantResolver
 import top.apricityx.workshop.workshop.normalizeWorkshopBranch
 
 class SteamWorkshopDownloader(private val context: Context) {
+    private data class CachedDetails(
+        val details: PublishedFileWebApiDetails,
+        val expiresAtMs: Long,
+    )
+
+    private val detailsCache = ConcurrentHashMap<String, CachedDetails>()
+    // Share sockets, not account sessions or per-download authorization caches.
+    private val metadataClient by lazy {
+        SteamWorkshopDirectAccess.buildClient(context.applicationContext) {
+            connectTimeout(4, TimeUnit.SECONDS)
+            callTimeout(12, TimeUnit.SECONDS)
+            protocols(listOf(Protocol.HTTP_1_1))
+        }.also {
+            // OkHttp otherwise caps asynchronous chunk requests to one host at five.
+            it.dispatcher.maxRequestsPerHost = 8
+        }
+    }
+    private val client by lazy {
+        metadataClient.newBuilder()
+            .connectTimeout(WORKSHOP_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .readTimeout(WORKSHOP_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .writeTimeout(WORKSHOP_WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .callTimeout(WORKSHOP_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .build()
+    }
+
     class CancellationToken {
         private val cancelled = AtomicBoolean(false)
 
@@ -92,9 +124,8 @@ class SteamWorkshopDownloader(private val context: Context) {
         if (!useSupplyStation) return@runBlocking loadBranchOptions(item, emptyList())
         val publishedFileId = item.publishedFileId.toULongOrNull()
             ?: throw IOException("Invalid Steam Workshop file id: ${item.publishedFileId}")
-        val client = SpireSupplyStationClient(createWorkshopNetworkClient(context.applicationContext))
         try {
-            client.loadBranchOptions(resolveAppId(item), publishedFileId).map { it.toBranchOption() }
+            SpireSupplyStationClient(metadataClient).loadBranchOptions(resolveAppId(item), publishedFileId).map { it.toBranchOption() }
         } catch (error: IOException) {
             throw supplyStationFailure(error.message.orEmpty())
         }
@@ -116,31 +147,38 @@ class SteamWorkshopDownloader(private val context: Context) {
     ): List<BranchOption> {
         val appContext = context.applicationContext
         val identity = SteamClientIdentity(appContext)
-        val client = createWorkshopNetworkClient(appContext)
         val account = createAccountSession(appContext, identity)
         val appId = resolveAppId(item)
         val publishedFileId = item.publishedFileId.toULongOrNull()
             ?: throw IOException("Invalid Steam Workshop file id: ${item.publishedFileId}")
-        val directoryClient = SteamDirectoryClient(client)
         val publishedFileClient = SteamPublishedFileClient(
-            directoryClient = directoryClient,
-            sessionFactory = { identity.createSession(client) },
+            directoryClient = SteamDirectoryClient(metadataClient),
+            sessionFactory = { identity.createSession(metadataClient, WORKSHOP_CM_CONNECT_MS) },
         )
+        val publishedFileResolver = PublishedFileResolver(
+            client = metadataClient,
+            json = Json { ignoreUnknownKeys = true },
+            language = SteamWorkshopPreferences.getLanguage(appContext),
+        )
+        val details = publishedFileResolver.loadDetails(appId, publishedFileId)
+        rememberDetails(item, details)
+        // Snapshot history is optional, not a second full connection budget after CM timed out.
+        val deadline = SystemClock.elapsedRealtime() + 10_000L
         val resolver = WorkshopVariantResolver(
-            publishedFileResolver = PublishedFileResolver(
-                client = client,
-                json = Json { ignoreUnknownKeys = true },
-                language = SteamWorkshopPreferences.getLanguage(appContext),
-            ),
+            publishedFileResolver = publishedFileResolver,
             itemInfoProvider = PublishedFileItemInfoProvider { providerAppId, providerPublishedFileId ->
-                publishedFileClient.getItemInfo(account, providerAppId, listOf(providerPublishedFileId))
-                    .firstOrNull { it.publishedFileId == providerPublishedFileId }
+                val snapshots = withTimeoutOrNull(deadline - SystemClock.elapsedRealtime()) {
+                    publishedFileClient.getItemInfo(account, providerAppId, listOf(providerPublishedFileId))
+                } ?: throw IOException("Steam Workshop snapshot lookup timed out")
+                snapshots.firstOrNull { it.publishedFileId == providerPublishedFileId }
             },
             changeHistoryProvider = PublishedFileChangeHistoryProvider { providerPublishedFileId ->
-                publishedFileClient.getChangeHistory(account, providerPublishedFileId)
+                withTimeoutOrNull(deadline - SystemClock.elapsedRealtime()) {
+                    publishedFileClient.getChangeHistory(account, providerPublishedFileId)
+                } ?: throw IOException("Steam Workshop history lookup timed out")
             },
         )
-        val options = resolver.resolveCandidates(appId, publishedFileId).map { it.toBranchOption() }
+        val options = resolver.resolveCandidates(appId, publishedFileId, details).map { it.toBranchOption() }
         return addDefaultManifestBranchFallbackOptions(appContext, options, extraBranches)
     }
 
@@ -154,13 +192,18 @@ class SteamWorkshopDownloader(private val context: Context) {
         val useSupplyStation = selectedOption.source == SpireSupplyStationClient.SOURCE
         cancellationToken?.bind(currentCoroutineContext()[Job])
         val identity = SteamClientIdentity(appContext)
-        val client = createWorkshopNetworkClient(appContext)
+        val started = SystemClock.elapsedRealtime()
         cancellationToken?.throwIfCancelled()
         val account = if (useSupplyStation) null else createAccountSession(appContext, identity)
-        val outputDir = prepareOutputDir(appContext, item.publishedFileId.toString())
+        val publishedFileId = item.publishedFileId.toULongOrNull()
+            ?: throw IOException("Invalid Steam Workshop file id: ${item.publishedFileId}")
+        val outputDir = prepareOutputDir(appContext, item, selectedOption)
+        val knownDetails = if (useSupplyStation) null else takeCachedDetails(item)
+        val workers = SteamWorkshopPreferences.getConcurrentChunks(appContext)
         val engine = WorkshopDownloadEngine.createDefault(
             client = client,
-            sessionFactory = { identity.createSession(client) },
+            metadataClient = metadataClient,
+            sessionFactory = { identity.createSession(metadataClient, WORKSHOP_CM_CONNECT_MS) },
             sessionConnector = { session, servers ->
                 if (account != null && account.steamId > 0L) {
                     session.connectWithRefreshToken(servers, account)
@@ -168,7 +211,7 @@ class SteamWorkshopDownloader(private val context: Context) {
                     session.connectAnonymous(servers)
                 }
             },
-            maxConcurrentChunks = SteamWorkshopPreferences.getConcurrentChunks(appContext),
+            maxConcurrentChunks = workers,
             allowPublicCdnFallbackOnSessionFailure = true,
             publishedFileLanguage = SteamWorkshopPreferences.getLanguage(appContext),
         )
@@ -176,19 +219,24 @@ class SteamWorkshopDownloader(private val context: Context) {
         val branch = selectedVariant.branch
         var resolvedResolution: WorkshopItemResolution? = null
         var sawDeterminateProgress = false
+        var resolvedMs = -1L
+        var manifestMs = -1L
+        var firstDataMs = -1L
+        var transferMs = -1L
+        var processedBytes = 0L
         var lastPercent = 0
         var lastMessage = "Resolving workshop item ($branch)..."
         emit(listener, Progress(0, lastMessage, indeterminate = true))
         engine.download(
             WorkshopDownloadRequest(
                 appId = resolveAppId(item),
-                publishedFileId = item.publishedFileId.toULongOrNull()
-                    ?: throw IOException("Invalid Steam Workshop file id: ${item.publishedFileId}"),
+                publishedFileId = publishedFileId,
                 outputDir = outputDir,
                 branch = branch,
                 selectedVariant = selectedVariant,
                 useSupplyStation = useSupplyStation,
             ),
+            knownDetails = knownDetails,
         ).collect { event ->
             cancellationToken?.throwIfCancelled()
             when (event) {
@@ -204,9 +252,16 @@ class SteamWorkshopDownloader(private val context: Context) {
                 }
                 is DownloadEvent.Resolved -> {
                     resolvedResolution = event.resolution
+                    resolvedMs = SystemClock.elapsedRealtime() - started
                 }
                 is DownloadEvent.Progress -> {
                     val totalBytes = event.totalBytes
+                    if (manifestMs < 0) manifestMs = SystemClock.elapsedRealtime() - started
+                    if (event.writtenBytes > 0 && firstDataMs < 0) firstDataMs = SystemClock.elapsedRealtime() - started
+                    if (transferMs < 0 && totalBytes != null && event.writtenBytes >= totalBytes) {
+                        transferMs = SystemClock.elapsedRealtime() - started
+                    }
+                    processedBytes = maxOf(processedBytes, event.writtenBytes)
                     val hasKnownTotal = totalBytes != null && totalBytes > 0L
                     val percent = if (hasKnownTotal) {
                         ((event.writtenBytes.coerceAtLeast(0L) * 100L) / totalBytes).toInt().coerceIn(0, 100)
@@ -226,6 +281,9 @@ class SteamWorkshopDownloader(private val context: Context) {
                     emit(listener, Progress(lastPercent, event.file.relativePath))
                 }
                 is DownloadEvent.Completed -> {
+                    Log.i("STS2WorkshopPerf", "download station=$useSupplyStation workers=$workers resolved_ms=$resolvedMs " +
+                        "progress_ms=$manifestMs first_data_ms=$firstDataMs payload_ms=$transferMs " +
+                        "elapsed_ms=${SystemClock.elapsedRealtime() - started} processed_bytes=$processedBytes")
                     emit(listener, Progress(100, "Workshop download complete."))
                 }
                 is DownloadEvent.Failed -> {
@@ -435,16 +493,58 @@ class SteamWorkshopDownloader(private val context: Context) {
         )
     }
 
-    private fun prepareOutputDir(context: Context, publishedFileId: String): File {
+    private fun prepareOutputDir(
+        context: Context,
+        item: SteamWorkshopCatalog.Item,
+        option: BranchOption,
+    ): File {
+        val publishedFileId = item.publishedFileId.trim().takeIf { value ->
+            value.isNotEmpty() && value.all { it.isDigit() }
+        } ?: throw IOException("Invalid Steam Workshop file id: ${item.publishedFileId}")
+        val stableIdentity = buildString {
+            append(resolveAppId(item))
+            append('|')
+            append(publishedFileId)
+            append('|')
+            append(normalizeWorkshopBranch(option.branch))
+            append('|')
+            append(option.source.trim())
+            append('|')
+            append(option.manifestId.trim())
+            append('|')
+            append(option.depotId.trim())
+        }
+        val fingerprint = MessageDigest.getInstance("SHA-256")
+            .digest(stableIdentity.toByteArray(StandardCharsets.UTF_8))
+            .joinToString(separator = "") { byte -> "%02x".format(byte) }
+            .take(DOWNLOAD_FINGERPRINT_LENGTH)
         val root = File(File(context.filesDir, "workshop"), "downloads")
         if (!root.isDirectory && !root.mkdirs() && !root.isDirectory) {
             throw IOException("Unable to create workshop downloads directory: ${root.absolutePath}")
         }
-        return File(root, "$publishedFileId-${UUID.randomUUID()}").also { dir ->
-            if (!dir.mkdirs()) {
+        return File(root, "$publishedFileId-$fingerprint").also { dir ->
+            if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
                 throw IOException("Unable to create workshop output directory: ${dir.absolutePath}")
             }
         }
+    }
+
+    private fun detailsKey(item: SteamWorkshopCatalog.Item): String =
+        "${resolveAppId(item)}:${item.publishedFileId}"
+
+    private fun rememberDetails(item: SteamWorkshopCatalog.Item, details: PublishedFileWebApiDetails) {
+        if (detailsCache.size >= MAX_CACHED_DETAILS) {
+            detailsCache.keys.firstOrNull()?.let(detailsCache::remove)
+        }
+        detailsCache[detailsKey(item)] = CachedDetails(
+            details = details,
+            expiresAtMs = System.currentTimeMillis() + DETAILS_CACHE_TTL_MS,
+        )
+    }
+
+    private fun takeCachedDetails(item: SteamWorkshopCatalog.Item): PublishedFileWebApiDetails? {
+        val cached = detailsCache.remove(detailsKey(item)) ?: return null
+        return cached.details.takeIf { cached.expiresAtMs > System.currentTimeMillis() }
     }
 
     private fun authSteamIdOrZero(context: Context): Long =
@@ -460,16 +560,6 @@ class SteamWorkshopDownloader(private val context: Context) {
         }.getOrDefault(0L)
     }
 
-    private fun createWorkshopNetworkClient(context: Context) =
-        SteamWorkshopDirectAccess.buildClient(context) {
-            connectTimeout(WORKSHOP_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            readTimeout(WORKSHOP_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            writeTimeout(WORKSHOP_WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            callTimeout(WORKSHOP_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            protocols(listOf(Protocol.HTTP_1_1))
-            retryOnConnectionFailure(true)
-        }
-
     private fun emit(listener: ((Progress) -> Unit)?, progress: Progress) {
         listener?.invoke(progress)
     }
@@ -481,6 +571,9 @@ class SteamWorkshopDownloader(private val context: Context) {
         private const val WORKSHOP_READ_TIMEOUT_SECONDS = 75L
         private const val WORKSHOP_WRITE_TIMEOUT_SECONDS = 75L
         private const val WORKSHOP_CALL_TIMEOUT_SECONDS = 120L
+        private const val DOWNLOAD_FINGERPRINT_LENGTH = 24
+        private const val MAX_CACHED_DETAILS = 128
+        private const val DETAILS_CACHE_TTL_MS = 30_000L
 
         private const val SOURCE_AUTHOR_SNAPSHOT = "cm_get_item_info_author_snapshot"
         private const val SOURCE_CHANGE_HISTORY_SNAPSHOT = "cm_get_change_history_snapshot"

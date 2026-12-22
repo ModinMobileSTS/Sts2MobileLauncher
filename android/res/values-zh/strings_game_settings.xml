@@ -71,8 +71,8 @@
     <string name="workshop_disabled">关闭</string>
     <string name="workshop_auto_update_check">自动检查已记录创意工坊 MOD 更新</string>
     <string name="workshop_direct_access">创意工坊兼容访问</string>
-    <string name="workshop_direct_access_hint">直连 Steam 超时时，使用与 WorkshopOnAndroid 相同的 Steam 社区/API 路由，并兼容 SteamPipe CDN 下载。</string>
-    <string name="workshop_direct_access_disabled_notice">已关闭创意工坊兼容访问，部分网络下 Steam 社区或 SteamPipe CDN 可能超时。</string>
+    <string name="workshop_direct_access_hint">在 Steam 直连和第三方兼容线路间择优访问公开页面、图片和 API。不切换 MOD 下载源。</string>
+    <string name="workshop_direct_access_disabled_notice">已改为直连 Steam，部分网络下页面或前置检查可能超时。</string>
     <string name="workshop_supply_station">使用尖塔补给站下载</string>
     <string name="workshop_supply_station_hint">使用apricityx的尖塔补给站实现不登录匿名下载</string>
     <string name="workshop_supply_station_source">尖塔补给站</string>
@@ -87,6 +87,10 @@
     <string name="workshop_supply_station_failure">尖塔补给站下载失败：%1$s\n\n请稍后重试，或关闭“使用尖塔补给站下载”后尝试 Steam 下载。此错误不代表需要向站点登录 Steam。</string>
     <string name="workshop_supply_station_auth_hint">没有 Steam 账号，或当前账号未购买游戏时，也可以在“创意工坊 → 设置”开启“使用尖塔补给站下载”，尝试通过 apricityx 的第三方服务匿名下载。部分条目仍可能不可用，请先阅读开关左侧“关于”中的说明和版权声明。</string>
     <string name="workshop_supply_station_prerequisites_title">前置 MOD 检查未完成</string>
+    <string name="workshop_prerequisites_retry">未能从 Steam 确认完整的前置列表。请检查网络或开启创意工坊兼容访问后重试。</string>
+    <string name="workshop_preview_refreshing">正在刷新，暂时显示上次的列表</string>
+    <string name="workshop_preview_retry">当前是上次的列表，点此重新刷新</string>
+    <string name="workshop_preview_ready">列表已更新，点此查看</string>
     <string name="workshop_supply_station_prerequisites_failed">无法从 Steam 取得前置 MOD 列表。你可以继续通过尖塔补给站下载当前条目，但这不代表没有依赖；请根据 MOD 说明和导入后的依赖提示补齐前置。</string>
     <string name="workshop_supply_station_disabled_update">此记录来自尖塔补给站。请先在创意工坊设置开启“使用尖塔补给站下载”再更新；若要改用 Steam，请从条目页面重新下载并选择分支。</string>
     <string name="workshop_download_group">导入分组</string>

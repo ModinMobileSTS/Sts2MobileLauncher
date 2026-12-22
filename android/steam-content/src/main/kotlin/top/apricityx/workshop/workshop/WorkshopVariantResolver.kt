@@ -1,5 +1,6 @@
 package top.apricityx.workshop.workshop
 
+import kotlinx.coroutines.CancellationException
 import top.apricityx.workshop.steam.protocol.SteamPublishedFileAuthorSnapshot
 import top.apricityx.workshop.steam.protocol.SteamPublishedFileChangeLog
 import top.apricityx.workshop.steam.protocol.SteamPublishedFileItemInfo
@@ -20,13 +21,15 @@ class WorkshopVariantResolver(
     suspend fun resolveCandidates(
         appId: UInt,
         publishedFileId: ULong,
+        knownDetails: PublishedFileWebApiDetails? = null,
     ): List<WorkshopVariantCandidate> {
-        val webApiDetails = publishedFileResolver.loadDetails(appId, publishedFileId)
+        val webApiDetails = knownDetails ?: publishedFileResolver.loadDetails(appId, publishedFileId)
         val title = webApiDetails.title.ifBlank { "Workshop $publishedFileId" }
         val depotId = webApiDetails.depotId(appId)
         val candidates = LinkedHashMap<String, WorkshopVariantCandidate>()
 
         val itemInfoResult = runCatching { itemInfoProvider?.getItemInfo(appId, publishedFileId) }
+            .onFailure { if (it is CancellationException) throw it }
         val itemInfo = itemInfoResult.getOrNull()
         if (itemInfo != null) {
             itemInfo.authorSnapshots
@@ -69,6 +72,7 @@ class WorkshopVariantResolver(
 
         val changeHistoryResult = if (candidates.values.none { it.source == SOURCE_AUTHOR_SNAPSHOT }) {
             runCatching { changeHistoryProvider?.getChangeHistory(publishedFileId).orEmpty() }
+                .onFailure { if (it is CancellationException) throw it }
         } else {
             Result.success(emptyList())
         }

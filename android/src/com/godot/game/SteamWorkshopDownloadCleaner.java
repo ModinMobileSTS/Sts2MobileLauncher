@@ -13,6 +13,7 @@ final class SteamWorkshopDownloadCleaner {
 	private static final String PREFERENCES_NAME = "sts2_steam_workshop_cleanup";
 	private static final String KEY_LAST_DAILY_CLEANUP_AT_MS = "last_daily_cleanup_at_ms";
 	private static final long DAILY_CLEANUP_INTERVAL_MS = 24L * 60L * 60L * 1000L;
+	private static final long PARTIAL_DOWNLOAD_RETENTION_MS = 7L * 24L * 60L * 60L * 1000L;
 	private static final AtomicBoolean dailyCleanupRunning = new AtomicBoolean(false);
 	private static int liveTransfers;
 
@@ -84,9 +85,11 @@ final class SteamWorkshopDownloadCleaner {
 			children = downloadsRoot.listFiles();
 		}
 		if (children == null) return true;
+		long now = System.currentTimeMillis();
 		for (File child : children) {
 			try {
-				if (isDirectDownloadEntry(downloadsRoot, child)) {
+				if (isDirectDownloadEntry(downloadsRoot, child) &&
+					(now - child.lastModified() >= PARTIAL_DOWNLOAD_RETENTION_MS)) {
 					deleteRecursively(child, downloadsRoot);
 				}
 			} catch (Exception exception) {
