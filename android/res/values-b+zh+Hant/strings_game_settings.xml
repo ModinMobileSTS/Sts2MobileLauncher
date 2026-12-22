@@ -1103,8 +1103,8 @@
     <string name="optimization_subtitle">需使用配套的最佳化相容套件。僅開啟底層最佳化時生效，不改變原預載入設定。</string>
     <string name="optimization_gles">OpenGL ES 著色器預編譯</string>
     <string name="optimization_gles_hint">首次啟動時編譯並快取，進入遊戲和房間時補齊。需開啟著色器快取，Vulkan 不適用。</string>
-    <string name="optimization_vfx">快取全部戰鬥特效</string>
-    <string name="optimization_vfx_hint">快取全部戰鬥特效場景，不提前播放。預計額外占用 150–220 MB 記憶體或顯示記憶體。記憶體不足時可單獨關閉，保留漏載學習作為備援。</string>
+    <string name="optimization_vfx">快取常用戰鬥特效</string>
+    <string name="optimization_vfx_hint">保留常用特效，其他特效在轉場時依目前角色和遭遇準備。</string>
     <string name="optimization_defaults_restored">已恢復底層最佳化細項預設值</string>
     <string name="preload_hint">關閉底層最佳化後可用。原有選擇會保留，點選右側箭頭管理細項。</string>
     <string name="preload_advanced_title">預載入詳細管理</string>

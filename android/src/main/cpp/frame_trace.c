@@ -6,7 +6,7 @@
 
 // Java owns foreground epochs. Only the thread executing begin_frame can
 // record scopes, and a stop on another thread immediately invalidates them.
-enum { MAX_PHASES = 16, MAX_DEPTH = 16, PHASE_LENGTH = 64, DETAIL_LENGTH = 192 };
+enum { MAX_PHASES = 40, MAX_DEPTH = 32, PHASE_LENGTH = 64, DETAIL_LENGTH = 192 };
 
 typedef struct {
     uint16_t phase[PHASE_LENGTH], detail[DETAIL_LENGTH];
@@ -104,12 +104,13 @@ uint64_t sts2_trace_begin_v1(void) {
     return scope->token;
 }
 
-static Phase *find_phase(const uint16_t *name, int length) {
+static Phase *find_phase(const uint16_t *name, int length, const uint16_t *key, int key_length) {
     if (!length || length > PHASE_LENGTH) return NULL;
     size_t bytes = length * sizeof(*name);
     for (int i = 0; i < trace.size; i++) {
         Phase *phase = &trace.phases[i];
-        if (phase->label.phase_length == length && !memcmp(phase->label.phase, name, bytes)) return phase;
+        if (phase->label.phase_length == length && !memcmp(phase->label.phase, name, bytes) &&
+            (!key || (phase->label.detail_length == key_length && !memcmp(phase->label.detail, key, key_length * sizeof(*key))))) return phase;
     }
     if (trace.size == MAX_PHASES) return NULL;
     Phase *phase = &trace.phases[trace.size++];
@@ -125,7 +126,7 @@ void sts2_trace_end_v1(uint64_t token, const uint16_t *name, int length, const u
     if (scope->token != token) return; // stale scope from an abandoned frame
     int64_t elapsed = now_ns() - scope->start_ns;
     if (--trace.depth) trace.stack[trace.depth - 1].children_ns += elapsed;
-    Phase *phase = trace.depth < MAX_DEPTH ? find_phase(name, length) : NULL;
+    Phase *phase = trace.depth < MAX_DEPTH ? find_phase(name, length, NULL, 0) : NULL;
     if (!phase) {
         trace.dropped++;
         return;
@@ -137,6 +138,63 @@ void sts2_trace_end_v1(uint64_t token, const uint16_t *name, int length, const u
         set_detail(&phase->label, detail, detail_length);
     }
 }
+
+// Godot and Mono resolve this pair once, before running any probes. Begin is
+// the same thread/epoch gate as for managed scopes, including on GC workers.
+// Keep Perfetto's existing short names; the recording uses its own namespace.
+static void end_native(uint64_t token, const char *name) {
+    uint16_t text[PHASE_LENGTH];
+    int length = 0;
+    if (!strncmp(name, "sts2.", 5)) {
+        memcpy(text, u"engine.", 7 * sizeof(*text));
+        length = 7;
+        name += 5;
+        if (!strcmp(name, "messages")) name = "message_queue";
+        else if (!strcmp(name, "text")) name = "label_layout";
+    }
+    while (*name && length < PHASE_LENGTH) text[length++] = (unsigned char)*name++;
+    sts2_trace_end_v1(token, text, length, NULL, 0);
+}
+
+// First call completes a short dispatch or requests a name. A short dispatch
+// belongs to the parent flush, except for any probes nested inside it. Slow
+// calls are grouped by receiver/method and never counted twice in the flush.
+__attribute__((visibility("default"))) int sts2_trace_message_v1(uint64_t token, const uint16_t *detail, int length) {
+    if (!sts2_trace_active_v1() || trace.depth < 2) return 0;
+    Scope *scope = &trace.stack[trace.depth - 1];
+    if (scope->token != token) return 0;
+    int64_t elapsed = now_ns() - scope->start_ns;
+    if (!detail && elapsed > 3000000 && trace.depth <= MAX_DEPTH) return 1;
+    Scope *parent = &trace.stack[--trace.depth - 1];
+    if (!detail) {
+        parent->children_ns += scope->children_ns;
+        return 0;
+    }
+    if (length > DETAIL_LENGTH) {
+        length = DETAIL_LENGTH;
+        if ((detail[length - 1] & 0xfc00) == 0xd800) length--;
+    }
+    static const uint16_t name[] = u"engine.message";
+    Phase *phase = find_phase(name, sizeof(name) / sizeof(*name) - 1, detail, length);
+    if (!phase) {
+        parent->children_ns += scope->children_ns;
+        trace.dropped++;
+        return 0;
+    }
+    parent->children_ns += elapsed;
+    int64_t exclusive = elapsed - scope->children_ns;
+    phase->total_ns += exclusive;
+    if (!phase->count++ || exclusive > phase->slowest_ns) {
+        phase->slowest_ns = exclusive;
+        set_detail(&phase->label, detail, length);
+    }
+    return 0;
+}
+
+__attribute__((visibility("default"))) const struct {
+    uint64_t (*begin)(void);
+    void (*end)(uint64_t, const char *);
+} sts2_trace_native_v1 = { sts2_trace_begin_v1, end_native };
 
 #ifdef __ANDROID__
 #include <jni.h>

@@ -170,11 +170,12 @@ tools/debug/sts2-adb-debug.sh --help
 
 每次进入前台新建一份 JSONL，后台约每秒写入，约 16 MiB 分段，保留最近 8 份。暂停结束当前段；崩溃或被杀时末尾可能不完整。文件头包括设备、系统、渲染设置、时钟基准和列名，不包含存档正文或账号。`frames.samples` 依次是开机以来的时间、与上次返回的间隔、渲染耗时、渲染线程 CPU 耗时、EGL 交换耗时（均为纳秒）。首帧、交换失败后的首帧没有有效间隔，记为 `-1`。`fps` 按有效间隔总时长计算，`p99_ms` 是本批次的第 99 百分位，`max_ms` 为最大间隔；`dropped_samples` 指写盘跟不上时丢失的样本，不是屏幕掉帧。`system` 包括进程 CPU 时间、内存、显示刷新率和设备可提供的电池、温控状态；电流不能直接当作游戏功耗。
 
-仅当间隔严格超过 25 ms 时，`frames.slow_attribution` 才有该帧记录，按 `elapsed_ns` 对应原样本；没有慢帧的批次不写这个字段。没有有效间隔时使用本帧墙钟 `frame_wall_ns` 判定，帧间等待 `inter_frame_wait_ns` 记作 `-1`。`cpu_gap_ns` 为本帧墙钟减去渲染线程 CPU 时间（下限为零），可能包含交换阻塞、锁等待和调度延迟，不代表 GPU 时间。
+仅当间隔严格超过 16.67 ms 时，`frames.slow_attribution` 才有该帧记录，按 `elapsed_ns` 对应原样本；没有慢帧的批次不写这个字段。没有有效间隔时使用本帧墙钟 `frame_wall_ns` 判定，帧间等待 `inter_frame_wait_ns` 记作 `-1`。`cpu_gap_ns` 为本帧墙钟减去渲染线程 CPU 时间（下限为零），可能包含交换阻塞、锁等待和调度延迟，不代表 GPU 时间。
 
 - 文件头 `frame_trace_available` 表示原生采集器可用；具体游戏阶段还需要匹配的性能兼容包。`context` 是最近的场景标记（如 `combat` 和遭遇类型），不是耗时证据。
-- `phases` 只统计该渲染线程本帧实际执行的区间。每项 `exclusive_ns` 已扣掉嵌套区间，`count` 是调用次数，`slowest_ns` 和可选 `detail` 是最慢的一次及其资源路径、卡牌类型或阶段。`asset.miss` 是同步缓存未命中，`warmup.load` 是转场补载，`gc.start/step/full` 是显式回收，`scene.attach` 是场景挂载，`game_over.*` 是结算，`godot.draw` 是引擎绘制信号之间的墙钟。异步函数按同步执行段计时，不计等待其他帧的时间。
-- `measured_ns` 为独占耗时合计；`unattributed_ns` 为剩余渲染时间。`dropped_spans` 表示超出容量或未闭合的计时段，不是丢帧。最多保留 16 类，详情截断到 192 个 UTF-16 单位。后台 JIT、异步读盘、驱动内部等待和自动 GC 不会被直接推定为原因。
+- `phases` 只统计该渲染线程本帧实际执行的区间。每项 `exclusive_ns` 已扣掉嵌套区间，`count` 是调用次数，`slowest_ns` 和可选 `detail` 是最慢的一次及其资源路径、卡牌类型或阶段。`asset.miss` 是同步缓存未命中，`warmup.load` 是转场补载，`gc.start/step/full` 是显式回收，`scene.attach` 是场景挂载，`game_over.*` 是结算，`godot.draw` 是引擎绘制信号之间扣除嵌套探针后的时间。异步函数按同步执行段计时，不计等待其他帧的时间。
+- 配套自编引擎记录 `engine.message_queue`、`engine.instantiate`、`engine.text_shape`、`engine.particles_update`、`engine.particles_preprocess`、`engine.shader_compile`、`engine.shader_binary`、`engine.texture_upload` 等；`full` 另有 `mono.jit`、`mono.gc_minor`、`mono.gc_major`。只计当前渲染线程发起的工作，不含其他线程发起的暂停或后台编译。图鉴按页面记录，各次续步不包含让帧等待。
+- `measured_ns` 为独占耗时合计；`unattributed_ns` 为剩余渲染时间。`dropped_spans` 表示超出容量或未闭合的计时段，不是丢帧。最多保留 40 类，详情截断到 192 个 UTF-16 单位。后台 JIT、异步读盘和驱动内部等待不能由这些时间直接推断。
 - `dominant` 比较各时间段，取 `measured`、`swap`、`inter_frame_wait`、`cpu_gap` 或 `unknown`。先比较 `phases` 中的独占耗时，再看未覆盖时间；`cpu_gap` 与现有时间段有重叠，不能再次相加。首次开启记录安装探针的开销单列 `trace.install`。不抓调用栈，不记录存档内容。
 
 例：按时长列出超过 100 ms 的帧及最耗时的实测阶段：

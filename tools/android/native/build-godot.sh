@@ -10,21 +10,8 @@ tools="$ANDROID_HOME/ndk/28.1.13356709/toolchains/llvm/prebuilt/linux-x86_64/bin
 cd "$root/godot"
 [[ $(git rev-parse HEAD) == f62fdbde15035c5576dad93e586201f4d41ef0cb ]] || {
     echo 'Expected Godot 4.5.1-stable' >&2; exit 1; }
-for patch in godot canvas; do
-    if ! git apply --reverse --check "$here/$patch.patch" 2>/dev/null; then
-        git apply "$here/$patch.patch"
-    fi
-done
-# Compare the tracked sources against the pinned tree plus both patches.
-# A private index avoids changing any staged work in the engine checkout.
-(
-    scratch=$(mktemp -d)
-    trap 'rm -rf "$scratch"' EXIT
-    export GIT_INDEX_FILE="$scratch/index"
-    git read-tree HEAD
-    git apply --cached "$here/godot.patch" "$here/canvas.patch"
-    git diff --exit-code --stat
-)
+patches=(godot.patch canvas.patch frame-stages.patch uid.patch material-scan.patch noise-jobs.patch particle-batches.patch)
+bash "$here/apply-series.sh" "${patches[@]/#/$here/}"
 archive="$root/godot-swappy.zip"
 if [[ ! -f $archive ]]; then
     curl -fL --proto '=https' --proto-redir '=https' -o "$archive.part" \
@@ -45,5 +32,5 @@ jni=$("$tools/llvm-nm" -D --defined-only -j "$lib" | grep -E '^Java_|^JNI_O|^god
     echo "Godot template JNI export mismatch: $jni" >&2; exit 1; }
 "$tools/llvm-strip" --strip-unneeded -o "$output/libgodot_android.so" "$lib"
 (cd "$output" && sha256sum libgodot_android.so > SHA256SUMS)
-(cd "$here" && sha256sum godot.patch canvas.patch build-godot.sh PatchGodotSwap.java > "$output/recipe.sha256")
+(cd "$here" && sha256sum "${patches[@]}" apply-series.sh build-godot.sh PatchGodotSwap.java > "$output/recipe.sha256")
 cat "$output/SHA256SUMS"

@@ -32,12 +32,15 @@
 ## 3. 预加载、热身、VFX 池与资源生命周期
 
 - **底层优化模式（`PreloadPolicy`）、后台 JIT 与热路径补丁**：
-  - `PreloadPolicy` 按启动选择唯一模式：`android_low_level_optimization_enabled` 与 `android_optimization_{gles,combat_code,vfx,learning}_enabled` 均缺省开，不覆盖旧 `preload_*`；仅旧模式允许旧开关热更新。GLES `2d-v3` 私扫非 debug 场景、材质与独立 shader，不能在失败时退回完整场景解码；释放分配器余量后仅将 `scenes/vfx` 全部 PackedScene 加入保护，不实例化。
-  - 后台 JIT 仅在配套 Mono 上按实际游戏程序集发现方法（不按卡名/固定令牌/MVID 过滤）。主菜单与 ModelDb 就绪后，主线程经 `mono_sts2_cctor_completed_v1` 被动确认初始化链（探针不得创建 vtable/强制初始化/等待）；有未确认静态构造器的声明/外层/中间类禁止后台编译；核心节点生成分派器在主线程分批处理，两端排除已打补丁方法。后台单条 `BelowNormal` 线程禁止调 Godot/Harmony；VM 令牌作用域线程局部、按方法匹配且 `finally` 清零。
+  - `PreloadPolicy` 按启动选择唯一模式：`android_low_level_optimization_enabled` 与 `android_optimization_{gles,combat_code,vfx,learning}_enabled` 均缺省开，不覆盖旧 `preload_*`；仅旧模式允许旧开关热更新。GLES `2d-v3` 私扫非 debug 场景、材质与独立 shader，不能在失败时退回完整场景解码；额外常驻 VFX 仅限 `WarmAssetPolicy.CombatEffects`，不得经学习列表或通用启动快照重新锁死房间专属资源。主菜单根直接持有背景；不要把整个 `MainMenuSet` 固定。房间收集成功后仅在单人遮罩内周期性 purge，不恢复独占 Dispose。
+  - 图鉴分帧不得在创建单个节点或 `AddChild` 中间让帧；取消后仍要收取已接受的 threaded request，禁止发布过期选择。验证快速切换/重开、全锁首屏、滚动筛选、方向导航中途接管、语言和缩放改变、普通 MOD 及性能记录开关。球池与普通 VFX 池分离，只复用已完成原版淡出和退订的视觉；手牌首战仅补池缺口。遮挡时只控制本次暂停的原生 Spine 更新模式，不禁用整棵子树。回归：`CardHotPath.Tests`、`AndroidSettingsMerge.Tests`、`CombatHotPath.Tests`、`FramePreparation.Tests`。
+  - 后台 JIT 仅在配套 `mono_sts2_prejit_method_v1` 可用、主菜单与 ModelDb 就绪后运行。只编译原版和所选兼容方法，不调用游戏、不在工作线程调 Godot/Harmony、不执行 `.cctor`。主线程快照 Harmony 排除与实际 owner 类型，后台解析纯 CLR 元数据。实际游戏程序集发现核心逻辑、结算和常用 UI；不在启动时展开具体模型或为每个 owner 重扫泛型宿主。学习命中不能绕过声明方法和状态机的补丁排除。仅使用已冻结的存档元数据，不冻结配置或写模拟存档。
+  - `CombatJitPlan` 1–2 个低优先级线程；启动最多 5000，选角/换幕每批 500、当前房间每批 200，进程累计最多 7000 个唯一尝试。房间资产优先，类型快照不能抢占加载时间片。实际能力/球依赖只解析当前模型自己的 IL；不要把泛型宿主当作该模型的引用。`preload-jit.json` 最多 2560 个真实游戏主线程 miss，沿用学习上下文签名；检查同配置重启、换包、补丁过滤、重复房间、并发提交和预算耗尽。`FirstRunJitProfile.Tests` 双版及配套宿主 `--mono` 均需通过。
+  - `LibraryGridPatches` 的 `NCardGrid.InitGrid` 在 111–114 无 `_lastFocusedHolder = null`，115 有；两种均须按真实 IL 验证，续行不得执行首轮清空。`HandBatchPatches` 在 1110/1130 的安装与转场调用条件须一致。缺费气泡只缓存场景，含延时释放和 `OwnerFreeingTween` 的活节点不加入池。
   - `IdleFramePacingPatches` / `IdleFramePacingPolicy` 在主菜单/可操作地图静置 5 秒后临时降至 24 FPS，输入恢复用户上限。`RunScenePatches` 只在已核对的 v0.115.0 单人路径增加绘制机会（不在 AddChild/Ready 中间让帧或跨线程操作场景）；地图路径流式查重保持原顺序和 RNG。`CombatListenerSnapshots` 仅在已核对 v0.115.0、首次主菜单 MOD 初始化后启用，线程槽最多留一份容量 ≤512 空列表，遇既有补丁/布局不符/Harmony 重建 `MoveNext` 时退回原版。
   - 所有性能补丁文件同步维护在 `tools/android/stage-bundled-compat-packs.sh` 的 legacy 注入列表。回归：`AndroidSettingsMerge.Tests`、`CombatHotPath.Tests`、`FirstRunJitProfile.Tests`、`IdleFramePacing.Tests`、`AsyncSave.Tests`、`CardHotPath.Tests`、`MapSegment.Tests`。
 - **同步启动预热与帧预算**：
-  - 启动预热已回退为同步逻辑（已删除 `AndroidResourcePreloader.cs`），通用/主菜单与学习/实战补全资源在 Godot 主线程用 `ResourceLoader.Load`，每 8 项（含缓存命中）让一帧；VFX 同步加载/实例化/释放并逐项让帧；**禁止**加 `Task.Run` 场景操作。
+  - 通用/主菜单与学习/实战补全资源在 Godot 主线程用 `ResourceLoader.Load`，通用/主菜单按约 2 ms 时间片让帧；VFX 同步加载/实例化/释放并逐项让帧；**禁止**加 `Task.Run` 场景操作。
   - `RuntimeAssetLoadingPatches` 的时间、总数和各阶段配额由所有 `AssetLoadingSession` 共享（约 2ms 协作时间预算，各阶段最多 8 项），VFX 在途轮询与逐项出队分别计费；不伪造空队列、不改错误处理/在途上限/VFX 串行语义。已核对版本成功加载 run/act/room（含同步缓存命中）留出绘制机会，失败和取消直接传递。
 - **开关协议（`LifecycleAndPerformancePatches`）**：
   - 默认开启：`preload_enabled=true`（总开关不改写细分项；关预加载时只在 `PreloadManager.LoadAssets` 拦截返回空完成态 session，**不能**跳过外层 `LoadAssetSets` 淘汰）、`preload_startup_common_enabled=true`、`preload_startup_main_menu_enabled=true`、`preload_runtime_enabled=true`、`preload_protect_warm_cache_enabled=true`（过滤 `AssetCache.UnloadAssets`/`UnloadMissedCacheAssets`，卡牌 banner/frame 与 blur/mask `ShaderMaterial` 额外固定 pin）、`preload_learned_assets_enabled=true`。

@@ -36,6 +36,10 @@
    - 文件映射要求 `GameLaunchPreparationManager` publish DLL 时同目录写临时文件再原子 `rename`，**禁止**截断活动映射。
    - 自编 Godot 着色器词法/重载表保持区分大小写、原顺序与 `dus_` 还原，不跨材质保留失引用着色器；信号查询只遍历指定槽且返回独立可变字典；GLES 2D 属性缓存单块 ≤16 KiB、总上限 256 KiB，仅整段重写可换存储、完整更新后才按字节跳过。自编 `mono_sts2_collect_step_v1` 仅用于成功资源加载原本的完整回收，起止持 SGen 锁、按序号拒迟到轮询、忙/无入口回退同步回收，不得全局替换 `GC.Collect()`。自编 GLES 仅对成功交接的普通帧把剩余限帧等待移到 swap 后（`debug.sts2.pre_swap=1` 对照）。回归：`CompatLaunchReadinessTest`、`AndroidRuntimeEnvironmentTest`、`PerformanceRecordingSettingsTest`。
 
+   - `apply-series.sh` 只接受原版树或与补丁序列前缀精确一致的源码；新补丁同时进入构建与 staging 配方。`frame-stages.patch` / `vm-trace.patch` 在首次加载时解析进程内录制接口，不在 GC 暂停区查找符号。`uid.patch` 仅给同 UID 同路径的已验证回退消重，真实 UID 表始终优先，不修改用户 PCK。
+   - `particle-batches.patch` 只合并 GLES3 标准材质、连续、分数增量、名义步数 ≥60 的合格 2D 初始化；新纳入的固定步长需保留含端点循环的结束相位、帧序号和常规固定步长。一次性、爆发、碰撞、拖尾、子发射器、手动推进、自定义 shader 不改。跑 `audit-particle-costs.py --old-source <旧解包根> --new-source <新解包根>`、`test-particle-preprocess.cpp` 与 `test-frame-trace.c`，统计不等于实际 GPU 时间。
+   - `noise-jobs.patch` 只在支持线程的 Android 游戏模板上异步生成原生 FastNoiseLite 纹理。不可后台读取共享可变资源，不能在析构或消息队列中等待未完成任务。主线程保留 RID、合并变更、丢弃过期结果；脚本和私有加载队列不能误走该分支。检查首次加载、重入修改、离树释放和关闭。
+
 ## 4. APK 打包与本体重导出关键红线
 
 - **导入版 APK**：`tools/package/build_importer_apk.sh` → 依次执行 `sync-runtime-from-references.sh` → `build-port-mod.sh` → `stage-bundled-compat-artifacts.sh`（默认验签内置官方 ZIP + offline bootstrap）→ `assembleMonoRelease` → 签名与证书连续性校验 → 输出 `android/build/outputs/apk/mono/release/sts2-re.apk` 与稳定副本 `dist/sts2-re-importer.apk`。

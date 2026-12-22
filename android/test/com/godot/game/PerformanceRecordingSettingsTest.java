@@ -111,12 +111,17 @@ public class PerformanceRecordingSettingsTest {
 		assertTrue(lines.stream().anyMatch(line -> "system".equals(line.optString("event")) && line.has("cpu_process_ms")));
 	}
 
-	@Test public void slowFrameAttributionIsSparseAndStrictlyAboveTwentyFiveMs() throws Exception {
+	@Test public void slowFrameAttributionIsSparseAndStrictlyAboveThreshold() throws Exception {
 		start();
-		glesFrame(12, 13, EGL14.EGL_SUCCESS); // exactly 25 ms: no attribution
-		glesFrame(23, 2, EGL14.EGL_SUCCESS); // exactly 25 ms frame and interval: still no attribution
-		advance(5); // the interval includes this pacing gap; the current frame remains 26 ms
-		glesFrame(24, 2, EGL14.EGL_SUCCESS);
+		for (int i = 0; i < 2; i++) {
+			PerformanceRecorder.beginFrame();
+			ShadowSystemClock.advanceBy(Duration.ofNanos(14_670_000));
+			PerformanceRecorder.beforeSwap();
+			advance(2);
+			PerformanceRecorder.afterSwap(EGL14.EGL_SUCCESS);
+		}
+		advance(5); // A slow interval even though this frame's work was under budget.
+		glesFrame(10, 2, EGL14.EGL_SUCCESS);
 		stop();
 
 		List<JSONObject> lines = read(onlyRecording());
@@ -127,9 +132,9 @@ public class PerformanceRecordingSettingsTest {
 		JSONObject item = slow.get(0);
 		assertEquals(rows.get(2).getLong(0), item.getLong("elapsed_ns"));
 		assertEquals("gles", item.getString("renderer"));
-		assertEquals(31_000_000L, item.getLong("duration_ns"));
-		assertEquals(26_000_000L, item.getLong("frame_wall_ns"));
-		assertEquals(24_000_000L, item.getLong("render_ns"));
+		assertEquals(17_000_000L, item.getLong("duration_ns"));
+		assertEquals(12_000_000L, item.getLong("frame_wall_ns"));
+		assertEquals(10_000_000L, item.getLong("render_ns"));
 		assertEquals(2_000_000L, item.getLong("swap_ns"));
 		assertEquals(5_000_000L, item.getLong("inter_frame_wait_ns"));
 	}

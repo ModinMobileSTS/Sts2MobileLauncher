@@ -1,0 +1,88 @@
+diff --git a/src/mono/mono/utils/sts2-trace.h b/src/mono/mono/utils/sts2-trace.h
+new file mode 100644
+--- /dev/null
++++ b/src/mono/mono/utils/sts2-trace.h
+@@ -0,0 +1,11 @@
++#pragma once
++
++#include <stdint.h>
++
++// No loader locks, allocation or metadata lookup inside the JIT/GC probes.
++typedef struct {
++	uint64_t (*begin) (void);
++	void (*end) (uint64_t token, const char *name);
++} Sts2FrameTrace;
++
++extern const Sts2FrameTrace *sts2_frame_trace __attribute__ ((visibility ("hidden")));
+diff --git a/src/mono/mono/mini/mini.c b/src/mono/mono/mini/mini.c
+--- a/src/mono/mono/mini/mini.c
++++ b/src/mono/mono/mini/mini.c
+@@ -74,6 +74,18 @@
+ #include "mini-gc.h"
+ #ifdef __ANDROID__
+ #include <android/trace.h>
++#include <dlfcn.h>
++#include "mono/utils/sts2-trace.h"
++
++const Sts2FrameTrace *sts2_frame_trace;
++
++static void __attribute__ ((constructor))
++sts2_init_frame_trace (void)
++{
++	void *lib = dlopen ("libsts2_frame_trace.so", RTLD_LOCAL | RTLD_NOW);
++	if (lib)
++		sts2_frame_trace = (const Sts2FrameTrace *)dlsym (lib, "sts2_trace_native_v1");
++}
+ #include <stdio.h>
+ #endif
+ #include "llvm-runtime.h"
+@@ -4164,6 +4176,7 @@
+ 	error_init (error);
+ 
+ #ifdef __ANDROID__
++	const uint64_t jit_scope = sts2_frame_trace ? sts2_frame_trace->begin () : 0;
+ 	const gboolean trace_jit = ATrace_isEnabled ();
+ 	if (trace_jit) {
+ 		// Never format user method names or trigger managed metadata loading.
+@@ -4185,6 +4198,8 @@
+ #ifdef __ANDROID__
+ 	if (trace_jit)
+ 		ATrace_endSection ();
++	if (jit_scope)
++		sts2_frame_trace->end (jit_scope, "mono.jit");
+ #endif
+ 	UnlockedAdd64 (&mono_jit_stats.jit_time, jit_time);
+ 
+diff --git a/src/mono/mono/sgen/sgen-gc.c b/src/mono/mono/sgen/sgen-gc.c
+--- a/src/mono/mono/sgen/sgen-gc.c
++++ b/src/mono/mono/sgen/sgen-gc.c
+@@ -182,6 +182,7 @@
+ #include "mono/sgen/sgen-gc.h"
+ #ifdef __ANDROID__
+ #include <android/trace.h>
++#include "mono/utils/sts2-trace.h"
+ #endif
+ #include "mono/sgen/sgen-cardtable.h"
+ #include "mono/sgen/sgen-protocol.h"
+@@ -2643,9 +2644,11 @@
+ 
+ #ifdef __ANDROID__
+ 	// Do not enter the Android tracing library while mutators are suspended.
++	const uint64_t gc_scope = stw && sts2_frame_trace ? sts2_frame_trace->begin () : 0;
++	const gboolean major_pause = generation_to_collect == GENERATION_OLD || finish_concurrent;
+ 	const gboolean trace_gc = stw && ATrace_isEnabled ();
+ 	if (trace_gc)
+-		ATrace_beginSection (generation_to_collect == GENERATION_OLD || finish_concurrent ? "sts2.gc_major" : "sts2.gc_minor");
++		ATrace_beginSection (major_pause ? "sts2.gc_major" : "sts2.gc_minor");
+ #endif
+ 	if (stw)
+ 		sgen_stop_world (generation_to_collect, forced_serial || !sgen_major_collector.is_concurrent);
+@@ -2728,6 +2731,8 @@
+ #ifdef __ANDROID__
+ 	if (trace_gc)
+ 		ATrace_endSection ();
++	if (gc_scope)
++		sts2_frame_trace->end (gc_scope, major_pause ? "mono.gc_major" : "mono.gc_minor");
+ #endif
+ }
+ 

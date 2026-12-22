@@ -83,6 +83,57 @@ static void nesting_and_lifecycle(void) {
     stop_epoch(next);
 }
 
+static void native_within_managed(void) {
+    uint64_t epoch = start_epoch();
+    begin_frame(epoch);
+    uint64_t queue = sts2_trace_native_v1.begin();
+    tick += 2;
+    uint64_t managed = sts2_trace_begin_v1();
+    tick += 3;
+    uint64_t gc = sts2_trace_native_v1.begin();
+    tick += 7;
+    sts2_trace_native_v1.end(gc, "mono.gc_minor");
+    sts2_trace_end_v1(managed, TEXT("card.play"), NULL, 0);
+    sts2_trace_native_v1.end(queue, "sts2.messages");
+    const Trace *frame = finish_frame(epoch);
+    assert(frame && frame->size == 3 && !frame->dropped);
+    assert(frame->phases[0].total_ns == 7 && !memcmp(frame->phases[0].label.phase, TEXT("mono.gc_minor") * 2));
+    assert(frame->phases[1].total_ns == 3);
+    assert(frame->phases[2].total_ns == 2 && !memcmp(frame->phases[2].label.phase, TEXT("engine.message_queue") * 2));
+    stop_epoch(epoch);
+    assert(!sts2_trace_native_v1.begin());
+}
+
+static void slow_messages(void) {
+    uint64_t epoch = start_epoch();
+    begin_frame(epoch);
+    uint64_t flush = sts2_trace_begin_v1();
+    uint64_t msg = sts2_trace_begin_v1();
+    uint64_t jit = sts2_trace_begin_v1();
+    tick += 500000;
+    end_native(jit, "mono.jit");
+    tick += 2500000;
+    assert(!sts2_trace_message_v1(msg, NULL, 0)); // exactly 3 ms stays in the flush
+    for (int i = 0; i < 3; i++) {
+        msg = sts2_trace_begin_v1();
+        jit = sts2_trace_begin_v1();
+        tick += 1000000;
+        end_native(jit, "mono.jit");
+        tick += 2000001 + i;
+        assert(sts2_trace_message_v1(msg, NULL, 0));
+        if (i == 1) sts2_trace_message_v1(msg, TEXT("标签::排版"));
+        else sts2_trace_message_v1(msg, TEXT("NoiseTexture2D::_update_texture"));
+    }
+    end_native(flush, "sts2.messages");
+    const Trace *frame = finish_frame(epoch);
+    assert(frame->size == 4 && !frame->dropped);
+    assert(frame->phases[0].total_ns == 3500000);
+    assert(frame->phases[1].count == 2 && frame->phases[1].total_ns == 4000004 && frame->phases[1].slowest_ns == 2000003);
+    assert(!memcmp(frame->phases[2].label.detail, TEXT("标签::排版") * 2));
+    assert(frame->phases[3].total_ns == 2500000);
+    stop_epoch(epoch);
+}
+
 static void bounds(void) {
     uint64_t epoch = start_epoch();
     begin_frame(epoch);
@@ -122,6 +173,8 @@ static void bounds(void) {
 
 int main(void) {
     nesting_and_lifecycle();
+    native_within_managed();
+    slow_messages();
     bounds();
     return 0;
 }

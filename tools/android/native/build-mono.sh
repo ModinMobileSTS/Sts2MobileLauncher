@@ -26,20 +26,7 @@ done
 EOF
 ) || fail "stage the matching 9.0.7 BCL and cache-only MonoMod helper first"
 
-if git -C "$src" apply --check --quiet "$here/mono.patch"; then
-    git -C "$src" apply "$here/mono.patch"
-elif ! git -C "$src" apply --reverse --check "$here/mono.patch"; then
-    fail "runtime must be pristine or already patched with mono.patch"
-fi
-(
-    scratch=$(mktemp -d)
-    trap 'rm -rf "$scratch"' EXIT
-    cd "$src"
-    export GIT_INDEX_FILE="$scratch/index"
-    git read-tree HEAD
-    git apply --cached "$here/mono.patch"
-    git diff --exit-code --stat -- src/mono src/native eng/native
-)
+(cd "$src" && bash "$here/apply-series.sh" "$here/mono.patch" "$here/vm-trace.patch" "$here/prejit.patch" -- src/mono src/native eng/native)
 
 # Standalone CMake otherwise writes placeholder 6.0.0 / 42.42.* version metadata.
 obj=$src/artifacts/obj
@@ -93,16 +80,17 @@ for target in monosgen-2.0 "${components[@]}"; do
     echo "$lib" >> "$exports"
     if [[ $target == monosgen-2.0 ]]; then
         "$tools/llvm-nm" -D --defined-only -j "$stage/$lib" | sort > "$build/mono-vm-exports.txt"
-        grep -Fxq mono_sts2_warm_token_v1 "$build/mono-vm-exports.txt" || fail 'missing JIT profile control'
-        grep -Fxq mono_sts2_cctor_completed_v1 "$build/mono-vm-exports.txt" || fail 'missing JIT initialization probe'
-        grep -Fxq mono_sts2_collect_step_v1 "$build/mono-vm-exports.txt" || fail 'missing asset GC control'
-        grep -Fxv -e mono_sts2_warm_token_v1 -e mono_sts2_cctor_completed_v1 -e mono_sts2_collect_step_v1 "$build/mono-vm-exports.txt" >> "$exports"
+        controls=(mono_sts2_{warm_token,cctor_completed,collect_step,prejit_method,jit_profile}_v1)
+        for symbol in "${controls[@]}"; do
+            grep -Fxq "$symbol" "$build/mono-vm-exports.txt" || fail "missing VM control: $symbol"
+        done
+        grep -Fxvf <(printf '%s\n' "${controls[@]}") "$build/mono-vm-exports.txt" >> "$exports"
     else
         "$tools/llvm-nm" -D --defined-only -j "$stage/$lib" | sort >> "$exports"
     fi
 done
 [[ $(sha256sum "$exports" | cut -d' ' -f1) == 6981bf38bb3972dab18fec3dd2a04661ba87461779d3b190033c9de4a7e42984 ]] || fail "export mismatch vs stock Mono; inspect $exports"
-(cd "$here" && sha256sum mono.patch build-mono.sh) > "$stage/recipe.sha256"
+(cd "$here" && sha256sum mono.patch vm-trace.patch prejit.patch apply-series.sh build-mono.sh) > "$stage/recipe.sha256"
 (cd "$stage" && sha256sum *.so > SHA256SUMS)
 mkdir -p "$out"
 for file in "$out"/*.so; do

@@ -46,7 +46,7 @@ public final class PerformanceRecorder {
 	private static final String TAG = "Sts2Perf";
 	private static final int KEEP_FILES = 8;
 	private static final long SEGMENT_BYTES = 16L * 1024 * 1024;
-	private static final long SLOW_FRAME_NS = 25_000_000L;
+	private static final long SLOW_FRAME_NS = 16_670_000L;
 	private static final AtomicReference<PerformanceRecorder> active = new AtomicReference<>();
 
 	private static native long nativeStart();
@@ -193,7 +193,7 @@ public final class PerformanceRecorder {
 	// JNI copies only a slow frame, before the render thread starts its next
 	// draw. The batch handoff then gives the writer sole ownership.
 	static final class Evidence {
-		private static final int MAX_PHASES = 16; // frame_trace.c
+		private static final int MAX_PHASES = 40; // frame_trace.c
 		final String[] labels = new String[2 + 2 * MAX_PHASES]; // context then phase/detail pairs
 		final long[] values = new long[1 + 3 * MAX_PHASES]; // dropped then exclusive/count/slowest
 		int size;

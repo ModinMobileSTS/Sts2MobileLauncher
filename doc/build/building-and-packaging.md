@@ -172,12 +172,13 @@ bash tools/android/native/build-mono.sh "$STS2_NATIVE_ROOT"
 STS2_NATIVE_MODE=full tools/package/build_importer_apk.sh
 ```
 
-`godot` 模式仅替换引擎，`full` 另替换 Mono 和四个配套组件。`template`（默认）重跑同步即恢复原模板。三者均复用相同的 Java 输入适配、兼容包选择、BCL 和图形设置。用 `adb install -r dist/sts2-re-perf-template.apk` 回滚，不清数据或卸载主应用。**不要**同时启用 `MONO_MEMORY_STATS_FIX=1`。只用可信本机构建目录；配方与库的 SHA-256 用于发现陈旧或混用产物，不是远端签名。升级配方后需从对应干净版本重新应用补丁。输出不入库。
+`godot` 模式仅替换引擎，`full` 另替换 Mono 和四个配套组件。`template`（默认）重跑同步即恢复原模板。三者均复用相同的 Java 输入适配、兼容包选择、BCL 和图形设置。用 `adb install -r dist/sts2-re-perf-template.apk` 回滚，不清数据或卸载主应用。**不要**同时启用 `MONO_MEMORY_STATS_FIX=1`。只用可信本机构建目录；配方与库的 SHA-256 用于发现陈旧或混用产物，不是远端签名。原生构建接受对应干净版本或与当前补丁序列前缀一致的源码；若有其他改动，请另备干净源码。输出不入库。
 
 - 性能工作树同步时会校验 debug/release 的 GLThread、VkRenderer 与 GodotLib，并在 staged AAR 的渲染回调和交换返回处接入[可选性能记录](adb-automation-debugging.md#performance-recording)。`template` 不引入自编引擎的 JNI 依赖；更改 `PatchGodotSwap.java` 后使用 `godot/full` 时应先重跑 `build-godot.sh` 更新配套构建。
 - Godot `f62fdbde15035c5576dad93e586201f4d41ef0cb`，按固定 SHA 获取 Swappy。自编版本在 release AAR 内同时替换引擎、加入许可和匹配的 GLThread 回调。输入适配之后检查 `GodotLib` 与 `GLThread` 的 SHA 和唯一 swap 调用点，保留原 swap 结果和上下文丢失处理。不单拷 `.so`，不改参考 AAR、C++ 运行库或原插件。GLES 3.1 及以上复用画布顶点布局，3.0 仍逐批指定指针；缓存只在当前绘制批次范围内有效，繁忙缓冲区可换存储，可能增加瞬时显存。既不降渲染分辨率也不删特效。普通游戏节点缓存缺失的通知处理器，保留销毁回调。Mono 直接打开启动器已准备的程序集文件；更新改用临时文件原子替换，避免截断旧映射。
 - GLES 普通限帧循环在上次交换成功后，先提交本帧再等待剩余时间，交换本身已耗完预算就不再等。首帧、低功耗循环、无上限和 Vulkan 仍走引擎原路径。若要单独对照限帧顺序，冷启动前 `adb shell setprop debug.sts2.pre_swap 1`，结束后 `adb shell setprop debug.sts2.pre_swap 0` 并重启测试进程。只在允许设置该调试属性的设备上使用。
 - `full` 需要带专用预热和资源回收入口的 Mono 及四个配套组件，除这两个入口外所有导出仍须与参考集合一致。只接受已匹配的本地源码配方。实测须核对启动日志、触摸唤醒、切后台、场景重载、回放、完整 GC 和 MOD 兼容；回退 `template` 保留本轮相同的托管兼容层，不等同于回退整个版本。对照进局停顿时同时检查首次打开局内设置的延迟。
+- 自编 GLES 将符合条件的持续 2D 粒子长预处理合并到最多 60 步，包括固定刷新率的缺费提示。仅近似模拟初始分布，大步长下轨迹可能有变化，不影响正常帧步进。Android 游戏模板把受支持的噪声图首次生成放到后台；上传前可能暂时显示占位纹理。自编 Release 不再重复报告已确认可用的同一 UID 文本回退；缺失文件仍按原版报错。
 - 自编引擎按共同祖先下的兄弟顺序比较树内节点，在分组派发时共享只读快照。验证要覆盖内部子节点、重排、重新挂接、回调内增删组成员、相对及唯一节点路径。GLES 在同一绘制段内复用纹理查询和纹理单元状态，检查嵌套裁剪、自定义采样器和普通纹理交替，不以调用次数代替像素检查。
 - 着色器编译时复用关键字和内置函数索引，减少首次显示粒子时的解析开销；不保留已无人使用的材质。节点回池时按信号查询连接，不改断开规则。GLES 对反复刷新的小型 2D 网格按字节比对颜色和 UV，最多保留 256 KiB 属性数据；只对完整替换的 2D 顶点流允许驱动另用存储，局部改动保留其他顶点。
 - 自编引擎复用内置控件和窗口的主题继承链，不缓存主题值；变体优先级、动态改色、重新挂接和扩展类仍按当前主题解析。自编 Mono 在串行全堆回收时预取即将扫描的对象，不改变根、标记顺序、转移或回收条件。真机对照须覆盖主题变更与重挂、跨代引用、固定对象和多次完整回收。
@@ -186,7 +187,7 @@ STS2_NATIVE_MODE=full tools/package/build_importer_apk.sh
   更换 MOD 组合后，即使程序二进制仍在，也可能重新扫描材质。回归时除空缓存和原样重启外，还要保留二进制切换 MOD 组合，确认重新扫描、动态纹理更新和进入菜单都能完成；不需要先清空缓存。
 - 纯 2D 的普通单视图目标不预留 3D 深度纹理，首次需要 3D 时再挂接。空画布不占用绘制缓冲槽，大批绘制按需续用新缓冲。动态灰度字形首张图集按字号小页起步，后续可扩页，不降低字形像素尺寸。真机检查 2D 转 3D 遮挡、跨缓冲绘制、中文字形和描边扩页；对比内存时分别列出 RSS、换出量和渲染器统计，三者不能直接相加。
 - 首次完成后按游戏版本、本体 DLL 和 PCK 摘要、兼容包及 MOD 上下文、实际 GPU/驱动与 Godot 着色器缓存版本核对已落盘程序；命中时跳过全量扫描。运行时仍须由驱动加载二进制，缺失或被拒绝会重新编译。运行中动态生成的材质、MOD、自定义特效及驱动内部缓存不在此保证内。
-- 默认公共预加载补充易伤、虚弱等常用能力图标。独立的特效缓存仅加载 `scenes/vfx` 的全部 `.tscn` / `.scn`，不预演。配套 Mono 按本体程序集发现安全的战斗方法，优先出牌和战斗指令，不模拟出牌、不生成额外校验和或回放。真机需要同时覆盖首次编译、嵌套内联与正常出牌，桌面 .NET 不代表此运行时。
+- 默认公共预加载补充易伤、虚弱、集中和缩小等常用能力图标。只常驻少量通用特效，其余按局和房间准备。配套 Mono 按本体程序集发现安全的战斗方法，不模拟出牌、不生成额外校验和或回放。真机需要同时覆盖首次编译、嵌套内联与正常出牌，桌面 .NET 不代表此运行时。
 - 游戏和 BCL 使用文件映射，只有可替换的兼容入口 `STS2Mobile.dll` 使用带原始路径的内存快照。`Assembly.Location` 与 `getFilesDir()` 必须和启动配置的路径拼写一致，避免 `/data/user/0` 与 `/data/data` 指向同一目录时误用全局存档。系统语言使用 `Locale.toLanguageTag()`，保留文字和地区。真机检查简中环境能进入菜单，隔离配置的存档只写到该配置下，不能有 `Account root is outside` 或 `CultureNotFoundException`。
 - Mono `3c298d9f00936d651cc47d221762474e25277672`，按需分配 JIT 临时表、优化 SGen 脏卡扫描；物理总量按总页数计算，不改堆上限。Harmony 生成的程序集访问受保护成员和嵌套类型时，按 `IgnoresAccessChecksTo` 指定的目标程序集执行，与私有成员一致；没有关闭全局访问检查，不能据此保证依赖旧定制 VM 的第三方 MOD 兼容。升级引擎/运行时后跑 `CompatLaunchReadinessTest`、`AndroidRuntimeEnvironmentTest`，按[实战基准](adb-automation-debugging.md#gameplay-benchmark)对比冷启动、原画质出牌、帧尾、放电整机功率、进程 RSS 与换出量，并实测无 MOD 菜单和触摸唤醒。
 
@@ -195,6 +196,8 @@ STS2_NATIVE_MODE=full tools/package/build_importer_apk.sh
 ```bash
 c++ -std=c++17 -I"$STS2_NATIVE_ROOT/godot" tools/android/native/test-frame-pacer.cpp -o "$STS2_NATIVE_ROOT/test-pacer"
 "$STS2_NATIVE_ROOT/test-pacer"
+cc -std=gnu17 -Wall -Wextra -Werror -pthread tools/android/native/test-frame-trace.c -o "$STS2_NATIVE_ROOT/test-trace" && "$STS2_NATIVE_ROOT/test-trace"
+c++ -std=c++17 -I"$STS2_NATIVE_ROOT/godot/drivers/gles3/storage" tools/android/native/test-particle-preprocess.cpp -o "$STS2_NATIVE_ROOT/test-particles" && "$STS2_NATIVE_ROOT/test-particles"
 python3 tools/debug/test_native_frames.py
 export DOTNET_ROOT="$(dirname "$(realpath "$DOTNET_BIN")")"
 ref=$(sts2_compat_reference_dir_for_flavor original-v0.115.0)
@@ -206,7 +209,7 @@ LD_PRELOAD=libgcc_s.so.1 "$DOTNET_BIN" run --project port-mod/tests/CombatHotPat
   -p:CompatReferenceDir="$ref" -p:HarmonyReferenceDir="$PWD/android/assets/dotnet_bcl"
 ```
 
-这些检查覆盖限帧状态、逐帧归因、原版方法筛选、信号回调及回放数据边界，不验证 Android 实际交换时刻、完整卡牌回池或 ARM64 JIT 行为。`FirstRunJitProfile.Tests` 在配套自编 Mono 宿主上追加 `--mono` 可验证静态初始化探针及前后台并发编译。宿主没有游戏主菜单，只用冷态规则执行编译；在 Android 上另查 `Combat JIT boundary`、`Combat JIT plan` 和 `Background combat JIT complete`，确认四类模型、核心节点主线程分派和后台分派均有覆盖，且实际完成数与计划一致。
+这些检查覆盖限帧状态、逐帧归因、原版方法筛选、信号回调及回放数据边界，不验证 Android 实际交换时刻、完整卡牌回池或 ARM64 JIT 行为。`FirstRunJitProfile.Tests` 在配套自编 Mono 宿主上追加 `--mono` 可验证首次调用才执行静态初始化、前后台并发编译、学习快照重载及运行期增量。真机另查 `Combat JIT plan`、`Background combat JIT complete`、`jit.select` 和 `Transition warmup`；不要把发现总数当作编译预算。
 
 ### 4.1 实验性 Mono 内存总量修复（默认关闭）
 
@@ -664,6 +667,7 @@ tools/package/build_android_body_zip.sh \
 - `SlayTheSpire2.pck` 由临时 Godot 工程通过 Android `--export-pack` 重新生成，启用 ETC2/ASTC 导入，并过滤 PC 用的 BPTC/S3TC 纹理、`.godot/mono` publish、桌面 native runtime 等。
 - 字体 import 会在临时工程中关闭 MSDF 大 fontdata 设置，以接近移植版体积；Sentry autoload/GDExtension 会同时在 `project.godot` 与 `project.binary` 中禁用。
 - 临时工程会从 `.tscn` / `.tres` 引用合成缺失的 `.uid` sidecar，确保重导出的 `.godot/uid_cache.bin` 继续匹配原场景里的 `uid://...` 引用，避免 Android 首帧资源绑定崩溃。
+- 最终 PCK 按 `.tres`、Spine 声明及导入重映射补齐 UID 表。UID 冲突、损坏缓存和缺失目标会中止打包，不覆盖原版文件。
 - Spine `.atlas` / `.skel` 导入产物是平台无关资源；若 headless Linux export 环境没有 Spine editor importer，脚本会从源工程 `.godot/imported` 注入 `.spatlas` / `.spskel` 与对应 `.atlas.import` / `.skel.import` remap 到最终 PCK，并在缺失时失败，避免主菜单、地图节点或战斗场景黑屏。
 - 产物仍满足 `validate_payload_zip.py` 与当前 launcher 导入格式，可在导入版 APK 中当普通 payload zip 导入；输入 PC zip 若包含单一顶层目录（例如 `Slay the Spire 2/...`），脚本会自动识别并在输出 zip 中展平。
 - ZIP 校验、依赖读取和重打包共用归一化名称到原始 `ZipInfo` 的索引；反斜杠条目及单顶层目录包仍读取真实条目，不按归一化字符串重新查找原 ZIP。归一化后重名会明确失败，避免校验与重打包选中不同内容。回归：`python3 tools/package/test_payload_zip.py`（仅合成资源）。

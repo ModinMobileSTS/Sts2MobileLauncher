@@ -172,10 +172,11 @@ android {
         exclude 'META-INF/versions/**'
         exclude 'OSGI-INF/**'
 
-        // Map DEX from the APK instead of expanding every secondary DEX into
-        // private dirty pages. This trades download size for reclaimable RAM.
+        // Keep the historical compressed DEX packaging for a smaller importer
+        // download. Runtime optimization is provided by the native libraries;
+        // DEX page mapping is not worth adding tens of MiB to the APK here.
         dex {
-            useLegacyPackaging = false
+            useLegacyPackaging = true
         }
 
         // Debug symbols are kept for development within Android Studio.

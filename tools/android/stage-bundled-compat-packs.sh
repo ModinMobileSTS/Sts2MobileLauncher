@@ -125,6 +125,14 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/GameFrameTracing.cs" \
     "STS2AndroidPortCompat/Patches/PerformanceGameBuild.cs" \
     "STS2AndroidPortCompat/Patches/CardHotPathPatches.cs" \
+    "STS2AndroidPortCompat/Patches/TextLayoutPatches.cs" \
+    "STS2AndroidPortCompat/Patches/BestiaryPatches.cs" \
+    "STS2AndroidPortCompat/Patches/LibraryGridPatches.cs" \
+    "STS2AndroidPortCompat/Patches/CollectionListPatches.cs" \
+    "STS2AndroidPortCompat/Patches/OrbReusePatches.cs" \
+    "STS2AndroidPortCompat/Patches/HandBatchPatches.cs" \
+    "STS2AndroidPortCompat/Patches/CombatSpineVisibility.cs" \
+    "STS2AndroidPortCompat/Patches/WarmAssetPolicy.cs" \
     "STS2AndroidPortCompat/Patches/AsyncSavePatches.cs" \
     "STS2AndroidPortCompat/Patches/ChineseGlyphWarmup.cs" \
     "STS2AndroidPortCompat/Patches/CombatJitPlan.cs" \
@@ -132,6 +140,8 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/GlesProgramWarmup.cs" \
     "STS2AndroidPortCompat/Patches/GlesWarmupRecord.cs" \
     "STS2AndroidPortCompat/Patches/FirstRunJitProfile.cs" \
+    "STS2AndroidPortCompat/Patches/ModelWarmupDependencies.cs" \
+    "STS2AndroidPortCompat/Patches/LearnedJitProfile.cs" \
     "STS2AndroidPortCompat/Patches/PoolSignalPatches.cs" \
     "STS2AndroidPortCompat/Patches/PoolSignalVisitor.cs" \
     "STS2AndroidPortCompat/Patches/ReplayBufferPatches.cs" \

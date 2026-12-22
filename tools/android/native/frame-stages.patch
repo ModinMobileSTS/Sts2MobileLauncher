@@ -1,0 +1,350 @@
+diff --git a/core/os/sts2_trace.h b/core/os/sts2_trace.h
+--- a/core/os/sts2_trace.h
++++ b/core/os/sts2_trace.h
+@@ -2,27 +2,43 @@
+ 
+ #ifdef __ANDROID__
+ #include <android/trace.h>
++#include <dlfcn.h>
++#include <stdint.h>
+ #endif
+ 
+-// ATrace is gated by the app selection in a Perfetto capture. No formatting,
+-// heap walk, or per-frame file writes. Pair even on early return.
++// Resolve in this library's linker namespace, not RTLD_DEFAULT (Android Java
++// libraries are local). Keep the handle for the lifetime of both callbacks.
+ class Sts2Trace {
+ #ifdef __ANDROID__
++	struct Recorder {
++		uint64_t (*begin)();
++		void (*end)(uint64_t, const char *);
++	};
++	static inline const Recorder *const recorder = []() {
++		void *lib = dlopen("libsts2_frame_trace.so", RTLD_NOW | RTLD_LOCAL);
++		return lib ? static_cast<const Recorder *>(dlsym(lib, "sts2_trace_native_v1")) : nullptr;
++	}();
++	const char *const name;
++	const uint64_t token;
+ 	const bool active;
+ 
+ public:
+-	explicit Sts2Trace(const char *p_name, bool p_enabled = true) : active(p_enabled && ATrace_isEnabled()) {
++	explicit Sts2Trace(const char *p_name, bool p_enabled = true, bool p_record = true) :
++			name(p_name), token(p_enabled && p_record && recorder ? recorder->begin() : 0), active(p_enabled && ATrace_isEnabled()) {
+ 		if (active) {
+-			ATrace_beginSection(p_name);
++			ATrace_beginSection(name);
+ 		}
+ 	}
+ 	~Sts2Trace() {
+ 		if (active) {
+ 			ATrace_endSection();
+ 		}
++		if (token) {
++			recorder->end(token, name);
++		}
+ 	}
+ #else
+ public:
+-	explicit Sts2Trace(const char *, bool = true) {}
++	explicit Sts2Trace(const char *, bool = true, bool = true) {}
+ #endif
+ };
+diff --git a/platform/android/java_godot_lib_jni.cpp b/platform/android/java_godot_lib_jni.cpp
+--- a/platform/android/java_godot_lib_jni.cpp
++++ b/platform/android/java_godot_lib_jni.cpp
+@@ -294,7 +294,9 @@
+ }
+ 
+ JNIEXPORT jboolean JNICALL Java_org_godotengine_godot_GodotLib_step(JNIEnv *env, jclass clazz) {
+-	Sts2Trace step_trace("sts2.step");
++	// The recorder already measures the complete step. Don't disguise its
++	// uninstrumented remainder as a measured engine phase.
++	Sts2Trace step_trace("sts2.step", true, false);
+ 	Sts2SwapWork::cancel(); // No handoff on the previous step: leave the work to its owner.
+ 	if (step.get() == STEP_TERMINATED) {
+ 		return true;
+diff --git a/modules/text_server_adv/text_server_adv.cpp b/modules/text_server_adv/text_server_adv.cpp
+--- a/modules/text_server_adv/text_server_adv.cpp
++++ b/modules/text_server_adv/text_server_adv.cpp
+@@ -50,6 +50,7 @@
+ #include "core/config/project_settings.h"
+ #include "core/error/error_macros.h"
+ #include "core/object/worker_thread_pool.h"
++#include "core/os/sts2_trace.h"
+ #include "core/string/translation_server.h"
+ #include "scene/resources/image_texture.h"
+ 
+@@ -7029,6 +7030,9 @@
+ 		return true;
+ 	}
+ 
++#ifdef GODOT_MODULE
++	Sts2Trace shape_trace("sts2.text_shape");
++#endif
+ 	sd->utf16 = sd->text.utf16();
+ 	const UChar *data = sd->utf16.get_data();
+ 
+diff --git a/drivers/gles3/shader_gles3.cpp b/drivers/gles3/shader_gles3.cpp
+--- a/drivers/gles3/shader_gles3.cpp
++++ b/drivers/gles3/shader_gles3.cpp
+@@ -34,6 +34,7 @@
+ 
+ #include "core/io/dir_access.h"
+ #include "core/io/file_access.h"
++#include "core/os/sts2_trace.h"
+ 
+ #include "drivers/gles3/rasterizer_gles3.h"
+ #include "drivers/gles3/storage/config.h"
+@@ -314,6 +315,7 @@
+ }
+ 
+ void ShaderGLES3::_compile_specialization(Version::Specialization &spec, uint32_t p_variant, Version *p_version, uint64_t p_specialization) {
++	Sts2Trace compile_trace("sts2.shader_compile");
+ #ifdef ANDROID_ENABLED
+ 	const uint64_t started = OS::get_singleton()->get_ticks_usec();
+ 	sts2_source_count++;
+@@ -567,6 +569,7 @@
+ #endif
+ 
+ bool ShaderGLES3::_load_from_cache(Version *p_version) {
++	Sts2Trace binary_trace("sts2.shader_binary");
+ #ifdef WEB_ENABLED // not supported in webgl
+ 	return false;
+ #else
+diff --git a/drivers/gles3/storage/texture_storage.cpp b/drivers/gles3/storage/texture_storage.cpp
+--- a/drivers/gles3/storage/texture_storage.cpp
++++ b/drivers/gles3/storage/texture_storage.cpp
+@@ -31,6 +31,7 @@
+ #ifdef GLES3_ENABLED
+ 
+ #include "texture_storage.h"
++#include "core/os/sts2_trace.h"
+ 
+ #include "../effects/copy_effects.h"
+ #include "../rasterizer_gles3.h"
+@@ -1559,6 +1560,7 @@
+ }
+ 
+ void TextureStorage::_texture_set_data(RID p_texture, const Ref<Image> &p_image, int p_layer, bool p_initialize) {
++	Sts2Trace upload_trace("sts2.texture_upload");
+ 	Texture *texture = texture_owner.get_or_null(p_texture);
+ 
+ 	ERR_FAIL_NULL(texture);
+@@ -1669,6 +1671,7 @@
+ }
+ 
+ void TextureStorage::_texture_set_3d_data(RID p_texture, const Vector<Ref<Image>> &p_data, bool p_initialize) {
++	Sts2Trace upload_trace("sts2.texture_upload");
+ 	Texture *texture = texture_owner.get_or_null(p_texture);
+ 
+ 	ERR_FAIL_NULL(texture);
+diff --git a/drivers/gles3/storage/sts2_particle_preprocess.h b/drivers/gles3/storage/sts2_particle_preprocess.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/gles3/storage/sts2_particle_preprocess.h
+@@ -0,0 +1,36 @@
++#pragma once
++
++#include <cmath>
++#include <cstdint>
++
++// One complete cycle seeds the emitter. Preserve both the final fractional
++// phase and the cycle used for random births, not a shortened lifetime.
++struct Sts2Preprocess {
++	static constexpr int MAX_PREPROCESS_STEPS = 60;
++	int steps = 0;
++	double duration = 0;
++	uint32_t skipped_cycles = 0;
++
++	// Multiplying a rounded delta back by steps can cross zero by one
++	// ulp (e.g. 22.74 s), restarting particle zero twice in one cycle.
++	static double phase(double p_start, double p_duration, double p_lifetime, int p_step, int p_steps) {
++		return std::fmod(p_start + (p_duration / p_lifetime) * (double(p_step) / p_steps), 1.0);
++	}
++
++	template <typename Emitter>
++	static Sts2Preprocess plan(const Emitter &p, bool p_is_2d, bool p_collision_shader) {
++		const double time = p.pre_process_time;
++		if (!p_is_2d || p.fixed_fps != 0 || time <= MAX_PREPROCESS_STEPS / 30.0 || !p.emitting ||
++				p.one_shot || p.has_subemitter || p.trails_enabled || p.explosiveness > 0 ||
++				p.has_sdf_collision || !p.collisions.is_empty() || p_collision_shader || p.userdata_count != 0) {
++			return {};
++		}
++		const double lifetime = p.lifetime;
++		const double cycles = std::floor(time / lifetime);
++		const double duration = cycles >= 2 ? lifetime + std::fmod(time, lifetime) : time;
++		// At least 40 samples per single-cycle backdrop; use more when
++		// covering part of the next cycle. Fractional births stay in GLSL.
++		const int steps = duration > lifetime ? MAX_PREPROCESS_STEPS : 40;
++		return { steps, duration, cycles >= 2 ? uint32_t(std::fmod(cycles - 1, 4294967296.0)) : 0 };
++	}
++};
+diff --git a/drivers/gles3/storage/particles_storage.h b/drivers/gles3/storage/particles_storage.h
+--- a/drivers/gles3/storage/particles_storage.h
++++ b/drivers/gles3/storage/particles_storage.h
+@@ -152,6 +152,7 @@
+ 		double inactive_time = 0.0;
+ 		bool emitting = false;
+ 		bool one_shot = false;
++		bool has_subemitter = false;
+ 		float amount_ratio = 1.0;
+ 		int amount = 0;
+ 		double lifetime = 1.0;
+@@ -250,7 +251,7 @@
+ 		}
+ 	};
+ 
+-	void _particles_process(Particles *p_particles, double p_delta);
++	void _particles_process(Particles *p_particles, double p_duration, int p_steps = 1, uint32_t p_initial_cycle = 0);
+ 	void _particles_free_data(Particles *particles);
+ 	void _particles_update_buffers(Particles *particles);
+ 	void _particles_allocate_history_buffers(Particles *particles);
+diff --git a/drivers/gles3/storage/particles_storage.cpp b/drivers/gles3/storage/particles_storage.cpp
+--- a/drivers/gles3/storage/particles_storage.cpp
++++ b/drivers/gles3/storage/particles_storage.cpp
+@@ -31,6 +31,8 @@
+ #ifdef GLES3_ENABLED
+ 
+ #include "particles_storage.h"
++#include "core/os/sts2_trace.h"
++#include "sts2_particle_preprocess.h"
+ 
+ #include "config.h"
+ #include "material_storage.h"
+@@ -299,6 +301,9 @@
+ }
+ 
+ void ParticlesStorage::particles_set_trails(RID p_particles, bool p_enable, double p_length) {
++	Particles *particles = particles_owner.get_or_null(p_particles);
++	ERR_FAIL_NULL(particles);
++	particles->trails_enabled = p_enable;
+ 	if (p_enable) {
+ 		WARN_PRINT_ONCE_ED("The Compatibility renderer does not support particle trails.");
+ 	}
+@@ -369,6 +374,9 @@
+ }
+ 
+ void ParticlesStorage::particles_set_subemitter(RID p_particles, RID p_subemitter_particles) {
++	Particles *particles = particles_owner.get_or_null(p_particles);
++	ERR_FAIL_NULL(particles);
++	particles->has_subemitter = p_subemitter_particles.is_valid();
+ 	if (p_subemitter_particles.is_valid()) {
+ 		WARN_PRINT_ONCE_ED("The Compatibility renderer does not support particle sub-emitters.");
+ 	}
+@@ -508,18 +516,20 @@
+ 	particles->sdf_collision_texture = p_texture;
+ }
+ 
+-// Does one step of processing particles by reading from back_process_buffer and writing to front_process_buffer.
+-void ParticlesStorage::_particles_process(Particles *p_particles, double p_delta) {
++// A preprocess batch owns the GL state until its last transform feedback pass.
++void ParticlesStorage::_particles_process(Particles *p_particles, double p_duration, int p_steps, uint32_t p_initial_cycle) {
+ 	GLES3::TextureStorage *texture_storage = GLES3::TextureStorage::get_singleton();
+ 	GLES3::MaterialStorage *material_storage = GLES3::MaterialStorage::get_singleton();
+ 
+-	double new_phase = Math::fmod(p_particles->phase + (p_delta / p_particles->lifetime), 1.0);
++	const double initial_phase = p_particles->phase;
++	const double p_delta = p_steps == 1 ? p_duration : p_duration / p_steps;
++	double new_phase = Math::fmod(initial_phase + (p_delta / p_particles->lifetime), 1.0);
+ 
+ 	//update current frame
+ 	ParticlesFrameParams frame_params;
+ 
+ 	if (p_particles->clear) {
+-		p_particles->cycle_number = 0;
++		p_particles->cycle_number = p_initial_cycle;
+ 	} else if (new_phase < p_particles->phase) {
+ 		if (p_particles->one_shot) {
+ 			p_particles->emitting = false;
+@@ -774,19 +784,36 @@
+ 
+ 	p_particles->has_collision_cache = m->shader_data->uses_collision;
+ 
+-	glBindVertexArray(p_particles->back_vertex_array);
+-
+-	glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, p_particles->front_process_buffer);
+-
+-	glBeginTransformFeedback(GL_POINTS);
+-	glDrawArrays(GL_POINTS, 0, p_particles->amount);
+-	glEndTransformFeedback();
+-
++	for (int step = 0; step < p_steps; ++step) {
++		if (step != 0) {
++			if (step == 1) {
++				// bind_uniforms may have changed the generic UBO binding.
++				glBindBuffer(GL_UNIFORM_BUFFER, p_particles->frame_params_ubo);
++				material_storage->shaders.particles_process_shader.version_set_uniform(ParticlesShaderGLES3::CLEAR, false, version, variant, specialization);
++			}
++			// Preprocess advances simulation, not the render clock. DELTA,
++			// TIME, transforms, program and material stay fixed for this batch.
++			new_phase = Sts2Preprocess::phase(initial_phase, p_duration, p_particles->lifetime, step + 1, p_steps);
++			if (new_phase < p_particles->phase) {
++				p_particles->cycle_number++;
++			}
++			frame_params.prev_system_phase = p_particles->phase;
++			frame_params.system_phase = new_phase;
++			p_particles->phase = new_phase;
++			frame_params.cycle = p_particles->cycle_number;
++			frame_params.frame = p_particles->frame_counter++;
++			glBufferData(GL_UNIFORM_BUFFER, sizeof(ParticlesFrameParams), &frame_params, GL_STREAM_DRAW);
++		}
++		glBindVertexArray(p_particles->back_vertex_array);
++		glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, p_particles->front_process_buffer);
++		glBeginTransformFeedback(GL_POINTS);
++		glDrawArrays(GL_POINTS, 0, p_particles->amount);
++		glEndTransformFeedback();
++		SWAP(p_particles->front_process_buffer, p_particles->back_process_buffer);
++		SWAP(p_particles->front_vertex_array, p_particles->back_vertex_array);
++	}
+ 	glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+ 	glBindVertexArray(0);
+-
+-	SWAP(p_particles->front_process_buffer, p_particles->back_process_buffer);
+-	SWAP(p_particles->front_vertex_array, p_particles->back_vertex_array);
+ }
+ 
+ void ParticlesStorage::particles_set_view_axis(RID p_particles, const Vector3 &p_axis, const Vector3 &p_up_axis) {
+@@ -1023,6 +1050,7 @@
+ 		return;
+ 	}
+ 
++	Sts2Trace update_trace("sts2.particles_update");
+ 	RENDER_TIMESTAMP("Update GPUParticles");
+ 	glEnable(GL_RASTERIZER_DISCARD);
+ 	glBindFramebuffer(GL_FRAMEBUFFER, GLES3::TextureStorage::system_fbo);
+@@ -1098,18 +1126,23 @@
+ 		}
+ 
+ 		if (particles->clear && particles->pre_process_time > 0.0) {
+-			double frame_time;
+-			if (fixed_fps > 0) {
+-				frame_time = 1.0 / fixed_fps;
+-			} else {
+-				frame_time = 1.0 / 30.0;
++			Sts2Trace preprocess_trace("sts2.particles_preprocess");
++			Sts2Preprocess batch;
++			if (fixed_fps == 0 && particles->pre_process_time > 2.0 && particles->process_material.is_valid()) {
++				auto *material = static_cast<ParticleProcessMaterialData *>(MaterialStorage::get_singleton()->material_get_data(particles->process_material, RS::SHADER_PARTICLES));
++				if (material && material->shader_data->valid) {
++					batch = Sts2Preprocess::plan(*particles, particles->mode == RS::PARTICLES_MODE_2D, material->shader_data->uses_collision);
++				}
+ 			}
+-
+-			double todo = particles->pre_process_time;
+-
+-			while (todo >= 0) {
+-				_particles_process(particles, frame_time);
+-				todo -= frame_time;
++			if (batch.steps) {
++				_particles_process(particles, batch.duration, batch.steps, batch.skipped_cycles);
++			} else {
++				const double frame_time = fixed_fps > 0 ? 1.0 / fixed_fps : 1.0 / 30.0;
++				double todo = particles->pre_process_time;
++				while (todo >= 0) {
++					_particles_process(particles, frame_time);
++					todo -= frame_time;
++				}
+ 			}
+ 		}
+ 

@@ -1103,8 +1103,8 @@
     <string name="optimization_subtitle">需使用配套的优化兼容包。仅开启底层优化时生效，不改变原预加载设置。</string>
     <string name="optimization_gles">OpenGL ES 着色器预编译</string>
     <string name="optimization_gles_hint">首次启动时编译并缓存，进局和进房间时补齐。需要开启着色器缓存，Vulkan 不适用。</string>
-    <string name="optimization_vfx">缓存全部战斗特效</string>
-    <string name="optimization_vfx_hint">缓存全部战斗特效场景，不提前播放。预计额外占用 150–220 MB 内存或显存。低内存设备可单独关闭，保留漏载学习作为兜底。</string>
+    <string name="optimization_vfx">缓存常用战斗特效</string>
+    <string name="optimization_vfx_hint">保留高频特效，其他特效在转场时按当前角色和遭遇准备。</string>
     <string name="optimization_defaults_restored">已恢复底层优化细项默认值</string>
     <string name="preload_hint">关闭底层优化后可用。原有选择会保留，点右侧箭头管理细项。</string>
     <string name="preload_advanced_title">预加载详细管理</string>

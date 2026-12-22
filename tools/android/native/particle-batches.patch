@@ -1,0 +1,111 @@
+diff --git a/drivers/gles3/storage/particles_storage.cpp b/drivers/gles3/storage/particles_storage.cpp
+--- a/drivers/gles3/storage/particles_storage.cpp
++++ b/drivers/gles3/storage/particles_storage.cpp
+@@ -32,6 +32,7 @@
+ 
+ #include "particles_storage.h"
+ #include "core/os/sts2_trace.h"
++#include "core/version.h"
+ #include "sts2_particle_preprocess.h"
+ 
+ #include "config.h"
+@@ -1128,14 +1129,18 @@
+ 		if (particles->clear && particles->pre_process_time > 0.0) {
+ 			Sts2Trace preprocess_trace("sts2.particles_preprocess");
+ 			Sts2Preprocess batch;
+-			if (fixed_fps == 0 && particles->pre_process_time > 2.0 && particles->process_material.is_valid()) {
++			if (particles->process_material.is_valid() && Sts2Preprocess::enough_steps(*particles)) {
+ 				auto *material = static_cast<ParticleProcessMaterialData *>(MaterialStorage::get_singleton()->material_get_data(particles->process_material, RS::SHADER_PARTICLES));
+-				if (material && material->shader_data->valid) {
++				// Only the stock generator has known fractional birth / age semantics.
++				// Custom particle shaders may count frames or depend on a fixed DELTA.
++				if (material && material->shader_data->valid && material->shader_data->code.begins_with(
++							"// NOTE: Shader automatically converted from " GODOT_VERSION_NAME " " GODOT_VERSION_FULL_CONFIG "'s ParticleProcessMaterial.\n\nshader_type particles;\nrender_mode disable_velocity;\n")) {
+ 					batch = Sts2Preprocess::plan(*particles, particles->mode == RS::PARTICLES_MODE_2D, material->shader_data->uses_collision);
+ 				}
+ 			}
+ 			if (batch.steps) {
+ 				_particles_process(particles, batch.duration, batch.steps, batch.skipped_cycles);
++				particles->frame_counter += batch.skipped_frames;
+ 			} else {
+ 				const double frame_time = fixed_fps > 0 ? 1.0 / fixed_fps : 1.0 / 30.0;
+ 				double todo = particles->pre_process_time;
+diff --git a/drivers/gles3/storage/sts2_particle_preprocess.h b/drivers/gles3/storage/sts2_particle_preprocess.h
+--- a/drivers/gles3/storage/sts2_particle_preprocess.h
++++ b/drivers/gles3/storage/sts2_particle_preprocess.h
+@@ -10,6 +10,7 @@
+ 	int steps = 0;
+ 	double duration = 0;
+ 	uint32_t skipped_cycles = 0;
++	uint32_t skipped_frames = 0;
+ 
+ 	// Multiplying a rounded delta back by steps can cross zero by one
+ 	// ulp (e.g. 22.74 s), restarting particle zero twice in one cycle.
+@@ -18,19 +19,59 @@
+ 	}
+ 
+ 	template <typename Emitter>
++	static bool enough_steps(const Emitter &p) {
++		return p.pre_process_time * (p.fixed_fps > 0 ? p.fixed_fps : 30) >= MAX_PREPROCESS_STEPS;
++	}
++
++	template <typename Emitter>
+ 	static Sts2Preprocess plan(const Emitter &p, bool p_is_2d, bool p_collision_shader) {
+-		const double time = p.pre_process_time;
+-		if (!p_is_2d || p.fixed_fps != 0 || time <= MAX_PREPROCESS_STEPS / 30.0 || !p.emitting ||
++		if (!p_is_2d || !enough_steps(p) || !p.emitting || !p.fractional_delta || p.interp_to_end > 0 ||
+ 				p.one_shot || p.has_subemitter || p.trails_enabled || p.explosiveness > 0 ||
+ 				p.has_sdf_collision || !p.collisions.is_empty() || p_collision_shader || p.userdata_count != 0) {
+ 			return {};
+ 		}
++
++		double time = p.pre_process_time;
+ 		const double lifetime = p.lifetime;
+-		const double cycles = std::floor(time / lifetime);
+-		const double duration = cycles >= 2 ? lifetime + std::fmod(time, lifetime) : time;
+-		// At least 40 samples per single-cycle backdrop; use more when
+-		// covering part of the next cycle. Fractional births stay in GLSL.
+-		const int steps = duration > lifetime ? MAX_PREPROCESS_STEPS : 40;
+-		return { steps, duration, cycles >= 2 ? uint32_t(std::fmod(cycles - 1, 4294967296.0)) : 0 };
++		// Existing variable-rate batches use the authored time. Newly batched
++		// emitters must end at the old inclusive loop's tick, not necessarily
++		// ceil(time * fps): 1 s at 60 Hz took 60 ticks, but 1.5 s took 91.
++		const bool was_unbatched = p.fixed_fps > 0 || time <= 2.0;
++		double frames = 0;
++		if (was_unbatched) {
++			const int fps = p.fixed_fps > 0 ? p.fixed_fps : 30;
++			const double delta = 1.0 / fps;
++			if (lifetime <= delta) {
++				return {}; // A single tick can already wrap a whole lifetime.
++			}
++			// Bound scalar work even for unbounded script-supplied durations.
++			if (time * fps <= 65536) {
++				uint32_t ticks = 0;
++				for (double todo = time; todo >= 0; todo -= delta) {
++					ticks++;
++				}
++				frames = ticks;
++			} else {
++				frames = std::ceil(time * fps);
++			}
++			time = frames / fps;
++		}
++
++		// Use the same quotient for the skipped cycles and the remainder:
++		// floor(2 / 0.1) is 20 but fmod(2, 0.1) is almost a full cycle.
++		const double total_cycles = time / lifetime;
++		const double cycles = std::floor(total_cycles);
++		const double duration = cycles >= 2 ? (1.0 + (total_cycles - cycles)) * lifetime : time;
++		// Keep 40 samples per cycle, with at least 20 even for a short
++		// partial cycle. Fractional births and curve sampling stay in GLSL.
++		int steps = duration > lifetime ? MAX_PREPROCESS_STEPS : 40;
++		if (was_unbatched && duration < lifetime) {
++			steps = duration <= lifetime * 0.5 ? 20 : int(std::ceil(40.0 * (duration / lifetime)));
++		}
++		if (was_unbatched && frames <= steps) {
++			return {};
++		}
++		return { steps, duration, cycles >= 2 ? uint32_t(std::fmod(cycles - 1, 4294967296.0)) : 0,
++			was_unbatched ? uint32_t(std::fmod(frames - steps, 4294967296.0)) : 0 };
+ 	}
+ };

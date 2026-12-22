@@ -1,0 +1,77 @@
+diff --git a/scene/resources/resource_format_text.cpp b/scene/resources/resource_format_text.cpp
+--- a/scene/resources/resource_format_text.cpp
++++ b/scene/resources/resource_format_text.cpp
+@@ -458,5 +458,59 @@
+ 	}
+ }
++
++#if defined(ANDROID_ENABLED) && !defined(TOOLS_ENABLED) && !defined(DEBUG_ENABLED)
++// This cache never resolves a UID on its own. The real table (including any
++// subsequently mounted pack) wins every lookup. A hit only validates the
++// *same* text path; _load_start and dependency error reporting still run.
++static bool should_warn_missing_uid(ResourceUID::ID p_uid, const String &p_path) {
++	if (p_uid == ResourceUID::INVALID_ID || !p_path.begins_with("res://")) {
++		return true;
++	}
++
++	static Mutex mutex;
++	static HashMap<ResourceUID::ID, String> verified;
++	static HashSet<ResourceUID::ID> checking;
++	static HashSet<ResourceUID::ID> warned;
++	{
++		MutexLock lock(mutex);
++		if (const String *path = verified.getptr(p_uid)) {
++			if (*path == p_path || warned.has(p_uid)) {
++				return false;
++			}
++			warned.insert(p_uid);
++			return true; // Conflicting text path: never redirect this reference.
++		}
++		if (checking.has(p_uid)) {
++			return false; // The first reader owns the diagnostic, not the load.
++		}
++		checking.insert(p_uid);
++	}
++
++	// Importer::exists only checks for .import. Require its actual payload,
++	// and never hold our lock across I/O or calls into format loaders.
++	const String logical = ResourceLoader::path_remap(p_path);
++	const String physical = ResourceLoader::import_remap(logical);
++	bool valid = physical.begins_with("res://") && FileAccess::exists(physical);
++	if (valid) {
++		const ResourceUID::ID declared = ResourceLoader::get_resource_uid(logical);
++		valid = (declared == ResourceUID::INVALID_ID || declared == p_uid) && !ResourceUID::get_singleton()->has_id(p_uid);
++	}
++
++	MutexLock lock(mutex);
++	checking.erase(p_uid);
++	if (valid) {
++		verified.insert(p_uid, p_path);
++		return false;
++	}
++	// A missing file may appear in a later pack. Deduplicate the warning,
++	// not the failed lookup, and let the loader report any real error.
++	if (warned.has(p_uid)) {
++		return false;
++	}
++	warned.insert(p_uid);
++	return true;
++}
++#endif
+ 
+ Error ResourceLoaderText::load() {
+ 	if (error != OK) {
+@@ -505,7 +559,12 @@
+ 					WARN_PRINT(String(res_path + ":" + itos(lines) + " - ext_resource, invalid UID: " + uidt + " - using text path instead: " + path).utf8().get_data());
+ 				}
+ #else
+-				WARN_PRINT(String(res_path + ":" + itos(lines) + " - ext_resource, invalid UID: " + uidt + " - using text path instead: " + path).utf8().get_data());
++#if defined(ANDROID_ENABLED) && !defined(DEBUG_ENABLED)
++				if (should_warn_missing_uid(uid, path))
++#endif
++				{
++					WARN_PRINT(String(res_path + ":" + itos(lines) + " - ext_resource, invalid UID: " + uidt + " - using text path instead: " + path).utf8().get_data());
++				}
+ #endif
+ 			}
+ 		}

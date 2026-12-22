@@ -1,0 +1,441 @@
+diff --git a/modules/noise/fastnoise_lite.h b/modules/noise/fastnoise_lite.h
+index 6e35aeb..3bb214f 100644
+--- a/modules/noise/fastnoise_lite.h
++++ b/modules/noise/fastnoise_lite.h
+@@ -91,6 +91,9 @@ protected:
+ 	void _validate_property(PropertyInfo &p_property) const;
+ 
+ private:
++#if (defined(ANDROID_ENABLED) || defined(STS2_NOISE_JOBS_HOST)) && defined(THREADS_ENABLED) && !defined(TOOLS_ENABLED)
++	friend class NoiseTexture2D; // Snapshot the value-type samplers without duplicating a Resource graph.
++#endif
+ 	_FastNoiseLite _noise;
+ 	_FastNoiseLite _domain_warp_noise;
+ 
+diff --git a/modules/noise/noise_texture_2d.cpp b/modules/noise/noise_texture_2d.cpp
+index 65d0f95..bd96546 100644
+--- a/modules/noise/noise_texture_2d.cpp
++++ b/modules/noise/noise_texture_2d.cpp
+@@ -32,6 +32,16 @@
+ 
+ #include "noise.h"
+ 
++#ifdef STS2_NOISE_JOBS
++#include "fastnoise_lite.h"
++
++#include "core/config/engine.h"
++#include "core/object/message_queue.h"
++#include "core/object/worker_thread_pool.h"
++#include "core/os/sts2_trace.h"
++#include "scene/main/scene_tree.h"
++#endif
++
+ NoiseTexture2D::NoiseTexture2D() {
+ 	noise = Ref<Noise>();
+ 
+@@ -43,9 +53,11 @@ NoiseTexture2D::~NoiseTexture2D() {
+ 	if (texture.is_valid()) {
+ 		RS::get_singleton()->free(texture);
+ 	}
++#ifndef STS2_NOISE_JOBS
+ 	if (noise_thread.is_started()) {
+ 		noise_thread.wait_to_finish();
+ 	}
++#endif
+ }
+ 
+ void NoiseTexture2D::_bind_methods() {
+@@ -127,6 +139,130 @@ void NoiseTexture2D::_set_texture_image(const Ref<Image> &p_image) {
+ 	emit_changed();
+ }
+ 
++// Keep one pixel pipeline, including seamless blending, normalization, ramps,
++// normal maps and mipmaps. An asynchronous generation owns its inputs outright.
++struct NoiseTexture2D::Generation {
++	Size2i size;
++	bool invert;
++	bool in_3d_space;
++	bool generate_mipmaps;
++	bool seamless;
++	real_t seamless_blend_skirt;
++	bool as_normal_map;
++	float bump_strength;
++	bool normalize;
++	Ref<Noise> ref_noise;
++	Ref<Gradient> color_ramp;
++
++	Generation(const NoiseTexture2D &p_tex, const Ref<Noise> &p_noise, const Ref<Gradient> &p_ramp) :
++			size(p_tex.size), invert(p_tex.invert), in_3d_space(p_tex.in_3d_space), generate_mipmaps(p_tex.generate_mipmaps),
++			seamless(p_tex.seamless), seamless_blend_skirt(p_tex.seamless_blend_skirt), as_normal_map(p_tex.as_normal_map),
++			bump_strength(p_tex.bump_strength), normalize(p_tex.normalize), ref_noise(p_noise), color_ramp(p_ramp) {}
++
++	Ref<Image> operator()() const;
++};
++
++#ifdef STS2_NOISE_JOBS
++struct NoiseTexture2D::Job {
++	// Only 'work' goes to the pool. The idle callback owns the job and ID,
++	// even when the texture disappears before the worker starts.
++	using Work = Sts2NoiseQueue::Task<Generation, Ref<Image>>;
++	Work work;
++	WorkerThreadPool::TaskID id;
++	NoiseTexture2D *owner;
++	static inline LocalVector<Job *> pending;
++
++	Job(NoiseTexture2D *p_owner, const Ref<Noise> &p_noise, const Ref<Gradient> &p_ramp) :
++			work(*p_owner, p_noise, p_ramp), owner(p_owner) {}
++};
++
++void NoiseTexture2D::_notification(int p_what) {
++	if (p_what == NOTIFICATION_PREDELETE_CLEANUP) {
++		jobs.detach();
++	}
++}
++
++static bool sts2_native_resource(const Resource *p_resource, const StringName &p_class) {
++	return p_resource && p_resource->get_class_name() == p_class && !p_resource->get_script_instance() && p_resource->get_script().get_type() == Variant::NIL;
++}
++
++bool NoiseTexture2D::_start_job() {
++	// A threaded loader flushes its own private CallQueue before handing a
++	// resource to the caller. Do not publish that resource to the scene here.
++	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
++	if (!Thread::is_main_thread() || MessageQueue::get_singleton() != MessageQueue::get_main_singleton() ||
++			!SceneTree::get_singleton() || !pool || !pool->get_thread_count() ||
++			!sts2_native_resource(this, get_class_static()) || !sts2_native_resource(noise.ptr(), FastNoiseLite::get_class_static()) ||
++			(color_ramp.is_valid() && !sts2_native_resource(color_ramp.ptr(), Gradient::get_class_static()))) {
++		return false;
++	}
++
++	// FastNoiseLite::get_noise_{2,3}d read only the two value samplers,
++	// the offset and warp switch. No metadata, scripts or signal connections.
++	const FastNoiseLite *source = static_cast<const FastNoiseLite *>(noise.ptr());
++	Ref<FastNoiseLite> sampler;
++	sampler.instantiate();
++	sampler->_noise = source->_noise;
++	sampler->_domain_warp_noise = source->_domain_warp_noise;
++	sampler->offset = source->offset;
++	sampler->domain_warp_enabled = source->domain_warp_enabled;
++
++	Ref<Gradient> ramp;
++	if (color_ramp.is_valid()) {
++		// Gradient sampling sorts lazily, so never even sample a shared ramp.
++		ramp.instantiate();
++		ramp->set_offsets(color_ramp->get_offsets());
++		ramp->set_colors(color_ramp->get_colors());
++		ramp->set_interpolation_mode(color_ramp->get_interpolation_mode());
++		ramp->set_interpolation_color_space(color_ramp->get_interpolation_color_space());
++	}
++
++	Job *job = memnew(Job(this, sampler, ramp));
++	jobs.begin(&job->work);
++	job->id = pool->add_native_task(Job::Work::run, &job->work, pool->get_thread_count() == 1);
++	Job::pending.push_back(job);
++	return true;
++}
++
++void NoiseTexture2D::_collect_jobs(bool p_shutdown) {
++	if (!p_shutdown && (Job::pending.is_empty() || Engine::get_singleton()->is_in_physics_frame())) {
++		return;
++	}
++	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
++	bool published = false;
++	for (int i = 0; i < int(Job::pending.size()); ++i) {
++		Job *done = Job::pending[i];
++		if (!p_shutdown && !pool->is_task_completed(done->id)) {
++			continue;
++		}
++		// Reclaim each ID exactly once, outside any owner lock. Only module
++		// shutdown may drain unfinished work. Never poll by re-enqueuing in flush().
++		pool->wait_for_task_completion(done->id);
++		Job::pending.remove_at(i--); // Oldest completed first, even if new jobs arrive every frame.
++		Ref<NoiseTexture2D> target;
++		const Sts2NoiseQueue::Completion action = done->work.collect([&]() {
++			if (!p_shutdown) {
++				target = done->owner;
++			}
++			return target.is_valid();
++		});
++		if (action == Sts2NoiseQueue::RESTART) {
++			target->_update_texture();
++		} else if (action == Sts2NoiseQueue::PUBLISH) {
++			Sts2Trace trace("sts2.noise_upload");
++			target->_set_texture_image(done->work.result);
++			published = true;
++		}
++		memdelete(done);
++		if (published) {
++			break; // One image per process frame, not once per physics catch-up tick.
++		}
++	}
++	if (p_shutdown) {
++		Job::pending.reset();
++	}
++}
++#else
+ void NoiseTexture2D::_thread_done(const Ref<Image> &p_image) {
+ 	_set_texture_image(p_image);
+ 	noise_thread.wait_to_finish();
+@@ -140,20 +276,30 @@ void NoiseTexture2D::_thread_function(void *p_ud) {
+ 	NoiseTexture2D *tex = static_cast<NoiseTexture2D *>(p_ud);
+ 	callable_mp(tex, &NoiseTexture2D::_thread_done).call_deferred(tex->_generate_texture());
+ }
++#endif
+ 
+ void NoiseTexture2D::_queue_update() {
++#ifdef STS2_NOISE_JOBS
++	if (!jobs.request()) {
++		return;
++	}
++#else
+ 	if (update_queued) {
+ 		return;
+ 	}
+-
+ 	update_queued = true;
++#endif
+ 	callable_mp(this, &NoiseTexture2D::_update_texture).call_deferred();
+ }
+ 
+ Ref<Image> NoiseTexture2D::_generate_texture() {
+-	// Prevent memdelete due to unref() on other thread.
+-	Ref<Noise> ref_noise = noise;
++	return Generation(*this, noise, color_ramp)();
++}
+ 
++Ref<Image> NoiseTexture2D::Generation::operator()() const {
++#ifdef STS2_NOISE_JOBS
++	Sts2Trace trace("sts2.noise_pixels", true, false);
++#endif
+ 	if (ref_noise.is_null()) {
+ 		return Ref<Image>();
+ 	}
+@@ -166,7 +312,7 @@ Ref<Image> NoiseTexture2D::_generate_texture() {
+ 		new_image = ref_noise->get_image(size.x, size.y, invert, in_3d_space, normalize);
+ 	}
+ 	if (color_ramp.is_valid()) {
+-		new_image = _modulate_with_gradient(new_image, color_ramp);
++		new_image = NoiseTexture2D::_modulate_with_gradient(new_image, color_ramp);
+ 	}
+ 	if (as_normal_map) {
+ 		new_image->bump_map_to_normal_map(bump_strength);
+@@ -196,6 +342,21 @@ Ref<Image> NoiseTexture2D::_modulate_with_gradient(Ref<Image> p_image, Ref<Gradi
+ }
+ 
+ void NoiseTexture2D::_update_texture() {
++#ifdef STS2_NOISE_JOBS
++	// Threaded ResourceLoader owns a private CallQueue. Never generate or
++	// publish mutable texture state from that queue; migrate one callback to
++	// the main queue instead. The request remains dirty until it runs.
++	if (!Thread::is_main_thread() || MessageQueue::get_singleton() != MessageQueue::get_main_singleton()) {
++		MessageQueue::get_main_singleton()->push_callable(callable_mp(this, &NoiseTexture2D::_update_texture));
++		return;
++	}
++	if (!_start_job()) {
++		// Unsupported generators and scripts retain the original synchronous
++		// result path, but only after the main-thread handoff above.
++		jobs.begin(nullptr); // A changed listener may invalidate the published image.
++		_set_texture_image(_generate_texture());
++	}
++#else
+ 	bool use_thread = true;
+ #ifndef THREADS_ENABLED
+ 	use_thread = false;
+@@ -217,6 +378,7 @@ void NoiseTexture2D::_update_texture() {
+ 		_set_texture_image(new_image);
+ 	}
+ 	update_queued = false;
++#endif
+ }
+ 
+ void NoiseTexture2D::set_noise(Ref<Noise> p_noise) {
+diff --git a/modules/noise/noise_texture_2d.h b/modules/noise/noise_texture_2d.h
+index e0c163f..816b77d 100644
+--- a/modules/noise/noise_texture_2d.h
++++ b/modules/noise/noise_texture_2d.h
+@@ -35,17 +35,31 @@
+ #include "core/object/ref_counted.h"
+ #include "scene/resources/texture.h"
+ 
++#if (defined(ANDROID_ENABLED) || defined(STS2_NOISE_JOBS_HOST)) && defined(THREADS_ENABLED) && !defined(TOOLS_ENABLED)
++#define STS2_NOISE_JOBS
++#include "sts2_noise_queue.h"
++#endif
++
+ class NoiseTexture2D : public Texture2D {
+ 	GDCLASS(NoiseTexture2D, Texture2D);
+ 
+ private:
+ 	Ref<Image> image;
+ 
++	struct Generation;
++#ifdef STS2_NOISE_JOBS
++	struct Job;
++	Sts2NoiseQueue jobs;
++	bool _start_job();
++	static void _collect_jobs(bool p_shutdown);
++#else
+ 	Thread noise_thread;
+-
+ 	bool first_time = true;
+ 	bool update_queued = false;
+ 	bool regen_queued = false;
++	void _thread_done(const Ref<Image> &p_image);
++	static void _thread_function(void *p_ud);
++#endif
+ 
+ 	mutable RID texture;
+ 	uint32_t flags = 0;
+@@ -63,21 +77,25 @@ private:
+ 	Ref<Gradient> color_ramp;
+ 	Ref<Noise> noise;
+ 
+-	void _thread_done(const Ref<Image> &p_image);
+-	static void _thread_function(void *p_ud);
+-
+ 	void _queue_update();
+ 	Ref<Image> _generate_texture();
+ 	void _update_texture();
+ 	void _set_texture_image(const Ref<Image> &p_image);
+ 
+-	Ref<Image> _modulate_with_gradient(Ref<Image> p_image, Ref<Gradient> p_gradient);
++	static Ref<Image> _modulate_with_gradient(Ref<Image> p_image, Ref<Gradient> p_gradient);
+ 
+ protected:
+ 	static void _bind_methods();
+ 	void _validate_property(PropertyInfo &p_property) const;
++#ifdef STS2_NOISE_JOBS
++	void _notification(int p_what);
++#endif
+ 
+ public:
++#ifdef STS2_NOISE_JOBS
++	static void flush_jobs() { _collect_jobs(false); }
++	static void finish_jobs() { _collect_jobs(true); }
++#endif
+ 	void set_noise(Ref<Noise> p_noise);
+ 	Ref<Noise> get_noise();
+ 
+diff --git a/modules/noise/register_types.cpp b/modules/noise/register_types.cpp
+index 363b7bd..acaea36 100644
+--- a/modules/noise/register_types.cpp
++++ b/modules/noise/register_types.cpp
+@@ -35,6 +35,10 @@
+ #include "noise_texture_2d.h"
+ #include "noise_texture_3d.h"
+ 
++#ifdef STS2_NOISE_JOBS
++#include "scene/main/scene_tree.h"
++#endif
++
+ #ifdef TOOLS_ENABLED
+ #include "editor/noise_editor_plugin.h"
+ #endif
+@@ -50,6 +54,9 @@ void initialize_noise_module(ModuleInitializationLevel p_level) {
+ 		GDREGISTER_ABSTRACT_CLASS(Noise);
+ 		GDREGISTER_CLASS(FastNoiseLite);
+ 		ClassDB::add_compatibility_class("NoiseTexture", "NoiseTexture2D");
++#ifdef STS2_NOISE_JOBS
++		SceneTree::add_idle_callback(NoiseTexture2D::flush_jobs);
++#endif
+ 	}
+ 
+ #ifdef TOOLS_ENABLED
+@@ -63,4 +70,7 @@ void uninitialize_noise_module(ModuleInitializationLevel p_level) {
+ 	if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) {
+ 		return;
+ 	}
++#ifdef STS2_NOISE_JOBS
++	NoiseTexture2D::finish_jobs();
++#endif
+ }
+diff --git a/modules/noise/sts2_noise_queue.h b/modules/noise/sts2_noise_queue.h
+new file mode 100644
+index 0000000..87bf453
+--- /dev/null
++++ b/modules/noise/sts2_noise_queue.h
+@@ -0,0 +1,84 @@
++#pragma once
++
++#include <atomic>
++#include <mutex>
++#include <utility>
++
++// Main-thread, single-flight mailbox for one texture. A request during an
++// active generation invalidates its result and arranges one fresh snapshot.
++class Sts2NoiseQueue {
++public:
++	enum Completion { DROP, RESTART, PUBLISH };
++
++	struct Ticket {
++		Sts2NoiseQueue *queue = nullptr;
++		std::atomic_bool cancelled{ false };
++
++		template <typename Retain>
++		Completion collect(Retain p_retain) {
++			std::lock_guard<std::mutex> lock(handoff);
++			if (!queue) {
++				return DROP;
++			}
++			Sts2NoiseQueue *owner = queue;
++			queue = nullptr;
++			owner->active = nullptr;
++			if (!p_retain()) {
++				return DROP;
++			}
++			return owner->dirty ? RESTART : PUBLISH;
++		}
++	};
++
++	template <typename Snapshot, typename Image>
++	struct Task : Ticket {
++		const Snapshot input;
++		Image result{};
++
++		template <typename... Args>
++		explicit Task(Args &&...p_args) : input(std::forward<Args>(p_args)...) {}
++
++		static void run(void *p_data) {
++			Task *task = static_cast<Task *>(p_data);
++			if (!task->cancelled.load(std::memory_order_acquire)) {
++				task->result = task->input();
++			}
++		}
++	};
++
++	bool request() {
++		std::lock_guard<std::mutex> lock(handoff);
++		if (dirty) {
++			return false;
++		}
++		dirty = true;
++		if (active) {
++			active->cancelled.store(true, std::memory_order_release);
++			return false;
++		}
++		return true;
++	}
++
++	void begin(Ticket *p_ticket) {
++		std::lock_guard<std::mutex> lock(handoff);
++		dirty = false;
++		active = p_ticket;
++		if (active) {
++			active->queue = this;
++		}
++	}
++
++	void detach() {
++		std::lock_guard<std::mutex> lock(handoff);
++		if (active) {
++			active->queue = nullptr;
++			active->cancelled.store(true, std::memory_order_release);
++			active = nullptr;
++		}
++	}
++
++private:
++	static inline std::mutex handoff;
++	Ticket *active = nullptr;
++	bool dirty = false;
++};

@@ -1103,8 +1103,8 @@
     <string name="optimization_subtitle">Requires the matching performance pack. These options apply only in optimized mode and leave your previous preload settings intact.</string>
     <string name="optimization_gles">Precompile OpenGL ES shaders</string>
     <string name="optimization_gles_hint">Compile and cache shaders on first launch, then prepare new materials when entering runs and rooms. Requires shader caching. Not used with Vulkan.</string>
-    <string name="optimization_vfx">Cache all combat effects</string>
-    <string name="optimization_vfx_hint">Cache all combat effect scenes without playing them. Estimated extra RAM or graphics memory: 150–220 MB. On low-memory devices, turn this off and keep learning from cache misses enabled.</string>
+    <string name="optimization_vfx">Cache common combat effects</string>
+    <string name="optimization_vfx_hint">Keep frequently used effects in memory. Prepare other effects for the current character or encounter during transitions.</string>
     <string name="optimization_defaults_restored">Optimization defaults restored</string>
     <string name="preload_hint">Available when low-level optimizations are off. Tap the arrow to manage your saved preload options.</string>
     <string name="preload_advanced_title">Preload details</string>

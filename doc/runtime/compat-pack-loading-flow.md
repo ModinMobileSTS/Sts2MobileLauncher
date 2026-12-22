@@ -306,12 +306,12 @@ STS2Mobile.ModEntry
 
   Shader 兼容不再 patch `Node.AddChild` / `AddChildSafely` 并重复扫描整棵新增子树。`NGame._Ready` 后仅在开关启用时订阅 `SceneTree.NodeAdded`，收集实际新增的 CanvasItem，同一批节点在父子 `_Ready` 全部完成后的 idle 回调统一检查，避免漏掉父节点 `_Ready` 对子材质的赋值。被移除/释放的节点跳过；初次安装与手动启用时才遍历已有树，使用索引而不是 `GetChildren()` 数组。关闭时退订，默认关闭路径不会增加逐节点设置查询；重新启用会补齐已有节点。替代 Shader 按有限路径表复用，每个节点仍获得独立材质副本，不修改原始共享材质，卡面 `canvas_group_mask_blur.gdshader` 仍不替换。关闭开关不会把已替换材质恢复原版，需要重启才能完全撤销。
 
-7. intent animation、quick restart、lifecycle/performance。`QuickRestartPatches` 在 pause menu 提供 Android 内置“重打/Retry”按钮：快速重开会先等待当前 run save 任务，再读取 autosave；淡出后清理旧 run，并执行原版保存恢复入口（`RunManager.SetUpSavedSinglePlayer()`，`v0.107.0` 为 `SetUpSavedSingleplayer()`；返回 `Task` 的版本会等待完成）以完整初始化 `NetService` / `MapSelectionSynchronizer` 等同步器后才调用 `NGame.LoadRun()`，避免资源预加载关闭或 IO 较慢时新 `RunState` 提前进入地图初始化、触发 `MapSelectionSynchronizer.GetVote()` 越界；若淡出后任一步失败，会先尝试 `FadeIn()` 解除黑屏遮罩，再显示错误弹窗。`AndroidAssetCacheLifecyclePatches` 只修正 Android 资源释放生命周期：原版私有 `AssetCache.RemoveAndGetResource()` 仍照常从 cache 索引移除条目，原版 asset-set 选择、missed-set 清理和兼容层 protected-path 过滤均不变，但它的返回值会被置空，从而阻止 `UnloadAssets()` / `UnloadMissedCacheAssets()` 显式 `Dispose()` 仍可能被节点、对象池或异步任务持有的 Godot `Resource`。`LifecycleAndPerformancePatches` 在性能分支保留通用资源和实战预热，不再常驻仅菜单使用的资源；关闭预加载只在内层 `LoadAssets` 阻止加载并返回已完成的空 session，外层 `LoadAssetSets` 仍执行原版 cache/missed-set 淘汰，不再因开关跳过整段维护：它在 `NMainMenu._Ready` 后启动安全 deferred preload，并在需要细分或额外 warmup 时接管原版 `LoadCommonAndMainMenuAssets()`：
+7. intent animation、quick restart、lifecycle/performance。`QuickRestartPatches` 在 pause menu 提供 Android 内置“重打/Retry”按钮：快速重开会先等待当前 run save 任务，再读取 autosave；淡出后清理旧 run，并执行原版保存恢复入口（`RunManager.SetUpSavedSinglePlayer()`，`v0.107.0` 为 `SetUpSavedSingleplayer()`；返回 `Task` 的版本会等待完成）以完整初始化 `NetService` / `MapSelectionSynchronizer` 等同步器后才调用 `NGame.LoadRun()`，避免资源预加载关闭或 IO 较慢时新 `RunState` 提前进入地图初始化、触发 `MapSelectionSynchronizer.GetVote()` 越界；若淡出后任一步失败，会先尝试 `FadeIn()` 解除黑屏遮罩，再显示错误弹窗。`AndroidAssetCacheLifecyclePatches` 只修正 Android 资源释放生命周期：原版私有 `AssetCache.RemoveAndGetResource()` 仍照常从 cache 索引移除条目，原版 asset-set 选择、missed-set 清理和兼容层 protected-path 过滤均不变，但它的返回值会被置空，从而阻止 `UnloadAssets()` / `UnloadMissedCacheAssets()` 显式 `Dispose()` 仍可能被节点、对象池或异步任务持有的 Godot `Resource`。`LifecycleAndPerformancePatches` 在底层优化模式保留通用资源、主菜单和图鉴模板，但不额外固定选角背景、时间线等整套子菜单资源；关闭预加载只在内层 `LoadAssets` 阻止加载并返回已完成的空 session，外层 `LoadAssetSets` 仍执行原版 cache/missed-set 淘汰，不再因开关跳过整段维护：它在 `NMainMenu._Ready` 后启动安全 deferred preload，并在需要细分或额外 warmup 时接管原版 `LoadCommonAndMainMenuAssets()`：
    <a id="performance-preloading"></a>
    **设置 → 系统 → 使用底层优化**（`android_low_level_optimization_enabled`）。新装和旧配置中缺少该键时均默认开启，不继承旧预加载的开关值。模式及四个细项下次启动游戏生效，跟随当前存档设置目录。右侧箭头打开细项，默认全开；恢复默认只重置这四项。
 
    - `android_optimization_gles_enabled`：自编 OpenGL ES 引擎在进度画面扫描公共资源、全部非调试场景、材质和着色器，准备 2D 程序。匹配已完成的磁盘缓存时跳过启动扫描；选角、换幕、进房仍补充实际材质。不用于 Vulkan。
-   - `android_optimization_vfx_enabled`：缓存全部战斗特效场景，包含末日遮罩。场景及依赖跨房间保留，估计多占 150–220 MB 内存或显存。单人进入战斗的黑屏期间还会用隔离副本采样攻击、受击、死亡姿势，用原生绘制替身准备命中、球体和粒子材质。不播放真实技能或音效，不修改场上角色。低内存设备可单独关闭，仍可保留漏载学习。
+   - `android_optimization_vfx_enabled`：仅额外固定常用战斗特效，其余按角色、房间和原版资源集合加载与淘汰。漏载学习不会重新固定整套特效或怪物场景。单人进入战斗的黑屏期间还会用隔离副本采样攻击、受击、死亡姿势，用原生绘制替身准备命中、球体和粒子材质。不播放真实技能或音效，不修改场上角色。低内存设备可单独关闭，仍可保留漏载学习。
    - `android_optimization_combat_code_enabled`：配套 Mono 在加载时筛选本体战斗代码，主菜单就绪后低优先级后台编译；不运行游戏方法。首次快速进局时仍可能遇到未完成的编译。
    - `android_optimization_learning_enabled`：沿用下述实战漏载学习、上限和失效规则。
 
@@ -335,7 +335,7 @@ STS2Mobile.ModEntry
    - `preload_combat_animation_warmup_mode`：战斗动画预热，默认 `off`；当前房间实际出场的角色逐个通过 `ClassDB.Instantiate("SpineSprite")` 构造独立原生预览，复用只读 skeleton data/material，复制当前 skin 的 attachment map 与必要渲染属性，由 Spine 自己创建、持有并释放 skeleton、animation state 和网格子节点。不使用 `Duplicate()`，不复制角色脚本、信号连接、音频或粒子子树，也不逐个移除/释放 Spine 的网格子节点。`safe` 只采样按名称筛选的安全 clip；`all` 采样全部可用 clip，每个角色最多 128 项。预览在临时全屏遮罩后绘制，只在 Godot 主线程调用原生 API；临时 Variant/binding 当场释放，预览退出树时先释放其专属 binding 并阻止后续采样，最终只释放预览根节点。不 Dispose 活体角色或共享资源的借用 binding，不修改活体角色 animation state、不调用 `SetAnimationTrigger()`、不执行状态图条件或游戏事件回调；Spine API 不支持时跳过该角色，不回落到活体预热。代价是 trigger 附带的 VFX/音效不由动画预热覆盖；独立命中特效选项及两个选项的默认值保持不变。
    - `preload_combat_animation_warmup_frames`：每个独立 Spine clip 的采样帧数，默认 `1`，启动器提供 `1/2/3/6`；只处理当前战斗房间，不在启动页实例化全游戏所有怪物。
    - `preload_combat_hit_effect_warmup_enabled`：战斗命中特效预热，默认 `false`；开启后在当前战斗房间遮罩后走真实命中渲染路径，实例化伤害数字、命中火花、斩击/钝击 VFX，并以 0 音量触发当前怪物和常见敌人受击 FMOD 事件来预热 sample data，不会改血量、出牌或战斗历史。
-   - `preload_combat_code_enabled`：性能分支默认开启，已保存的选择优先。旧模式下单独控制同一套安全的战斗代码预热，不会同时启用新模式的着色器准备或全部特效缓存。
+   - `preload_combat_code_enabled`：性能分支默认开启，已保存的选择优先。旧模式下单独控制同一套安全的战斗代码预热，不会同时启用新模式的着色器准备或常用特效缓存。
    - `preload_shader_mode`：`off` / `load_resources`，默认 `off`；仅加载已知 shader 资源，不保证 GPU pipeline 已完成编译。
    - `preload_protect_warm_cache_enabled`：保护已预热缓存，默认 `true`；compat 层会过滤原版 `AssetCache.UnloadAssets()` / `UnloadMissedCacheAssets()` 对 Android warm cache 的卸载，降低房间/战斗资源集切换后重复首次加载的概率。卡牌 banner/frame 与卡面 blur/mask `ShaderMaterial` 额外作为 Android runtime pinned assets 固定保护，即使运行时预加载关闭、这些资源先通过 missed-cache 路径加载，也不能被房间切换 cleanup 释放，否则后续 `NCard.Reload()` 复用材质时会抛 `ObjectDisposedException: Godot.ShaderMaterial`。
    - `preload_gameplay_assets_enabled`：实战资源补全包，默认 `false`；额外收集并加载能力/遗物/药水图标、意图、角色、Act、遭遇/怪物和保留的 VFX 资源，内存占用更高，主要供“尽量全热完”测试使用。
@@ -356,7 +356,7 @@ STS2Mobile.ModEntry
 
    runner 先构建并导入，再通过真实 OpenGL 窗口/Xvfb 验证网格像素、动画位移、组合 skin 隔离、原角色状态/音频/粒子不变、重复创建销毁、临时 wrapper 连接回收、离房中断和迟到 GC；实际回归不能用 `--headless` 代替。桌面原生回归不等同于 Android/Adreno 真机战斗验证；仍需在目标设备上分别检查动画预热与命中特效预热的组合。
 
-   性能分支首次进入主菜单时，默认保留原版图集准备与缓存淘汰，但不再启动后台 `Common` 队列。加载页在 Godot 主线程按每 8 项让一帧的方式加载通用和菜单资源，避免后台脚本加载与渲染线程互相等待。按设置拆分预加载时也只执行一次。学习缓存、实战补全和 VFX 仍在主线程分批处理。回到主菜单和游戏中的异步加载策略不变，单项编译或加载仍可能阻塞。
+   性能分支首次进入主菜单时，默认保留原版图集准备与缓存淘汰，但不再启动后台 `Common` 队列。加载页在 Godot 主线程按每 8 项让一帧的方式加载通用和菜单资源，避免后台脚本加载与渲染线程互相等待。按设置拆分预加载时也只执行一次。学习缓存、实战补全和 VFX 仍在主线程分批处理。单人结算期间按帧准备背景和其他菜单资源；返回主菜单仅补缺少的公共和菜单基础项，重型子页面可在使用时补载。保留主菜单场景也会保留它直接引用的背景和子场景。单项编译或加载仍可能阻塞。
 
    主菜单和可通行且未选路的地图在无输入 5 秒后可暂时降到 24 FPS。触摸、鼠标、键盘、手柄、转场、战斗或离开页面时释放临时上限，保留更低上限和运行中其他来源的变更。此策略不修改 `settings.save`、画面、系统刷新率请求或 Surface。
 
@@ -366,19 +366,21 @@ STS2Mobile.ModEntry
 
    换手抽牌前、手动打出的牌移入出牌区后，以及胜利等待立即结束时，如果原版操作已同步完成，游戏可以先绘制再继续。效果可能晚一帧开始；不重复等待已有的动画，不改变自动打牌、伤害、奖励或存档规则。战斗期间不因暂时无输入而降帧。单个场景、效果或回收阶段仍可能超出一帧。
 
-   首次菜单预加载结束前及进局后首次房间回收结束时，尝试将 Android 分配器的空闲页归还系统。仅在菜单预加载结束前另向 Linux 分批请求换出已缓存的简中字库原始数据和预烘焙距离场图集的 CPU 副本。只处理完整内存页，不碰动态光栅图集，不改字形、GPU 纹理或文字显示；后续增补字形可能调回部分页面。旧内核、不支持换出或未加载相应字体时不保证生效。此策略以加载工作和可能的交换空间换取较低常驻内存，不能将 RSS 减少量当作完整释放量。
+   首次菜单预加载结束前、首次房间回收结束时及随后每四次成功的房间回收后（单人转场遮罩期间），尝试将 Android 分配器的空闲页归还系统。仅在菜单预加载结束前另向 Linux 分批请求换出已缓存的简中字库原始数据和预烘焙距离场图集的 CPU 副本。只处理完整内存页，不碰动态光栅图集，不改字形、GPU 纹理或文字显示；后续增补字形可能调回部分页面。旧内核、不支持换出或未加载相应字体时不保证生效。此策略以加载工作和可能的交换空间换取较低常驻内存，不能将 RSS 减少量当作完整释放量。
 
    在已核对版本上，手牌动画仍逐帧更新位置、缩放和角度，减少等待下一帧的中间任务；正弦文字仍逐字读取当前颜色和可见性，不为每次读取创建需要终结的字典包装。单人奖励仅在本次未解锁纪元的筛选内复用候选列表，不跨抽取复用，不改变随机数或存档时序。遇到已知冲突时使用原逻辑。战斗中不按思考时间降帧，也不减慢待机动画。
 
    性能分支在已核对的程序集上用路径片段索引减少生成地图时的临时数组与字符串，只对最终的重复组调用原排序键；原版继续遍历路径、修复节点和消耗随机数。有其他 MOD 补丁接管剪枝方法时用原流程。代码预热可复用已只读的存档序列化元数据，不写存档或提前锁定序列化设置。
 
-   战斗代码预热不依赖指定版本、卡名或固定方法令牌。主菜单和模型初始化完成后，配套 Mono 只读确认静态初始化状态。六个核心节点的生成分派器保留主线程时间片；进局、换幕和前两次战斗边界，只补声明类、外层类和基类均已初始化的业务方法。包含闭包、局部函数、异步和迭代器续步、闭合节点池、能力查询及兼容层常用方法。已有 Harmony 补丁、开放泛型、原生入口、AutoSlay 和第三方 MOD 方法不进入计划。单个低优先级编译线程逐方法取任务，优先处理本局角色卡池、牌直接引用的能力和本幕怪物。游戏不等预热完成，仍可能遇到冷方法。
+   配套 Mono 在主菜单和模型就绪后，用一至两个低优先级线程预编译战斗、房间、地图、结算、常用界面和以往实际卡过的代码。启动最多 5000 个方法；选角和换幕每次最多补 500 个，进房最多补 200 个，进程内总计最多 7000 个。只处理实际选择的角色和房间，不展开所有卡牌和怪物。进房先准备资源，再提交代码预热请求，游戏不等后台编译完成。未覆盖或已经被 MOD 改写的方法仍按需执行。
 
-   简体、繁体中文按当前翻译表预热一部分卡名、描述、能力和事件字形，按字号、粗体、描边分批填充图集。未覆盖的字号和字形仍按需生成。未加载普通 MOD 时，在单次费用或高亮绘制中复用可出牌查询，真实出牌仍即时判断；同帧状态变化仍重算动态描述。入树保留信号和就绪顺序，复用节点路径与委托，手牌布局只在本次调用中复用列表。
+   简体、繁体中文按当前翻译表预热一部分卡名、描述、能力、事件和图鉴字形，按字号、粗体、描边分批填充图集。未覆盖的字号和字形仍按需生成。未加载普通 MOD 时，在单次费用或高亮绘制中复用可出牌查询，真实出牌仍即时判断；同帧状态变化仍重算动态描述。入树保留信号和就绪顺序，复用节点路径与委托，手牌布局只在本次调用中复用列表。
+
+   已适配的图鉴页面分帧挂载列表，怪物预览延迟到资源就绪后显示；遗物和药水在方向导航启用时补齐焦点。v0.111 起已适配的单人原版战斗在转场准备手牌节点和常用充能球，合并重复布局，球槽与视觉仅在当前战斗复用。地图、百科或设置暂停战斗时暂缓部分背景和空闲骨骼更新，不暂停攻击、死亡等非循环动作。有其他 MOD 改写相关行为或版本不匹配时保留原版路径。
 
    本地自动存档由游戏先完成序列化，再按提交顺序在后台完成备份、临时文件写入和替换。局内存档仍等写入完成再通知保存成功。进度保存包括选牌教程，不为普通选牌增加存档。读取、删除、退出时可能需要等待未完成的写入。云存储、显式同步存档和不匹配的存储接口保留原流程。
 
-   启动日志 `PreloadPolicy` 可核对实际模式；`GLES prepare` 和 `Optimized VFX cache complete` 记录资源与场景。`Combat JIT boundary` 列出已确认的基类，`Combat JIT plan` 分列四类模型（含异步续步）、主线程与后台分派器，`Background combat JIT complete` 记录后台实际完成数。扫描、计划和成功编译是不同口径。
+   启动日志 `PreloadPolicy` 可核对实际模式；`GLES prepare` 和 `Optimized VFX cache complete` 记录资源与场景。`Combat JIT plan` 和 `Background combat JIT complete` 区分发现数、预算、尝试数和完成数。开启学习后，`Combat JIT profile saved` 表示已写入本机快照；同配置下次启动查 `loaded` 和 `learned`，切换本体、兼容包、配置或 MOD 后出现 `context_changed` 时重新学习。
 
    自编引擎还为已核对版本的普通卡牌回池提供原生节点遍历，依次处理当前节点的出向、入向和非内部子节点。仍由托管侧判定连接能否断开，保留离树目标、目标优先和引用计数。没有原生入口、已有池补丁或不符合原版池布局时仍走原方法。首次写战斗回放时，空录制缓冲区按实战大小一次预留约 32 KiB，超出仍按原版扩容；不复用网络包缓冲区，不更改存档、回放格式或校验和。
 
