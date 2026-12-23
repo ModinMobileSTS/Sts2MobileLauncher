@@ -241,6 +241,98 @@ static void end_tree(uint64_t token, const uint16_t *name, int length, uint64_t 
     label->detail_length = n;
 }
 
+// jit-trace.patch: the compiler lends these fields only while ending a new
+// exclusive maximum. Never retain the compile context or any metadata pointer.
+typedef struct Sts2JitInfo {
+    const char *assembly, *type, *method;
+    int64_t il_bytes;
+    uint32_t token;
+    uint8_t generic, inflated, generic_class, shared, wrapper, dynamic, failed;
+} Sts2JitInfo;
+
+typedef void (*JitDescribe)(const void *, Sts2JitInfo *);
+
+static int64_t jit_elapsed(uint64_t token) {
+    if (!sts2_trace_active_v1() || !trace.depth || trace.depth > MAX_DEPTH) return -1;
+    const Scope *scope = &trace.stack[trace.depth - 1];
+    if (scope->token != token) return -1;
+    return now_ns() - scope->start_ns - scope->children_ns;
+}
+
+// Write directly into the existing UTF-16 label, without stdio/locale locks.
+static void jit_char(Label *label, uint16_t c) {
+    if (label->detail_length < DETAIL_LENGTH) label->detail[label->detail_length++] = c;
+}
+
+static void jit_name(Label *label, const char *name, int limit) {
+    if (!name || !*name) name = "?";
+    for (int i = 0; i < limit && name[i]; i++) {
+        unsigned char c = name[i];
+        if (i == limit - 1 && name[i + 1]) c = '~';
+        jit_char(label, c > ' ' && c < 127 && c != '!' && c != ':' ? c : '?');
+    }
+}
+
+static void jit_number(Label *label, const char *prefix, int64_t value) {
+    while (*prefix) jit_char(label, *prefix++);
+    if (value < 0) {
+        jit_char(label, '?');
+        return;
+    }
+    int first = label->detail_length;
+    do {
+        jit_char(label, '0' + value % 10);
+        value /= 10;
+    } while (value);
+    for (int last = label->detail_length - 1; first < last; first++, last--) {
+        uint16_t c = label->detail[first];
+        label->detail[first] = label->detail[last];
+        label->detail[last] = c;
+    }
+}
+
+static void end_jit(uint64_t token, int64_t ir_ns, int64_t opt_ns, const void *cfg, JitDescribe describe) {
+    static const uint16_t name[] = u"mono.jit";
+    Phase *phase = finish_scope(token, name, sizeof(name) / sizeof(*name) - 1);
+    if (!phase) return;
+    Sts2JitInfo info;
+    describe(cfg, &info);
+    Label *label = &phase->label;
+    label->detail_length = 0;
+    jit_char(label, '0');
+    jit_char(label, 'x');
+    for (int shift = 28; shift >= 0; shift -= 4) jit_char(label, "0123456789abcdef"[(info.token >> shift) & 15]);
+    jit_char(label, ' ');
+    int flags = label->detail_length;
+    if (info.generic) jit_char(label, 'G');
+    if (info.inflated) jit_char(label, 'I');
+    if (info.generic_class) jit_char(label, 'C');
+    if (info.shared) jit_char(label, 'S');
+    if (info.dynamic) jit_char(label, 'D');
+    if (info.failed) jit_char(label, 'E');
+    if (flags == label->detail_length) jit_char(label, '-');
+    jit_number(label, " w=", info.wrapper);
+    jit_number(label, " il=", info.il_bytes);
+    // Exclusive microseconds through IR, optimization, and backend. A failed
+    // compile charges its last partial stage, leaving unreached stages unknown.
+    int64_t total = phase->slowest_ns;
+    jit_number(label, " us=", (ir_ns < 0 ? total : ir_ns) / 1000);
+    jit_number(label, "/", ir_ns < 0 ? -1 : ((opt_ns < 0 ? total : opt_ns) - ir_ns) / 1000);
+    jit_number(label, "/", opt_ns < 0 ? -1 : (total - opt_ns) / 1000);
+    jit_char(label, ' ');
+    jit_name(label, info.assembly, 32);
+    jit_char(label, '!');
+    jit_name(label, info.type, 48);
+    jit_char(label, ':');
+    jit_char(label, ':');
+    jit_name(label, info.method, DETAIL_LENGTH - label->detail_length);
+}
+
+__attribute__((visibility("default"))) const struct {
+    int64_t (*elapsed)(uint64_t);
+    void (*end)(uint64_t, int64_t, int64_t, const void *, JitDescribe);
+} sts2_trace_jit_v1 = { jit_elapsed, end_jit };
+
 // Optional, independent of sts2_trace_native_v1. The engine checks the frame
 // once per _set_tree and never retains a Node pointer across a notification.
 __attribute__((visibility("default"))) const struct {

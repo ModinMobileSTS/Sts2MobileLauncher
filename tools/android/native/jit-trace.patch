@@ -1,0 +1,170 @@
+diff --git a/src/mono/mono/mini/mini.c b/src/mono/mono/mini/mini.c
+--- a/src/mono/mono/mini/mini.c
++++ b/src/mono/mono/mini/mini.c
+@@ -80,6 +80,23 @@
+ const Sts2FrameTrace *sts2_frame_trace;
+ Sts2GcTrace sts2_trace_gc;
+ 
++// Optional extension to the original scope ABI. Only pass the live compile
++// through a synchronous callback; the recorder never owns a method handle.
++typedef struct Sts2JitInfo {
++	const char *assembly, *type, *method;
++	int64_t il_bytes;
++	uint32_t token;
++	uint8_t generic, inflated, generic_class, shared, wrapper, dynamic, failed;
++} Sts2JitInfo;
++
++typedef struct {
++	int64_t (*elapsed) (uint64_t scope);
++	void (*end) (uint64_t scope, int64_t ir_ns, int64_t opt_ns, const void *cfg,
++		void (*describe) (const void *, Sts2JitInfo *));
++} Sts2JitTrace;
++
++static const Sts2JitTrace *sts2_trace_jit;
++
+ static void __attribute__ ((constructor))
+ sts2_init_frame_trace (void)
+ {
+@@ -87,6 +104,7 @@
+ 	if (lib) {
+ 		sts2_frame_trace = (const Sts2FrameTrace *)dlsym (lib, "sts2_trace_native_v1");
+ 		sts2_trace_gc = (Sts2GcTrace)dlsym (lib, "sts2_trace_gc_v1");
++		sts2_trace_jit = (const Sts2JitTrace *)dlsym (lib, "sts2_trace_jit_v1");
+ 	}
+ }
+ #include <stdio.h>
+@@ -3117,8 +3135,18 @@
+  * Returns: a MonoCompile* pointer. Caller must check the exception_type
+  * field in the returned struct to see if compilation succeeded.
+  */
++#ifdef __ANDROID__
++typedef struct {
++	uint64_t scope;
++	int64_t ir_ns, opt_ns;
++} Sts2JitSample;
++
++static MonoCompile*
++sts2_method_compile (MonoMethod *method, guint32 opts, JitFlags flags, int parts, int aot_method_index, Sts2JitSample *sample)
++#else
+ MonoCompile*
+ mini_method_compile (MonoMethod *method, guint32 opts, JitFlags flags, int parts, int aot_method_index)
++#endif
+ {
+ 	MonoMethodHeader *header;
+ 	MonoMethodSignature *sig;
+@@ -3197,6 +3225,11 @@
+ #endif
+ 
+  restart_compile:
++#ifdef __ANDROID__
++	// Count unsuccessful attempts in the front end of the final attempt.
++	if (sample)
++		sample->ir_ns = sample->opt_ns = -1;
++#endif
+ 	if (method_is_gshared) {
+ 		method_to_compile = method;
+ 	} else {
+@@ -3592,6 +3625,10 @@
+ 	}
+ 
+ 	cfg->after_method_to_ir = TRUE;
++#ifdef __ANDROID__
++	if (sample)
++		sample->ir_ns = sts2_trace_jit->elapsed (sample->scope);
++#endif
+ 
+ 	/* todo: remove code when we have verified that the liveness for try/catch blocks
+ 	 * works perfectly
+@@ -3879,6 +3916,11 @@
+ 	 * Have to call this again to process variables added since the first call.
+ 	 */
+ 	MONO_TIME_TRACK(mono_jit_stats.jit_liveness_handle_exception_clauses2, mono_liveness_handle_exception_clauses (cfg));
++#ifdef __ANDROID__
++	// Register allocation, codegen and JIT-info publication follow.
++	if (sample)
++		sample->opt_ns = sts2_trace_jit->elapsed (sample->scope);
++#endif
+ 
+ 	if (cfg->opt & MONO_OPT_LINEARS) {
+ 		GList *vars, *regs, *l;
+@@ -4073,6 +4115,38 @@
+ 	return cfg;
+ }
+ 
++#ifdef __ANDROID__
++MonoCompile*
++mini_method_compile (MonoMethod *method, guint32 opts, JitFlags flags, int parts, int aot_method_index)
++{
++	return sts2_method_compile (method, opts, flags, parts, aot_method_index, NULL);
++}
++
++static void
++sts2_describe_jit (const void *context, Sts2JitInfo *info)
++{
++	const MonoCompile *cfg = (const MonoCompile *)context;
++	// Identify the requested method, not the shared implementation. Read only
++	// fields already resident in the live compile; no signature/header lookup.
++	MonoMethod *method = cfg->orig_method;
++	MonoClass *klass = method->klass;
++	MonoImage *image = klass ? m_class_get_image (klass) : NULL;
++	info->token = method->token;
++	info->generic = method->is_generic;
++	info->inflated = method->is_inflated;
++	info->generic_class = klass && (mono_class_is_gtd (klass) || mono_class_is_ginst (klass));
++	info->shared = cfg->gshared;
++	info->wrapper = method->wrapper_type;
++	info->dynamic = method->dynamic || method->sre_method || (image && image->dynamic);
++	info->failed = cfg->exception_type != MONO_EXCEPTION_NONE;
++	info->il_bytes = cfg->header ? (int64_t)cfg->header->code_size : -1;
++	// Never read generated names (which can contain user data or addresses).
++	info->assembly = image && !image->dynamic ? image->assembly_name : NULL;
++	info->type = image && !image->dynamic ? m_class_get_name (klass) : NULL;
++	info->method = !info->dynamic && !info->wrapper && method->token ? method->name : NULL;
++}
++#endif
++
+ gboolean
+ mini_class_has_reference_variant_generic_argument (MonoCompile *cfg, MonoClass *klass, int context_used)
+ {
+@@ -4187,7 +4261,8 @@
+ 	if (trace_jit) {
+ 		// Never format user method names or trigger managed metadata loading.
+ 		// A token alone doesn't identify a closed generic or generated wrapper.
+-		const char *assembly = m_class_get_image (method->klass)->assembly_name;
++		MonoImage *image = method->klass ? m_class_get_image (method->klass) : NULL;
++		const char *assembly = image && !image->dynamic ? image->assembly_name : NULL;
+ 		if (!method->wrapper_type && !method->is_inflated && method->token && assembly && !strcmp (assembly, "sts2")) {
+ 			char section [32];
+ 			snprintf (section, sizeof (section), "sts2.jit:%08x", method->token);
+@@ -4203,15 +4278,29 @@
+ 	MonoJitTlsData *tls = mono_tls_get_jit_tls ();
+ 	prejit = tls && tls->sts2_prejit == method;
+ #endif
++#if defined(__ANDROID__) && !defined(DISABLE_JIT)
++	Sts2JitSample sample;
++	const gboolean jit_details = jit_scope && sts2_trace_jit;
++	if (jit_details)
++		sample.scope = jit_scope;
++	cfg = sts2_method_compile (method, opt, prejit ? 0 : JIT_FLAG_RUN_CCTORS, 0, -1, jit_details ? &sample : NULL);
++#else
+ 	cfg = mini_method_compile (method, opt, prejit ? 0 : JIT_FLAG_RUN_CCTORS, 0, -1);
++#endif
+ 	gint64 jit_time = 0;
+ 	mono_time_track_end (&jit_time, start);
+ #ifdef __ANDROID__
+ 	if (trace_jit)
+ 		ATrace_endSection ();
+-	if (jit_scope)
+-		sts2_frame_trace->end (jit_scope, "mono.jit");
++	if (jit_scope) {
++#ifndef DISABLE_JIT
++		if (jit_details)
++			sts2_trace_jit->end (jit_scope, sample.ir_ns, sample.opt_ns, cfg, sts2_describe_jit);
++		else
+ #endif
++			sts2_frame_trace->end (jit_scope, "mono.jit");
++	}
++#endif
+ #ifdef STS2_JIT_SAMPLES
+ 	// A MethodDef alone cannot identify an inflated method or a wrapper.
+ 	if (tls && tls->sts2_profile && !tls->sts2_prejit && !tls->sts2_warm_token &&

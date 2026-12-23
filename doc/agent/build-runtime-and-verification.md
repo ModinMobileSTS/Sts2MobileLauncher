@@ -44,6 +44,7 @@
    - `deferred-release.patch` 不改变 GodotSharp 回调表。只接收 Mono 终结线程转交的有所有权的 Variant，或最后一个非脚本包装器解除对应弱绑定后的原生引用；不得暂存失效指针、GCHandle 或推迟脚本解绑。队满同步退回，析构不得持队列锁，关闭入队后在清理绑定前排空。跑 `test-deferred-release.cpp` 和 `AndroidRuntimeEnvironmentTest`；真机对照看[GC 实验](../build/adb-automation-debugging.md#gc-trials)，覆盖切后台、跨房、退出和 MOD 重入。
 
    - `gc-schedule.patch` 仅在无显式堆预算的并发并行 SGen 上复用成功的分配型小回收。保留最低增长额度、强制、溢出与退化分支；仅在恢复世界后发事件。跑 `test-gc-schedule.c`、`test-frame-trace.c`、`PerformanceRecordingSettingsTest`。启动试验不覆盖已有 `MONO_GC_PARAMS`；不能用 `GetTotalAllocatedBytes(true)` 或逐帧 `GetTotalMemory` 做采样。
+   - `jit-trace.patch` 仅通过可选 `sts2_trace_jit_v1` 在录制线程上拆分最慢编译；不保留指针、不在编译区格式化托管签名。`jit-learning.patch` 对 CoreLib 异步实例只传当前注册游戏映像的状态机 TypeDef，禁止回放外部 token 或地址。回归 `test-frame-trace.c`、双版本 `FirstRunJitProfile.Tests` 和更新学习补丁的 Release Mono 宿主 `--mono`。
 
 ## 4. APK 打包与本体重导出关键红线
 

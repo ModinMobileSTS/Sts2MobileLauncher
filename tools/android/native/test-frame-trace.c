@@ -153,6 +153,78 @@ static void allocation_and_gc_evidence(void) {
     stop_epoch(epoch);
 }
 
+static int jit_descriptions;
+static void describe_jit(const void *context, Sts2JitInfo *info) {
+    jit_descriptions++;
+    *info = *(const Sts2JitInfo *)context;
+}
+
+static void jit_evidence(void) {
+    uint64_t epoch = start_epoch();
+    begin_frame(epoch);
+    tick = 0;
+    uint64_t outer = sts2_trace_native_v1.begin();
+    tick = 2000;
+    uint64_t inner = sts2_trace_native_v1.begin();
+    assert(sts2_trace_jit_v1.elapsed(outer) == -1);
+    tick = 6000;
+    int64_t ir = sts2_trace_jit_v1.elapsed(inner);
+    uint64_t gc = sts2_trace_native_v1.begin();
+    tick = 26000;
+    sts2_trace_native_v1.end(gc, "mono.gc_minor");
+    tick = 29000;
+    int64_t opt = sts2_trace_jit_v1.elapsed(inner);
+    tick = 31000;
+    char method[] = "MoveNext";
+    Sts2JitInfo info = { .assembly = "sts2", .type = "<Play>d__3", .method = method,
+        .token = 0x0600abcd, .il_bytes = 410, .inflated = 1, .generic_class = 1, .shared = 1 };
+    sts2_trace_jit_v1.end(inner, ir, opt, &info, describe_jit);
+    method[0] = 'X';
+    tick = 32000;
+    assert(sts2_trace_jit_v1.elapsed(outer) == 3000);
+    // More wall time, less exclusive time: never request a second description.
+    sts2_trace_jit_v1.end(outer, -1, -1, NULL, describe_jit);
+    const Trace *frame = finish_frame(epoch);
+    assert(frame && frame->size == 2 && !frame->dropped && jit_descriptions == 1);
+    const Phase *jit = &frame->phases[1];
+    assert(!memcmp(jit->label.phase, TEXT("mono.jit") * 2));
+    assert(jit->count == 2 && jit->total_ns == 12000 && jit->slowest_ns == 9000);
+    assert(jit->slowest_start_ns == 2000 && jit->slowest_wall_ns == 29000);
+    static const uint16_t expected[] = u"0x0600abcd ICS w=0 il=410 us=4/3/2 sts2!<Play>d__3::MoveNext";
+    assert(jit->label.detail_length == (int)(sizeof(expected) / 2 - 1));
+    assert(!memcmp(jit->label.detail, expected, sizeof(expected) - 2));
+
+    begin_frame(epoch);
+    uint64_t stale = sts2_trace_native_v1.begin();
+    begin_frame(epoch);
+    uint64_t scope = sts2_trace_native_v1.begin();
+    sts2_trace_jit_v1.end(stale, -1, -1, NULL, describe_jit);
+    tick += 5500;
+    Sts2JitInfo failed = { .wrapper = 13, .il_bytes = -1, .dynamic = 1, .failed = 1 };
+    sts2_trace_jit_v1.end(scope, -1, -1, &failed, describe_jit);
+    frame = finish_frame(epoch);
+    assert(frame && frame->size == 1 && !frame->dropped && jit_descriptions == 2);
+    assert(!memcmp(frame->phases[0].label.detail, TEXT("0x00000000 DE w=13 il=? us=5/?/? ?!?::?") * 2));
+
+    begin_frame(epoch);
+    scope = sts2_trace_native_v1.begin();
+    char long_name[DETAIL_LENGTH * 2];
+    memset(long_name, 'a', sizeof(long_name) - 1);
+    long_name[sizeof(long_name) - 1] = 0;
+    info = (Sts2JitInfo){ .assembly = "mod\n!", .type = long_name, .method = long_name };
+    sts2_trace_jit_v1.end(scope, 0, 0, &info, describe_jit);
+    frame = finish_frame(epoch);
+    assert(frame->phases[0].label.detail_length == DETAIL_LENGTH);
+    assert(!memcmp(frame->phases[0].label.detail, TEXT("0x00000000 - w=0 il=0 us=0/0/0 mod?\?!") * 2));
+    assert(frame->phases[0].label.detail[DETAIL_LENGTH - 1] == '~');
+    begin_frame(epoch);
+    scope = sts2_trace_native_v1.begin();
+    stop_epoch(epoch);
+    assert(sts2_trace_jit_v1.elapsed(scope) == -1);
+    sts2_trace_jit_v1.end(scope, -1, -1, NULL, describe_jit);
+    assert(jit_descriptions == 3 && !finish_frame(epoch));
+}
+
 static int descriptions;
 static int describe_node(uint64_t id, uint16_t *out, int capacity) {
     descriptions++;
@@ -307,6 +379,7 @@ static void bounds(void) {
 int main(void) {
     nesting_and_lifecycle();
     native_within_managed();
+    jit_evidence();
     allocation_and_gc_evidence();
     tree_callbacks();
     slow_messages();

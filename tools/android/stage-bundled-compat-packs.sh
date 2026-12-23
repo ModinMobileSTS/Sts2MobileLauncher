@@ -146,6 +146,7 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/GlesProgramWarmup.cs" \
     "STS2AndroidPortCompat/Patches/GlesWarmupRecord.cs" \
     "STS2AndroidPortCompat/Patches/FirstRunJitProfile.cs" \
+    "STS2AndroidPortCompat/Patches/JitCallEdges.cs" \
     "STS2AndroidPortCompat/Patches/ModelWarmupDependencies.cs" \
     "STS2AndroidPortCompat/Patches/LearnedJitProfile.cs" \
     "STS2AndroidPortCompat/Patches/PoolSignalPatches.cs" \

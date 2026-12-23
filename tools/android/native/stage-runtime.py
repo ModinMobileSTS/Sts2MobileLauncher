@@ -134,7 +134,8 @@ def stage(out, mode):
         'Swappy.txt': root / 'godot/thirdparty/swappy-frame-pacing/LICENSE',
     }
     if mode == 'full':
-        check_build(out / 'mono', MONO, ['mono.patch', 'vm-trace.patch', 'prejit.patch', 'gc-schedule.patch', 'apply-series.sh', 'build-mono.sh'])
+        check_build(out / 'mono', MONO, ['mono.patch', 'vm-trace.patch', 'prejit.patch', 'gc-schedule.patch',
+                                        'jit-trace.patch', 'jit-learning.patch', 'apply-series.sh', 'build-mono.sh'])
         notices['Mono.txt'] = root / 'runtime/LICENSE.TXT'
         notices['Mono-third-party.txt'] = root / 'runtime/THIRD-PARTY-NOTICES.TXT'
     with tempfile.TemporaryDirectory(dir=release) as tmp:

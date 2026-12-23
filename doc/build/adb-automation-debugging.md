@@ -180,6 +180,7 @@ tools/debug/sts2-adb-debug.sh --help
 - `frame_id` 跨文件段单调递增；`process_frame` 是 Godot process frame counter。slow attribution 还包括 `frame_start_ns`、`pre_draw_ns`、`visibility`、当前 `state` 和 `previous_state`。`previous_state` 是定位“这段间隔实际显示了什么”的关键字段，缺失表示首帧/暂停/换渲染器/无前一状态。
 - `phases` 只统计该渲染线程本帧实际执行的区间。每项 `exclusive_ns` 已扣掉嵌套区间，`count` 是调用次数，`slowest_ns` 和可选 `detail` 是最慢的一次及其资源路径、卡牌类型或阶段。`asset.miss` 是同步缓存未命中，`warmup.load` 是转场补载，`gc.start/step/full` 是显式回收，`scene.attach` 是场景挂载，`game_over.*` 是结算，`godot.draw` 是引擎绘制信号之间扣除嵌套探针后的时间。异步函数按同步执行段计时，不计等待其他帧的时间。
 - 配套自编引擎记录 `engine.message_queue`、`engine.instantiate`、`engine.text_shape`、`engine.particles_update`、`engine.particles_preprocess`、`engine.shader_compile`、`engine.shader_binary`、`engine.texture_upload` 等；`full` 另有 `mono.jit`、`mono.gc_minor`、`mono.gc_major`。只计当前渲染线程发起的工作，不含其他线程发起的暂停或后台编译。图鉴按页面记录，各次续步不包含让帧等待。
+- 新版 `full` 的 `mono.jit.detail` 只描述本帧独占耗时最大的一次，例如 `0x0600abcd ICS w=0 il=410 us=4/3/2 sts2!<Play>d__3::MoveNext`。依次为方法 token、标志（G 泛型定义、I 泛型实例、C 泛型类、S 共享、D 动态、E 失败）、包装类型编号、IL 字节数、前端到 IR / 优化 / 后端三段独占微秒、程序集与类型方法。重试计入最终前端；未知为 `?`、截断为 `~`。泛型与包装器不能仅按 token 定位；不要把这一次的时长当作全帧 JIT。对照时分开统计首战、首次出牌、后续战斗的可见帧和黑屏时间，比较同配置首启及再次启动。
 - `measured_ns` 为独占耗时合计；`unattributed_ns` 为剩余渲染时间。`dropped_spans` 表示超出容量或未闭合的计时段，不是丢帧。最多保留 40 类，详情截断到 192 个 UTF-16 单位。后台 JIT、异步读盘和驱动内部等待不能由这些时间直接推断。
 - `dominant` 比较各时间段，取 `measured`、`swap`、`inter_frame_wait`、`cpu_gap` 或 `unknown`。先比较 `phases` 中的独占耗时，再看未覆盖时间；`cpu_gap` 与现有时间段有重叠，不能再次相加。首次开启记录安装探针的开销单列 `trace.install`。每个慢阶段还保留 `slowest_start_ns` / `slowest_wall_ns`，可与 `frame_start_ns` 对齐；不抓调用栈，不记录存档内容。
 

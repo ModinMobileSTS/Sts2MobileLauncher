@@ -46,6 +46,7 @@
   - 所有性能补丁文件同步维护在 `tools/android/stage-bundled-compat-packs.sh` 的 legacy 注入列表。回归：`AndroidSettingsMerge.Tests`、`CombatHotPath.Tests`、`FirstRunJitProfile.Tests`、`IdleFramePacing.Tests`、`AsyncSave.Tests`、`CardHotPath.Tests`、`MapSegment.Tests`。
   - `CardInterop` 与 `CardHotPathPatches` 一起加入 legacy 清单。手牌枚举必须保留独立有序快照和 MOD 派生对象；输入信号只释放调用方创建的临时 Variant，不释放事件或借用节点。重入回调不得覆盖外层参数。回归：`CardHotPath.Tests`、`MobileHotPath.Tests` 双形状、`FramePreparation.Tests/Main.CardInterop.cs`（真实 GLES）。
   - 场景 GC 只在成功加载且 `AbstractRoom.Enter` 成功后、单人当前房间且遮罩仍不透明时补判增长。拒绝过期房间和已发生大回收的窗口；沿用 VM 票据，80 ms 是请求收尾的阈值而非暂停上限。不可在 VM 拒绝时补一次同步 Full GC。回归：双形状 `FramePreparation.Tests`（含 `STS2_FRAME_REFERENCE_DLLS`）和 `CardHotPath.Tests`。
+  - 战斗代码扩展只能取真实 IL 的直接调用、闭包与原版值类型异步状态机对应的白名单 CoreLib builder；跳过已有 Harmony owner，按实际 handle 去重，不凭 token 合并泛型。学习文件 schema 2 可记录游戏状态机 TypeDef 提示，必须反查声明并重新过补丁过滤；同游戏 MVID 跨上下文只排序，不增加根或重存旧记录。入手提权每型一次最多 32 个。等待按绘制让帧、检查任务实际退出而非队列已空，限启动进度及 `Opaque()` 单人战斗，禁止在游戏线程 Join。
 - **普通 MOD 的转场边界**：
   - 只读当前模型、逐模型隔离异常。原版 slug 和硬编码推断不用于 MOD；卡牌只在 `_pool` 已有值时读 `AllPortraitPaths`，不解析 `Pool`。怪物只看声明视觉，严禁读 `MonsterModel.AssetPaths` 构建招式；只用已生成槽位、声明的可能怪物与 `_backgroundAssets`，不生成房间或消耗 RNG。MOD 角色等共享资源随 `Reset` 清掉保留标记，房间资源走原版淘汰。每局计划最多 128 个 MOD 共享类型、本房 64 个，声明路径序列最多 64 项，遵守单人、遮罩和微秒截止时间。
   - 通用路径准入与学习准入分离：安全 Unicode `res://` 允许 `mods/` 和独立包根，拒绝控制字符、反斜杠、穿越、`user/`、`scenes/debug/`；两种模式学习读写均只放行 `WarmAssetPolicy.CanPin` 的通用本体路径。GLES 冷扫只限 `scenes`、`materials`、`shaders`。选角、幕、房间原版集合完成后最多 35 ms，战斗缓存优先段也受转场前 35 ms 限制，补加载只用剩余预算。按实际缓存实例去重，不持有资源，不得把被截断的延迟材质标为完成。
