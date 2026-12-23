@@ -15,7 +15,7 @@ import time
 from autoplay_lib.build import ROOT, build_mod, importer_path
 from autoplay_lib.device import Device, DeviceError
 from autoplay_lib.launcher import LAUNCH_OPTIONS, Launcher, identifier, recover
-from autoplay_lib.runner import pull, run_batch, write_json
+from autoplay_lib.runner import CHECKPOINTS, pull, run_batch, write_json
 
 
 def duration(text):
@@ -68,14 +68,20 @@ def parse(argv):
     parser.add_argument('--apk', type=Path, help='existing importer; defaults to configured android.importer.dist')
     parser.add_argument('--out', type=Path, default=ROOT / '.agent/debug/autoplay')
     parser.add_argument('--scenario', type=Path, help='JSON defaults; command-line options take precedence')
-    parser.add_argument('--goal', choices=['full', 'first-fight'], default='full',
-                        help='stop after game over or do a quick first-fight verification')
+    parser.add_argument('--goal', choices=['full', *CHECKPOINTS], default='full',
+                        help='finish the run or return to the map after a verified checkpoint')
+    parser.add_argument('--floor', type=int, help='total floor to finish for --goal floor (not just enter)')
+    parser.add_argument('--shop', choices=['buy', 'leave', 'remove', 'preview-remove'],
+                        help='buy a card, leave, remove a card, or preview/cancel and then remove')
+    parser.add_argument('--rest', choices=['heal', 'smith'], help='preferred rest site action')
+    parser.add_argument('--reward', choices=['first', 'last'], default='first', help='pick first or last visible card')
     parser.add_argument('--runs', type=int)
     parser.add_argument('--duration', type=duration, help='schedule new games for e.g. 8h, finishing the last game')
     parser.add_argument('--character', choices=['ironclad', 'silent', 'regent', 'defect', 'necrobinder', 'random'],
                         default='ironclad')
     parser.add_argument('--seed', default='1', help='1-13 letters/digits, or random')
-    parser.add_argument('--cache', choices=['repeat', 'cold'], default='repeat', help='reuse or isolate Godot shader cache')
+    parser.add_argument('--cache', choices=['repeat', 'cold', 'isolated'], default='repeat',
+                        help='reuse, temporarily clear shaders, or isolate both shader and learning state per trial')
     parser.add_argument('--record', choices=['light', 'standard', 'deep'], default='standard')
     parser.add_argument('--cooldown', type=int, default=60, help='seconds with display off between runs')
     parser.add_argument('--min-battery', type=int, default=15)
@@ -110,6 +116,16 @@ def parse(argv):
         parser.error('init creates a new test profile for the currently selected game; omit --profile')
     if args.profile:
         identifier(args.profile)
+    if (args.goal == 'floor') != (args.floor is not None) or (args.floor is not None and not 1 <= args.floor <= 2147483647):
+        parser.error('use --goal floor and a positive --floor N together')
+    if args.goal == 'card-screens' and args.shop not in (None, 'preview-remove'):
+        parser.error('card-screens needs the merchant preview-remove workflow')
+    if args.goal == 'first-shop' and args.shop == 'leave':
+        parser.error('first-shop requires a completed purchase')
+    if args.goal == 'first-upgrade' and args.rest == 'heal':
+        parser.error('first-upgrade needs --rest smith')
+    args.shop = args.shop or ('preview-remove' if args.goal == 'card-screens' else 'buy')
+    args.rest = args.rest or ('smith' if args.goal == 'first-upgrade' else 'heal')
     if args.runs is not None and (args.runs < 1 or args.duration):
         parser.error('use either positive --runs or --duration')
     if not args.duration and not args.runs:

@@ -260,6 +260,13 @@ python3 tools/debug/autoplay.py init -s SERIAL
 # 一次快速验证：进入战斗、正常出牌、战后奖励与推进。默认不加载额外用户 MOD。
 python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID --goal first-fight
 
+# 双选牌：两次奖励选牌，商店预览删牌后取消，重开并确认一次。只用隔离账号工作副本。
+python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID --scenario tools/debug/scenarios/card-screens.json
+
+# 在休息点真正强化一张牌，或在完成指定楼层并回到可走地图后停止。
+python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID --scenario tools/debug/scenarios/first-upgrade.json
+python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID --goal floor --floor 3 --shop buy --reward last
+
 # 单局跑到自然结算，指定已安装 MOD、渲染器和启动器配置。
 python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID \
   --character ironclad --seed 1 --mods-only BaseLib,MyMod \
@@ -276,6 +283,22 @@ python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID --scenario tools/
 # 只读取设备最近的录制和日志，不安装、不启动、不改变前台或电源状态。
 python3 tools/debug/autoplay.py pull -s SERIAL --profile PROFILE_ID
 ```
+
+**场景目标**：除 `full` 外，均须完成指定操作并返回可继续旅行的地图；提前死亡、胜利或丢失动作证据均不算达标。`--floor` 按整局累计楼层计数；不会自动跳过房间或修改金币、血量。
+
+| `--goal` | 通过条件 |
+|---|---|
+| `first-fight` | 真正出牌、获胜、处理战后奖励 |
+| `first-shop` | 收到游戏的购买成功事件，不能只点亮商品 |
+| `card-screens` | 完成至少两次奖励选牌和两次商店删牌界面，先预览取消再确认购买 |
+| `first-upgrade` | 休息点锻造后牌组实际升级，不把普通选牌算作升级 |
+| `floor --floor N` | 完成第 N 层，在下一个可旅行的地图停下 |
+
+`--shop buy|leave|remove|preview-remove` 分别为买首张可负担的卡、离开、购买删牌、先预览取消再重开删牌；`--rest heal|smith` 优先休息或锻造；`--reward first|last` 选第一或最后一张可见卡。买不起或没有所需选项时继续找下一个合适房间。`card-screens` 自动选 `preview-remove`，`first-upgrade` 自动选 `smith`。上面的两个 JSON 预设使用铁甲战士、种子 1、120 FPS、高刷、GLES、VSync 关闭、独立冷缓存。v0.115.0 空进度测试配置的种子 1 前两层为战斗、第三层为商人，其他版本、进度和 MOD 不保证相同路线。
+
+`summary.csv` / `summary.json` 汇总战斗、交易、锻造、奖励和卡组选牌次数。`stats.json` 的 `coverage` 列出实际房间、弹层和操作；`selections` 只计已进入、就绪且退出的选牌，`enter_to_ready_ms` 是节点入树至 Ready 的时间，**不是**触控至首个呈现帧的延迟。可用 `actions.jsonl` 的 `open_reward_selection`、`confirm_deck_service`、`selection_enter/ready/exit` 和录制内的设备纳秒时间对齐。
+
+`--cache isolated` 每局独立隔离并恢复 Godot 着色器、GLES 预热、资源学习、Mono / CoreCLR 战斗学习文件（包括原先不存在的状态）。测学习重启请用 `--cache repeat`，它保留学习结果。工具仅在 DLL 和清单两个摘要均相同的情况下复用原部署时间，避免反复安装探针误触发学习失效。测试结束仍会移除探针并**保留测试 APK**。
 
 - **基线与先古**：`init` 新建的是空进度。原版首局可能使用固定房间顺序、跳过先古或只开放铁甲战士。每轮恢复同一份进度，循环本身不会解锁。如果要测先古决策、其他角色或正常地图，请先在该隔离配置的 **MOD 存档**准备好对应解锁进度并结束当前对局，再运行脚本。驱动按实际出现的房间操作，不强制解锁。
 - **MOD**：`--mods none|current|all` 分别为不启用其他 MOD、沿用配置当前开关、启用全部。`--mods-only ID,ID` 从空集合指定白名单，`--mods-enable` / `--mods-disable` 增减；只接受已安装 ID，缺失、重复、冲突或实际启用集合不符则中止。请自行包含依赖。自动游玩 MOD 始终启用，**不是纯无 MOD 基准**；其它 MOD 可访问共享配置和应用数据，只使用信任的 MOD。

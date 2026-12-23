@@ -5,7 +5,7 @@ umask 077
 action=$1
 profile=$2
 run=$3
-cache=${4:-repeat}
+option=${4:-repeat}
 tx=files/automation/autoplay-active
 root=files/instances/$profile
 account=$root/default/1
@@ -26,6 +26,22 @@ files='shared_prefs/sts2_extra_settings.xml shared_prefs/sts2_version_manager.xm
 files/launcher/selected_instance.json files/launcher/selected_game_version.json
 files/launcher/selected_compat_pack.json files/launcher/expected_clean_game_exit.json
 files/automation/token.txt'
+# Move originals instead of copying or recreating them. A shader cache can
+# itself be a blocker file. Recovery uses the journal, not CLI options.
+learning='files/.sts2-gles-cache files/launcher/preload-jit.json files/launcher/preload-jit-coreclr.json
+files/launcher/preload-gles.json files/launcher/preload-learned-assets.json'
+hide() {
+    name=${1##*/}
+    [ ! -L "$1" ] || fail "linked cache: $1"
+    if [ -e "$1" ]; then mv "$1" "$tx/$name"; else touch "$tx/no-$name"; fi
+}
+restore_cache() {
+    name=${1##*/}
+    if [ -e "$tx/$name" ] || [ -f "$tx/no-$name" ]; then
+        if [ -e "$1" ] || [ -L "$1" ]; then mv "$1" "$tx/used-$name"; fi
+        if [ -e "$tx/$name" ]; then mv "$tx/$name" "$1"; fi
+    fi
+}
 case "$action" in
 inspect)
     [ ! -e "$tx" ] || fail 'unfinished transaction; use recover first'
@@ -54,17 +70,36 @@ begin)
     rm -f files/launcher/expected_clean_game_exit.json
     mv "$account" "$tx/account"
     cp -R "$tx/account" "$account"
-    if [ "$cache" = cold ]; then
-        [ ! -L files/shader_cache ] || fail 'linked shader cache'
-        if [ -e files/shader_cache ]; then
-            [ -d files/shader_cache ] || fail 'non-directory shader cache'
-            mv files/shader_cache "$tx/shader_cache"
-        else
-            touch "$tx/no-cache"
-        fi
+    if [ "$option" = cold ] || [ "$option" = isolated ]; then hide files/shader_cache; fi
+    if [ "$option" = isolated ]; then
+        for file in $learning; do
+            hide "$file"
+            case "$file" in *.json) hide "$file.tmp";; esac
+        done
     fi
     mkdir -p "$root/mods" "$tx/mod"
     printf '%s\n' "$run" > "$tx/mod/.autoplay-owner"
+    ;;
+publish)
+    [ "$(cat "$tx/owner")" = "$profile $run" ] || fail 'transaction belongs to another task'
+    [ ! -e "$bot" ] || fail 'probe directory already exists'
+    # Learning depends on the manifest and DLL times. Remember the first
+    # deployment times only for a verified pair, never retain a second MOD.
+    a=$(sha256sum "$tx/mod/Sts2AutoPlay.dll"); b=$(sha256sum "$tx/mod/Sts2AutoPlay.json")
+    [ "${a%% *}:${b%% *}" = "$option" ] || fail 'test mod transfer mismatch'
+    for ext in dll json; do
+        stamp=files/automation/autoplay-mod.$ext.stamp
+        [ ! -L "$stamp" ] || fail 'linked probe timestamp'
+        artifact=$tx/mod/Sts2AutoPlay.$ext
+        if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$option" ]; then
+            touch -r "$stamp" "$artifact"
+        else
+            printf '%s\n' "$option" > "$tx/stamp"
+            touch -r "$artifact" "$tx/stamp"
+            mv -f "$tx/stamp" "$stamp"
+        fi
+    done
+    mv "$tx/mod" "$bot"
     ;;
 restore)
     [ -d "$tx" ] || exit 0
@@ -78,10 +113,11 @@ restore)
             if [ -e "$account" ]; then mv "$account" "$tx/played"; fi
             mv "$tx/account" "$account"
         fi
-        if [ -d "$tx/shader_cache" ] || [ -e "$tx/no-cache" ]; then
-            if [ -e files/shader_cache ]; then mv files/shader_cache "$tx/used-cache"; fi
-            if [ -d "$tx/shader_cache" ]; then mv "$tx/shader_cache" files/shader_cache; fi
-        fi
+        restore_cache files/shader_cache
+        for file in $learning; do
+            restore_cache "$file"
+            case "$file" in *.json) restore_cache "$file.tmp";; esac
+        done
         for file in $files; do
             original=$tx/${file##*/}
             if [ -f "$original" ]; then

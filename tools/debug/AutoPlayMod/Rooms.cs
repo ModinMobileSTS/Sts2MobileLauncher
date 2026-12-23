@@ -1,5 +1,6 @@
 using Godot;
 using MegaCrit.Sts2.Core.AutoSlay.Helpers;
+using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Entities.RestSite;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
@@ -19,12 +20,21 @@ internal sealed partial class Driver
 {
     private bool traveling, openedShop, shopped, openedChest;
     private Task? purchase;
+    private MerchantEntry? pendingEntry;
+    private bool purchased, upgraded, previewedRemoval, removedCard;
+    private bool cancellingRemoval, confirmingRemoval, purchaseFailed;
+    private long reopenAt;
     private int dialogueClicks;
+    private int? upgradesBefore;
 
     private void ResetRoom()
     {
         traveling = openedShop = shopped = openedChest = false;
-        purchase = null;
+        DetachPurchase();
+        StopWatching();
+        cancellingRemoval = confirmingRemoval = purchaseFailed = false;
+        reopenAt = 0;
+        upgradesBefore = null;
         lastClick = null;
         dialogueClicks = 0;
         claimed.Clear();
@@ -113,12 +123,52 @@ internal sealed partial class Driver
     {
         var choices = UiHelper.FindAll<NRestSiteButton>(site);
         choices.RemoveAll(b => !Ready(b) || !b.Option.IsEnabled);
-        if (choices.Count == 0) Click(site.ProceedButton, "rest_proceed");
+        if (choices.Count == 0)
+        {
+            if (upgradesBefore is int count && player.Deck.Cards.Sum(c => c.CurrentUpgradeLevel) > count)
+            {
+                upgraded = true;
+                upgradesBefore = null;
+                log.Event("smith_completed");
+            }
+            Click(site.ProceedButton, "rest_proceed");
+        }
         else
         {
-            var button = choices.FirstOrDefault(b => b.Option is HealRestSiteOption) ?? choices[0];
+            var button = choices.FirstOrDefault(b => request.rest == "smith"
+                ? b.Option is SmithRestSiteOption : b.Option is HealRestSiteOption) ?? choices[0];
+            if (button.Option is SmithRestSiteOption && button != lastClick)
+            {
+                upgradesBefore = player.Deck.Cards.Sum(c => c.CurrentUpgradeLevel);
+                WatchSelection();
+            }
             Click(button, "rest_option", button.Option.GetType().Name);
         }
+    }
+
+    private void DetachPurchase()
+    {
+        if (pendingEntry != null)
+        {
+            pendingEntry.PurchaseCompleted -= Purchased;
+            pendingEntry.PurchaseFailed -= PurchaseFailed;
+            pendingEntry = null;
+        }
+        purchase = null;
+    }
+
+    private void Purchased(PurchaseStatus status, MerchantEntry entry)
+    {
+        if (status != PurchaseStatus.Success) { PurchaseFailed(status); return; }
+        shopped = purchased = true;
+        if (entry is MerchantCardRemovalEntry) removedCard = true;
+        log.Event("purchase_completed", $"{entry.GetType().Name} gold={player.Gold}");
+    }
+
+    private void PurchaseFailed(PurchaseStatus status)
+    {
+        purchaseFailed = true;
+        log.Event("purchase_failed", status.ToString());
     }
 
     private void Shop(NMerchantRoom shop)
@@ -128,30 +178,60 @@ internal sealed partial class Driver
             openedShop = Click(shop.MerchantButton, "open_shop");
             return;
         }
+        var inventory = shop.Inventory;
         if (purchase != null)
         {
-            if (!purchase.IsCompleted) return; // a nested prompt may be open
+            if (!purchase.IsCompleted) return; // PC: selection task owns the whole purchase
             purchase.GetAwaiter().GetResult();
-            purchase = null;
+            if (purchaseFailed) throw new InvalidOperationException("Merchant rejected the purchase");
+            if (cancellingRemoval)
+            {
+                if (shopped || !pendingEntry!.IsStocked) throw new InvalidOperationException("Removal consumed after cancel");
+                cancellingRemoval = false;
+                previewedRemoval = true;
+                log.Event("removal_cancelled", $"gold={player.Gold}");
+                reopenAt = Journal.Now() + 1_000_000_000;
+            }
+            else if (!shopped)
+            {
+                // Android returns a completed task after merely highlighting a
+                // slot. Wait for the actual game event after pressing the check.
+                Click(inventory.GetNodeOrNull<NConfirmButton>("AndroidMerchantConfirmButton"),
+                    pendingEntry is MerchantCardRemovalEntry ? "confirm_deck_service" : "confirm_purchase");
+                return;
+            }
+            DetachPurchase();
         }
-        var inventory = shop.Inventory;
         if (!inventory.IsOpen)
         {
             if (shopped) Click(shop.ProceedButton, "shop_proceed");
             return;
         }
         var back = UiHelper.FindFirst<NBackButton>(inventory);
-        if (!Ready(back)) return;
+        if (!Ready(back) || Journal.Now() < reopenAt) return;
         if (!shopped)
         {
-            shopped = true;
-            foreach (var slot in inventory.GetAllSlots())
+            NMerchantSlot? slot = request.shop switch
             {
-                if (slot is not NMerchantCard || !Ready(slot.Hitbox) || !slot.Entry.IsStocked || !slot.Entry.EnoughGold) continue;
+                "buy" => inventory.GetAllSlots().FirstOrDefault(s => s is NMerchantCard && Ready(s.Hitbox) &&
+                    s.Entry.IsStocked && s.Entry.EnoughGold),
+                "remove" or "preview-remove" => UiHelper.FindFirst<NMerchantCardRemoval>(inventory),
+                _ => null
+            };
+            if (slot != null && slot.Entry.IsStocked && slot.Entry.EnoughGold)
+            {
+                if (!Ready(slot.Hitbox)) return;
+                pendingEntry = slot.Entry;
+                pendingEntry.PurchaseCompleted += Purchased;
+                pendingEntry.PurchaseFailed += PurchaseFailed;
+                if (slot is NMerchantCardRemoval) WatchSelection();
+                log.Event(slot is NMerchantCardRemoval ? "open_deck_service" : "buy_card",
+                    $"gold={player.Gold} cost={slot.Entry.Cost}");
                 purchase = api.Purchase(slot);
-                log.Event("buy_card");
                 return;
             }
+            shopped = true;
+            log.Event("shop_skipped", request.shop == "leave" ? "leave" : "unavailable_or_unaffordable");
         }
         Click(back, "close_shop");
     }

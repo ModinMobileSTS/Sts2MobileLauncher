@@ -1,0 +1,13 @@
+{
+  "goal": "card-screens",
+  "character": "ironclad",
+  "seed": "1",
+  "record": "standard",
+  "cache": "isolated",
+  "mods": "none",
+  "renderer": "opengl_es3",
+  "display_refresh_rate_mode": "high",
+  "log_level": "info",
+  "performance_overlay_mode": "off",
+  "settings": {"fps_limit": 120, "vsync": "off", "skip_intro_logo": true}
+}

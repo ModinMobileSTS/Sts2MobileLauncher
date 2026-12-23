@@ -57,8 +57,10 @@ internal sealed partial class Driver : IDisposable
     {
         if (!Ready(button) || button == lastClick) return false;
         lastClick = button;
-        button!.ForceClick();
+        // A click can synchronously create or close a selection screen. Record
+        // the input first so the action timeline remains in device clock order.
         log.Event(action, detail);
+        button!.ForceClick();
         return true;
     }
 
@@ -171,10 +173,10 @@ internal sealed partial class Driver : IDisposable
             await Wait();
             if (outcome != null && Visible(game.MainMenu) && !game.Transition.InTransition)
             {
-                if (request.goal == "first-fight") throw new InvalidOperationException($"{outcome} before first fight checkpoint");
                 return outcome;
             }
             if (game.Transition.InTransition || Modal()) continue;
+            if (watchUntil != 0 && Journal.Now() > watchUntil) StopWatching();
             var stack = NOverlayStack.Instance;
             var top = stack?.ScreenCount > 0 ? stack.Peek() : null;
             if (top is NGameOverScreen summary)
@@ -203,11 +205,20 @@ internal sealed partial class Driver : IDisposable
             {
                 if (map.IsTraveling || !map.IsTravelEnabled || combat.IsInProgress || api.ChangingRooms?.Invoke(run) == true) continue;
                 log.Phase = "map";
-                if (wonFight && request.goal == "first-fight")
+                // Only stop after the room and any nested choice have closed.
+                // Reaching the requested floor or pressing a button isn't enough.
+                if (request.goal switch
+                    {
+                        "first-fight" => wonFight && log.Cards > 0,
+                        "floor" => log.Floor >= request.floor && room.RoomType != RoomType.Map,
+                        "first-shop" => purchased,
+                        "first-upgrade" => upgraded,
+                        "card-screens" => completedRewards >= 2 && previewedRemoval && removedCard,
+                        _ => false
+                    })
                 {
-                    if (log.Cards == 0) throw new InvalidOperationException("Combat ended without a confirmed manual play");
                     log.Event("map_ready");
-                    return "first_fight";
+                    return request.goal.Replace('-', '_');
                 }
                 Travel(map);
             }
@@ -240,6 +251,9 @@ internal sealed partial class Driver : IDisposable
     public void Dispose()
     {
         if (subscribed) combat.CombatWon -= Won;
+        subscribed = false;
+        StopWatching();
+        DetachPurchase();
         ClearPending();
     }
 }

@@ -22,6 +22,8 @@
 
 搭配本地兼容包和自编运行时，性能记录可区分托管分配、GC 暂停与延迟释放原生资源。扩大新生代也可能延长单次暂停，建议先做[同机 GC 对照](doc/build/adb-automation-debugging.md#gc-trials)。
 
+[真机自动游玩](doc/build/adb-automation-debugging.md#autoplay)支持整局、首战、商店购买、卡牌奖励和删牌、休息点锻造及指定楼层。使用专用双隔离配置，运行 `python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID --scenario tools/debug/scenarios/card-screens.json` 即可记录两类选牌界面的开关和耗时，收尾保留测试 APK。
+
 [双运行时版](doc/build/building-and-packaging.md#coreclr)默认使用 [CoreCLR 11.0.1](https://www.nuget.org/packages/Microsoft.NETCore.App.Runtime.android-arm64/11.0.1) 和 [MonoMod](https://github.com/MonoMod/MonoMod/tree/e7306f4986c01e86241603cd0ecd592c57cca6d1)。如遇旧版游戏或 MOD 不兼容，在「版本管理 → 启动配置 → 编辑」选择 **Mono 9**，下次启动游戏生效。无需重装、重复导入本体或搬迁存档。两套运行时共用 Godot 引擎，包含配套的 [.NET Android TLS 绑定](https://github.com/dotnet/runtime/tree/v11.0.1/src/native/libs/System.Security.Cryptography.Native.Android)。
 
 ## 应用截图

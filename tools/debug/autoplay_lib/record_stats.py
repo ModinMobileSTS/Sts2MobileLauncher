@@ -65,9 +65,62 @@ def system_stats(samples):
     return result
 
 
+class Coverage:
+    """Count observed UI, not attempted clicks. Pair ready and exit within one visit."""
+    def __init__(self):
+        self.rooms = Counter()
+        self.overlays = Counter()
+        self.actions = Counter()
+        self.selections = []
+        self.active = {}
+        self.last = None
+
+    def observe(self, row):
+        action, detail = row.get('action'), row.get('detail')
+        if not action:
+            return
+        self.last = action
+        self.actions[action] += 1
+        if action == 'room_entered' and detail:
+            self.rooms[detail] += 1
+        elif action == 'overlay' and detail:
+            self.overlays[detail] += 1
+        elif action == 'selection_enter':
+            self.active[detail] = dict(screen=detail, floor=row['floor'], enter_ns=row['elapsed_ns'])
+        elif action == 'selection_ready' and detail in self.active:
+            self.active[detail]['ready_ns'] = row['elapsed_ns']
+        elif action == 'selection_exit':
+            visit = self.active.pop(detail, None)
+            if visit and 'ready_ns' in visit:
+                visit['exit_ns'] = row['elapsed_ns']
+                visit['enter_to_ready_ms'] = round((visit['ready_ns'] - visit['enter_ns']) / 1e6, 3)
+                self.selections.append(visit)
+
+    def report(self):
+        return dict(rooms=self.rooms, overlays=self.overlays, actions=self.actions,
+                    selections=self.selections, last_action=self.last)
+
+
+def light_coverage(directory, run_id, errors):
+    coverage = Coverage()
+    path = directory / 'actions.jsonl'
+    if path.is_file():
+        try:
+            with path.open('rb') as stream:
+                for line in stream:
+                    row = json.loads(line)
+                    if row['run_id'] != run_id:
+                        raise ValueError('foreign action marker')
+                    coverage.observe(row)
+        except (ValueError, TypeError, KeyError) as exc:
+            errors.append(f'autoplay markers: {exc}')
+    return coverage.report()
+
+
 class _Timeline:
     """Frame windows are indexed by return time, not by number of progress messages."""
     def __init__(self):
+        self.coverage = Coverage()
         self.starts = []
         self.windows = []
         self.times = {}
@@ -83,6 +136,7 @@ class _Timeline:
                 if (row['run_id'] != run_id or type(when) is not int or not isinstance(phase, str)
                         or (self.starts and when < self.starts[-1])):
                     raise ValueError('foreign or out-of-order action marker')
+                self.coverage.observe(row)
                 if action in ('menu_ready', 'character_selected', 'room_entered'):
                     self.times.setdefault(action, when)
                 if action == 'combat_started':
@@ -276,6 +330,8 @@ def analyze(directory: Path, paths: list[Path], package: str, session: int | Non
             errors.append(f'{path.name}: {exc}')
     result = report.result()
     result.update(session_elapsed_ns=session, segments=len(paths))
+    if run_id:
+        result['coverage'] = timeline.coverage.report()
     if session:
         result.update(timeline.milestones(session))
     errors.extend(report.errors)

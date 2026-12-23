@@ -10,7 +10,9 @@ from .device import Device, DeviceError
 from .launcher import ConfigurationError, Launcher, RUNS, TX, identifier, read_result, restore
 from .recording import Recording, pull_latest
 
-TERMINAL = {'victory', 'defeat', 'first_fight', 'unsupported_api', 'failed', 'stalled'}
+CHECKPOINTS = {goal: goal.replace('-', '_') for goal in
+               ('first-fight', 'first-shop', 'first-upgrade', 'floor', 'card-screens')}
+TERMINAL = {'victory', 'defeat', 'unsupported_api', 'failed', 'stalled', *CHECKPOINTS.values()}
 LOGS = {'godot.log': 'files/instances/{profile}/logs/godot.log',
         'android-launch.log': 'files/instances/{profile}/logs/android-launch.log',
         'sts2.log': 'files/logs/sts2.log'}
@@ -148,7 +150,28 @@ def pull(device, directory, profile):
 
 
 def completed(status: str, goal: str) -> bool:
-    return status == 'first_fight' if goal == 'first-fight' else status in ('victory', 'defeat')
+    return status in ('victory', 'defeat') if goal == 'full' else CHECKPOINTS.get(goal) == status
+
+
+def checkpoint_met(args, result):
+    """Reject a partial marker file, e.g. after an interrupted final pull."""
+    if args.goal == 'full':
+        return True
+    coverage = result['stats'].get('coverage', {})
+    events = coverage.get('actions', {})
+    if coverage.get('last_action') != result['status'] or not events.get('map_ready'):
+        return False
+    if args.goal == 'floor':
+        return result['state']['floor'] >= args.floor
+    if args.goal == 'first-fight':
+        return bool(events.get('card_played') and events.get('combat_ended'))
+    if args.goal == 'first-shop':
+        return bool(events.get('purchase_completed'))
+    if args.goal == 'first-upgrade':
+        return bool(events.get('smith_completed'))
+    visits = [visit['screen'] for visit in coverage['selections']]
+    return (visits.count('NCardRewardSelectionScreen') >= 2 and visits.count('NDeckCardSelectScreen') >= 2
+            and events.get('removal_cancelled', 0) > 0 and events.get('purchase_completed', 0) > 0)
 
 
 def finish_capture(device, directory, args, recorder, result, before):
@@ -189,10 +212,12 @@ def trial(device, args, directory: Path, artifacts) -> dict:
         recorder = Recording(device, directory, run, args.record, args.run_timeout + args.startup_timeout)
         try:
             recorder.start()
-            dispatch = launcher.launch(version, args.character, seed, args.goal)
+            dispatch = launcher.launch(version, seed, args)
             result['prepare_ms'] = dispatch.get('prepare_elapsed_ms')
             result['pid'] = process_id(device)
             result['status'] = monitor(device, args, recorder, result) if result['pid'] else 'crashed'
+            if result['status'] in ('defeat', 'victory') and args.goal != 'full':
+                result['errors'].append(f'Game ended before reaching {args.goal} checkpoint')
         finally:
             finish_capture(device, directory, args, recorder, result, before)
     except KeyboardInterrupt:
@@ -225,6 +250,9 @@ def trial(device, args, directory: Path, artifacts) -> dict:
             if completed(result['status'], args.goal) and not result['stats'].get('complete'):
                 result['outcome'] = result['status']
                 result['status'] = 'recording_incomplete'
+            if completed(result['status'], args.goal) and not checkpoint_met(args, result):
+                result['errors'].append(f'Missing action evidence for {args.goal}')
+                result['status'] = 'checkpoint_incomplete'
             result['ok'] = completed(result['status'], args.goal) and not result['errors']
             write_json(directory / 'result.json', result)
     return result
@@ -239,6 +267,12 @@ def summarize(directory, results):
         row.update(character=state.get('character', r['character']), floor=state.get('floor'),
                    cards=state.get('cards_played'), error='; '.join(filter(None, [*r['errors'], state.get('error'),
                                                                                  r['stats'].get('error')])))
+        coverage = r['stats'].get('coverage', {})
+        actions = coverage.get('actions', {})
+        selections = [visit['screen'] for visit in coverage.get('selections', [])]
+        row.update(goal=r.get('goal'), fights=actions.get('combat_ended', 0), purchases=actions.get('purchase_completed', 0),
+                   upgrades=actions.get('smith_completed', 0), reward_selections=selections.count('NCardRewardSelectionScreen'),
+                   deck_selections=selections.count('NDeckCardSelectScreen'))
         row.update({key: r['stats'].get(key) for key in fields})
         rows.append(row)
     write_json(directory / 'summary.json', {'completed': sum(r['ok'] for r in results), 'runs': rows})

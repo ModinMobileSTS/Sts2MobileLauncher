@@ -1,4 +1,5 @@
 """Drive the existing token-authorized DebugAutomationActivity, not screen coordinates."""
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -73,8 +74,8 @@ def choose_mods(status: dict, mode: str, only: list[str], enable: list[str], dis
     return (wanted | enabled | {BOT}) - disabled
 
 
-def sandbox(device: Device, action: str, profile: str, run: str, cache='repeat') -> str:
-    cmd = shlex.join(['sh', '-s', '--', action, identifier(profile), identifier(run), cache])
+def sandbox(device: Device, action: str, profile: str, run: str, option='repeat') -> str:
+    cmd = shlex.join(['sh', '-s', '--', action, identifier(profile), identifier(run), option])
     return device.private(cmd, data=SANDBOX.read_bytes(), timeout=120)
 
 
@@ -156,10 +157,12 @@ class Launcher:
         self.started = True  # even a disconnect during begin requires journal recovery
         sandbox(d, 'begin', self.profile, self.run, cache)
         write_private(d, 'files/automation/token.txt', secrets.token_hex(24).encode())
+        hashes = []
         for artifact in artifacts:
-            write_private(d, f'{TX}/mod/{artifact.name}', artifact.read_bytes())
-        target = f'files/instances/{self.profile}/mods/{BOT}'
-        d.private(f'test ! -e {target} && mv {TX}/mod {target}')
+            data = artifact.read_bytes()
+            hashes.append(hashlib.sha256(data).hexdigest())
+            write_private(d, f'{TX}/mod/{artifact.name}', data)
+        sandbox(d, 'publish', self.profile, self.run, ':'.join(hashes))
 
     def command(self, command: str, request: str, **extras) -> dict:
         run_id = self.run + request
@@ -239,10 +242,11 @@ class Launcher:
         (directory / 'launcher.json').write_text(json.dumps(effective, indent=2, ensure_ascii=False))
         return version
 
-    def launch(self, version: str, character: str, seed: str, goal: str) -> dict:
+    def launch(self, version: str, seed: str, args) -> dict:
         now = int(self.device.shell('date +%s'))
         arm = dict(run_id=self.run, profile_id=self.profile, package=self.device.package, payload_version=version,
-                   character=character, seed=seed, goal=goal, expires_unix=now + self.timeout)
+                   character=args.character, seed=seed, goal=args.goal, floor=args.floor or 0,
+                   shop=args.shop, rest=args.rest, reward=args.reward, expires_unix=now + self.timeout)
         write_private(self.device, ARM, json.dumps(arm).encode())
         result = self.command('launch', '', launch='true', prepare='true')
         if result.get('started_activity') != 'GodotApp' or not result.get('launch_prepared'):

@@ -2,6 +2,7 @@ using Godot;
 using MegaCrit.Sts2.Core.AutoSlay.Handlers;
 using MegaCrit.Sts2.Core.AutoSlay.Handlers.Screens;
 using MegaCrit.Sts2.Core.AutoSlay.Helpers;
+using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
@@ -26,6 +27,39 @@ internal sealed partial class Driver
     private readonly HashSet<NRewardButton> claimed = [];
     private readonly HashSet<Node> selected = [];
     private IOverlayScreen? previous;
+    private int completedRewards;
+    private long watchUntil;
+
+    // Observe only while a requested choice is opening. Polling the overlay
+    // stack alone timestamps the next tick, long after the expensive _Ready.
+    private void WatchSelection()
+    {
+        if (watchUntil != 0) return;
+        watchUntil = Journal.Now() + 5_000_000_000;
+        game.GetTree().NodeAdded += SelectionAdded;
+    }
+
+    private void StopWatching()
+    {
+        if (watchUntil == 0) return;
+        game.GetTree().NodeAdded -= SelectionAdded;
+        watchUntil = 0;
+    }
+
+    private void SelectionAdded(Node node)
+    {
+        if (node is not (NDeckCardSelectScreen or NCardRewardSelectionScreen or NDeckUpgradeSelectScreen)) return;
+        StopWatching();
+        string kind = node.GetType().Name;
+        log.Event("selection_enter", kind, advance: false);
+        node.Ready += () => { if (subscribed) log.Event("selection_ready", kind, advance: false); };
+        node.TreeExited += () =>
+        {
+            if (!subscribed) return;
+            log.Event("selection_exit", kind, advance: false);
+            if (node is NCardRewardSelectionScreen && ReferenceEquals(previous, node) && selected.Count != 0) completedRewards++;
+        };
+    }
 
     private async Task Overlay(IOverlayScreen screen)
     {
@@ -50,7 +84,9 @@ internal sealed partial class Driver
                 // and enable a separate confirm button, also for in-combat choices.
                 if (selected.Count == 0)
                 {
-                    var card = UiHelper.FindAll<NCardHolder>(node).FirstOrDefault(h => Visible(h) && h.CardModel != null);
+                    var cards = UiHelper.FindAll<NCardHolder>(node);
+                    static bool Available(NCardHolder h) => Visible(h) && h.CardModel != null;
+                    var card = request.reward == "last" ? cards.LastOrDefault(Available) : cards.FirstOrDefault(Available);
                     if (card == null) return;
                     selected.Add(card);
                     log.Event("select_card", card.CardModel!.Id.Entry);
@@ -58,6 +94,9 @@ internal sealed partial class Driver
                 }
                 else
                     Click(node.GetNodeOrNull<NConfirmButton>("AndroidMobileConfirm"), "confirm_card");
+                return;
+            case NDeckCardSelectScreen deck when pendingEntry is MerchantCardRemovalEntry:
+                MerchantChoice(deck);
                 return;
             case NRewardsScreen rewards:
                 Rewards(rewards);
@@ -112,6 +151,30 @@ internal sealed partial class Driver
         throw new NotSupportedException($"Unhandled overlay: {screen.GetType().Name}");
     }
 
+    private void MerchantChoice(NDeckCardSelectScreen deck)
+    {
+        var preview = deck.GetNodeOrNull<Control>("%PreviewContainer");
+        if (Visible(preview))
+        {
+            if (request.shop == "preview-remove" && !previewedRemoval)
+                Click(preview!.GetNodeOrNull<NBackButton>("%PreviewCancel"), "deck_cancel_preview");
+            else
+                confirmingRemoval |= Click(preview!.GetNodeOrNull<NConfirmButton>("%PreviewConfirm"), "deck_confirm_preview");
+            return;
+        }
+        if (selected.Count > 0)
+        {
+            if (!confirmingRemoval) cancellingRemoval |= Click(deck.GetNodeOrNull<NBackButton>("%Close"), "deck_cancel_service");
+            return;
+        }
+        var grid = UiHelper.FindFirst<NCardGrid>(deck);
+        var holder = grid?.CurrentlyDisplayedCardHolders.FirstOrDefault(c => Visible(c) && c.CardNode != null && Ready(c.Hitbox));
+        if (holder == null) return;
+        selected.Add(holder);
+        log.Event("deck_select", holder.CardModel?.Id.Entry);
+        grid!.EmitSignal(NCardGrid.SignalName.HolderPressed, holder);
+    }
+
     private void Rewards(NRewardsScreen screen)
     {
         foreach (var button in UiHelper.FindAll<NRewardButton>(screen))
@@ -120,6 +183,11 @@ internal sealed partial class Driver
             if (reward is PotionReward && !player.HasOpenPotionSlots) continue;
             if (!button.IsEnabled) return; // claim still in flight, potentially opening a child overlay
             if (claimed.Contains(button)) continue;
+            if (reward.GetType().Name == "CardReward" && button != lastClick)
+            {
+                log.Event("open_reward_selection");
+                WatchSelection();
+            }
             if (Click(button, "take_reward", reward.GetType().Name)) claimed.Add(button);
             return;
         }

@@ -10,7 +10,7 @@ import threading
 import time
 
 from .device import Device, DeviceError
-from .record_stats import Intervals, analyze, system_stats
+from .record_stats import Intervals, analyze, light_coverage, system_stats
 
 
 _RECORDS = 'files/performance-records'
@@ -303,6 +303,7 @@ class Recording:
         failure = None
         if self.light:
             stats = self.light.finish(errors)
+            stats['coverage'] = light_coverage(self.directory, self.run_id, errors)
             if isinstance(self.light.failure, DeviceError):
                 failure = self.light.failure
         else:

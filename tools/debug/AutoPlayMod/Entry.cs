@@ -66,7 +66,7 @@ public static class Entry
 }
 
 internal sealed record Request(string run_id, string package, string profile_id, string payload_version,
-    string character, string seed, long expires_unix, string goal)
+    string character, string seed, long expires_unix, string goal, int floor, string shop, string rest, string reward)
 {
     internal static void RequireId(string id)
     {
@@ -86,7 +86,9 @@ internal sealed record Request(string run_id, string package, string profile_id,
         RequireId(profile_id);
         RequireId(package);
         if (DateTimeOffset.UtcNow.ToUnixTimeSeconds() >= expires_unix) throw new InvalidDataException("Expired request");
-        if (goal is not ("full" or "first-fight") || string.IsNullOrWhiteSpace(character) ||
+        if (goal is not ("full" or "first-fight" or "floor" or "card-screens" or "first-shop" or "first-upgrade") ||
+            (goal == "floor" ? floor <= 0 : floor != 0) || shop is not ("buy" or "leave" or "remove" or "preview-remove") ||
+            rest is not ("heal" or "smith") || reward is not ("first" or "last") || string.IsNullOrWhiteSpace(character) ||
             seed is not { Length: >= 1 and <= 13 } || seed.Any(c => !char.IsAsciiLetterUpper(c) && !char.IsAsciiDigit(c)))
             throw new InvalidDataException("Invalid goal, character or seed");
         if (!(home.StartsWith("/data/user/", StringComparison.Ordinal) || home.StartsWith("/data/data/", StringComparison.Ordinal)) ||
