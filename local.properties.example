@@ -27,7 +27,8 @@ android.release_keystore_alias=androiddebugkey
 runtime.mono_memory_stats_fix=0
 # Optional directory containing the matching FMOD 2.03.06 Android arm64 engine + Godot bridge.
 # Defaults to arm64/ beside STS2_FMOD_PLUGIN_AAR; env override: STS2_FMOD_ANDROID_LIBS_DIR.
-# runtime.fmod_android_libs_dir=/path/to/fmod/android/arm64
+# After tools/android/native/build-fmod.sh, select the pinned 16 KiB set with:
+# runtime.fmod_android_libs_dir=local-inputs/fmod-16k/arm64
 
 # Default fallback uses the current v0.115.0 public-beta reference. Older flavors
 # remain selectable, including original-v0.114.0 and original-v0.113.0.

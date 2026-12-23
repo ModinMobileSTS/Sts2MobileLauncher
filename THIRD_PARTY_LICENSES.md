@@ -36,6 +36,7 @@
 | Spine Runtimes / spine-godot 4.2 | 独立 Spine 预览按公开原生 API 构造；`port-mod/tests/SpineWarmup.Tests` 另行使用官方 Godot 4.5.1 Linux GDExtension 与手写 skeleton/atlas、运行时生成纹理做真实渲染回归，不复制商业角色数据，也不新增 APK 依赖。 | [Spine Runtimes License Agreement](https://esotericsoftware.com/spine-runtimes-license)（2025-04-05）；[上游源码及许可](https://github.com/EsotericSoftware/spine-runtimes/tree/4.2)。不是 MIT：集成/分发须符合 Spine Editor License §2，或按 Runtime License 的另一条款由每名产品用户持有 Editor license，并随分发保留许可及版权；不能将可公开下载视为已获再分发授权。本次不提交原生库；已有 APK runtime 的 Spine 组件仍须按实际来源单独审计。 |
 | Material Symbols Rounded | `android/res/font/material_symbols_rounded.ttf` 作为离线生成输入；`tools/android/generate-material-symbol-vectors.py` 从字体导出 `android/res/drawable/ic_ms_*.xml` 官方轮廓 vector，Java 侧 `MaterialSymbols` 运行时加载这些 vector 统一启动器 MD3 图标。 | Google Fonts / Material Symbols，Apache-2.0；生成的 vector 资源仍按该来源审计。 |
 | FMOD Android engine + Godot plugin | 来自 [Utopia-rise/fmod-gdextension 6.1.0-4.5.0](https://github.com/utopia-rise/fmod-gdextension/releases/tag/6.1.0-4.5.0) 的 `addons.zip`。构建时同步 FMOD 2.03.06 core/Studio、Godot 原生桥和插件 AAR 到 Git 忽略的 `android/libs/`，并校验原生三件套的 SHA-256；见 [FMOD Android 构建输入](doc/build/building-and-packaging.md#44-fmod-android-构建输入)。 | FMOD 自身许可及 Godot 插件上游许可分别适用；本仓库不提交 AAR/原生库，正式分发前仍须确认再分发授权。 |
+| 可选 [16 KiB FMOD 桥](doc/build/building-and-packaging.md#fmod-16k) | [fmod-gdextension](https://github.com/utopia-rise/fmod-gdextension/tree/fda1f89a08c0048ed313b333f90b7a7258ce2e61) 与 [godot-cpp](https://github.com/godotengine/godot-cpp/tree/e83fd0904c13356ed1d4c3d09f8bb9132bdc6b77)，编译时仅从 [FMOD 官方集成仓库](https://github.com/fmod/fmod-for-unreal/tree/716995c9b06c664871de311141af8658661ee9b8/FMODStudio/Source/FMODStudio/Public/FMOD) 取 2.03.06 公共头文件，不链接 Unreal。 | 三个仓库的 MIT 声明随 APK 分发；头文件保留 Firelight Technologies 版权，FMOD 商业运行库许可独立适用。 |
 | .NET / Godot Mono runtime 与 crypto native jar | 通过 `.env` / `tools/android/sync-runtime-from-references.sh` 同步到 `android/assets/dotnet_bcl/` 等 gitignored 路径。 | .NET / Godot / 上游组件各自许可证；发布包前审计实际打入 APK 的文件。 |
 | Android compatibility pack zips | 构建时生成到 `android/assets/compat_packs/*.zip`，APK 打包阶段作为 assets 安装源。 | 生成产物不再由 git 跟踪；从 `port-mod` 分支源码重新构建。 |
 
@@ -62,7 +63,7 @@
 | Bouncy Castle (`bcprov-jdk18on`) | JavaSteam 加密及启动器官方兼容包 Ed25519 验签。 | Bouncy Castle License / MIT-style |
 | SLF4J NOP | 日志 facade no-op backend。 | MIT |
 | XZ for Java | Steam VZip/LZMA chunk 解压。 | Public Domain / 0BSD-style upstream notice |
-| zstd Android Prefab (`com.fpliu.ndk.pkg.prefab.android.21:zstd`) | Steam VZstd depot chunk JNI/native 解压。 | zstd upstream BSD-3-Clause / package metadata |
+| zstd Android Prefab (`com.fpliu.ndk.pkg.prefab.android.21:zstd`) | Steam VZstd depot chunk JNI 静态链接 1.5.2。 | [BSD-3-Clause](https://github.com/facebook/zstd/blob/v1.5.2/LICENSE)；APK 附 `assets/native-licenses/zstd.txt`。 |
 | MTDataFilesProvider (`com.github.L-JINBIN:MTDataFilesProvider`) | debug/dev/release 文件访问 provider 依赖。 | 上游未检测到标准 license；发布前应单独确认。 |
 | libarchive-android `1.1.6` / libarchive | `ArchiveExtractor` 的非 ZIP 本体/MOD 归档读取。 | Android wrapper 以 Apache-2.0 发布；AAR 内置 libarchive 及其压缩组件，分别受 libarchive BSD-2-Clause/组件自带许可与 notices 约束（含 zlib、bzip2、XZ/liblzma、LZ4、zstd、Mbed TLS）；发布前审计实际 AAR 的完整 notices。 |
 | Zip4j (`net.lingala.zip4j:zip4j:2.12.0`) | 本地 ZIP 导入、加密检测和 ZipCrypto/AES 解密。 | Apache-2.0；<https://github.com/srikanth-lingala/zip4j> |
