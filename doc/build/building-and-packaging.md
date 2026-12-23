@@ -230,6 +230,8 @@ tools/package/build_importer_apk.sh
 
 日志 `Android CoreCLR: GodotSharp initialized, compat=true` 表示已完成宿主及兼容入口调用，不代表每个 MOD 已通过验证。建议使用相同配置和存档对照首战、选牌、切后台、保存后重进。打开「性能记录」时，`coreclr_samples` 与 `samples` 按行对齐：渲染线程累计 JIT 纳秒、累计编译方法数、进程累计 GC 暂停纳秒、Gen2 次数。只对连续有效样本取差，不把采样区间的累计差当作原生独占阶段；缺行不代表零耗时。Mono 专属代码预热、SGen 参数、暂停事件和终结线程优化不适用。
 
+若启动即退出，请导出实例的 `godot.log` 和启动器 `sts2.log`。按 `nativeLibraryDir`、`libclrjit.so`、`coreclr_initialize rc=`、`GodotSharp initialized` 查找最后成功的阶段。原生库加载失败不需要重新导入游戏，也不需要额外授予文件管理权限。
+
 ### 4.1 实验性 Mono 内存总量修复（默认关闭）
 
 部分 MOD（例如 Combat Solver）使用 `GC.GetGCMemoryInfo()` 计算内存条。当前 Ekyso 定制 Mono 9.0.7.0 的 `mono_determine_physical_ram_size()` 最终以空闲页计算总量，可能把启动时空闲内存误报为 GC 可用总量。匹配该定制运行库的完整源码/构建配置尚未获得，因此这里不是源码重建，而是经明确授权的最小二进制实验修复。

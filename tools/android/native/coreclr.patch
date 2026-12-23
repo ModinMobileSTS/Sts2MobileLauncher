@@ -1,8 +1,34 @@
+diff --git a/main/main.cpp b/main/main.cpp
+index 780b144..7703f29 100644
+--- a/main/main.cpp
++++ b/main/main.cpp
+@@ -142,6 +142,8 @@
+ 
+ #if defined(MODULE_MONO_ENABLED) && defined(TOOLS_ENABLED)
+ #include "modules/mono/editor/bindings_generator.h"
++#elif defined(MODULE_MONO_ENABLED) && defined(ANDROID_ENABLED)
++#include "modules/mono/mono_gd/gd_mono.h"
+ #endif
+ 
+ #ifdef MODULE_GDSCRIPT_ENABLED
+@@ -3709,6 +3711,12 @@ Error Main::setup2(bool p_show_boot_logo) {
+ 
+ 	// This loads global classes, so it must happen before custom loaders and savers are registered
+ 	ScriptServer::init_languages();
++#if defined(MODULE_MONO_ENABLED) && defined(ANDROID_ENABLED) && !defined(TOOLS_ENABLED)
++	// A running VM alone isn't enough: loading resources invokes GodotSharp callbacks.
++	GDMono *mono = GDMono::get_singleton();
++	ERR_FAIL_COND_V_MSG(mono && mono->should_initialize() && !mono->is_initialized(), ERR_SCRIPT_FAILED,
++			"Android CoreCLR: GodotSharp startup failed; stopping before loading project resources.");
++#endif
+ 
+ #if TOOLS_ENABLED
+ 
 diff --git a/modules/mono/mono_gd/gd_mono.cpp b/modules/mono/mono_gd/gd_mono.cpp
-index 2c2dd21..b90c18e 100644
+index 2c2dd21..7966c3e 100644
 --- a/modules/mono/mono_gd/gd_mono.cpp
 +++ b/modules/mono/mono_gd/gd_mono.cpp
-@@ -54,19 +54,21 @@
+@@ -54,19 +54,24 @@
  #include <dlfcn.h>
  #endif
  
@@ -12,8 +38,11 @@ index 2c2dd21..b90c18e 100644
 -#endif
 +#if defined(ANDROID_ENABLED) && !defined(TOOLS_ENABLED)
 +#include <android/log.h>
++#include <cerrno>
++#include <cstdlib>
 +#include <cstring>
 +#include <iterator>
++#include <unistd.h>
  #endif
  
  GDMono *GDMono::singleton = nullptr;
@@ -28,7 +57,7 @@ index 2c2dd21..b90c18e 100644
  
  #ifndef TOOLS_ENABLED
  typedef int(CORECLR_DELEGATE_CALLTYPE *coreclr_create_delegate_fn)(void *hostHandle, unsigned int domainId, const char *entryPointAssemblyName, const char *entryPointTypeName, const char *entryPointMethodName, void **delegate);
-@@ -76,15 +78,6 @@ coreclr_create_delegate_fn coreclr_create_delegate = nullptr;
+@@ -76,15 +81,6 @@ coreclr_create_delegate_fn coreclr_create_delegate = nullptr;
  coreclr_initialize_fn coreclr_initialize = nullptr;
  
  #ifdef ANDROID_ENABLED
@@ -44,7 +73,7 @@ index 2c2dd21..b90c18e 100644
  using CompatApply = void (*)();
  CompatApply compat_apply = nullptr;
  using CompatBootstrap = int32_t (*)(void *, GDMonoCache::ManagedCallbacks *, const void **, int32_t);
-@@ -92,6 +85,7 @@ CompatBootstrap compat_bootstrap = nullptr;
+@@ -92,6 +88,7 @@ CompatBootstrap compat_bootstrap = nullptr;
  #endif
  #endif
  
@@ -52,7 +81,7 @@ index 2c2dd21..b90c18e 100644
  #ifdef _WIN32
  static_assert(sizeof(char_t) == sizeof(char16_t));
  using HostFxrCharString = Char16String;
-@@ -214,33 +208,6 @@ String find_hostfxr() {
+@@ -214,33 +211,6 @@ String find_hostfxr() {
  }
  
  #ifndef TOOLS_ENABLED
@@ -86,14 +115,14 @@ index 2c2dd21..b90c18e 100644
  String find_coreclr() {
  #if defined(WINDOWS_ENABLED)
  	String probe_path = GodotSharpDirs::get_api_assemblies_dir()
-@@ -302,24 +269,18 @@ bool load_hostfxr(void *&r_hostfxr_dll_handle) {
+@@ -302,30 +272,45 @@ bool load_hostfxr(void *&r_hostfxr_dll_handle) {
  			hostfxr_get_runtime_delegate &&
  			hostfxr_close);
  }
 +#endif
  
  #ifndef TOOLS_ENABLED
- bool load_coreclr(void *&r_coreclr_dll_handle) {
+-bool load_coreclr(void *&r_coreclr_dll_handle) {
 -	String coreclr_path = find_coreclr();
 -
 -	bool is_monovm = false;
@@ -101,32 +130,56 @@ index 2c2dd21..b90c18e 100644
 -		// Fallback to MonoVM (should have the same API as CoreCLR).
 -		coreclr_path = find_monosgen();
 -		is_monovm = true;
--	}
--
++#ifdef ANDROID_ENABLED
++// Android's nativeLibraryDir is outside Godot's storage scopes. Check the
++// installed image with Bionic, never FileAccess or a writable publish path.
++static void *open_android_runtime_image(const char *p_path, const char *&r_error) {
++	if (access(p_path, R_OK) != 0) {
++		r_error = strerror(errno);
++		return nullptr;
+ 	}
++	void *handle = dlopen(p_path, RTLD_NOW | RTLD_LOCAL);
++	r_error = handle ? nullptr : dlerror();
++	return handle;
++}
+ 
 -	if (coreclr_path.is_empty()) {
 -		return false;
 -	}
--
++static String android_native_dir;
++#endif
+ 
 -	const String coreclr_name = is_monovm ? "monosgen" : "coreclr";
 -	print_verbose("Found " + coreclr_name + ": " + coreclr_path);
++bool load_coreclr(void *&r_coreclr_dll_handle) {
 +#ifdef ANDROID_ENABLED
-+	// Android's app linker namespace owns the extracted runtime. Never look
-+	// for executable native code in the writable managed publish directory.
-+	const String coreclr_path = "libcoreclr.so";
++	const char *native_dir = getenv("STS2_CORECLR_NATIVE_DIR");
++	ERR_FAIL_COND_V_MSG(!native_dir || native_dir[0] != '/', false, "Android CoreCLR: no absolute nativeLibraryDir.");
++	android_native_dir = String::utf8(native_dir);
++	const String coreclr_path = android_native_dir.path_join("libcoreclr.so");
++	const char *error = nullptr;
++	r_coreclr_dll_handle = open_android_runtime_image(coreclr_path.utf8().get_data(), error);
++	ERR_FAIL_NULL_V_MSG(r_coreclr_dll_handle, false, vformat("Android CoreCLR: cannot load %s: %s", coreclr_path, error));
++	Error err;
 +#else
 +	const String coreclr_path = find_coreclr();
 +	ERR_FAIL_COND_V(coreclr_path.is_empty(), false);
-+#endif
  
  	Error err = OS::get_singleton()->open_dynamic_library(coreclr_path, r_coreclr_dll_handle);
  
-@@ -340,33 +301,12 @@ bool load_coreclr(void *&r_coreclr_dll_handle) {
+ 	if (err != OK) {
+ 		return false;
+ 	}
++#endif
+ 
+ 	void *lib = r_coreclr_dll_handle;
+ 
+@@ -340,33 +325,12 @@ bool load_coreclr(void *&r_coreclr_dll_handle) {
  	coreclr_create_delegate = (coreclr_create_delegate_fn)symbol;
  
  #ifdef ANDROID_ENABLED
 -	err = OS::get_singleton()->get_dynamic_library_symbol_handle(lib, "mono_install_assembly_preload_hook", symbol);
-+	err = OS::get_singleton()->get_dynamic_library_symbol_handle(lib, "coreclr_set_error_writer", symbol);
- 	ERR_FAIL_COND_V(err != OK, false);
+-	ERR_FAIL_COND_V(err != OK, false);
 -	mono_install_assembly_preload_hook = (mono_install_assembly_preload_hook_fn)symbol;
 -
 -	err = OS::get_singleton()->get_dynamic_library_symbol_handle(lib, "mono_assembly_name_get_name", symbol);
@@ -142,7 +195,8 @@ index 2c2dd21..b90c18e 100644
 -	mono_assembly_open = (mono_assembly_open_fn)symbol;
 -
 -	err = OS::get_singleton()->get_dynamic_library_symbol_handle(lib, "mono_image_open_from_data_with_name", symbol);
--	ERR_FAIL_COND_V(err != OK, false);
++	err = OS::get_singleton()->get_dynamic_library_symbol_handle(lib, "coreclr_set_error_writer", symbol);
+ 	ERR_FAIL_COND_V(err != OK, false);
 -	mono_image_open_from_data_with_name = (mono_image_open_from_data_with_name_fn)symbol;
 -
 -	err = OS::get_singleton()->get_dynamic_library_symbol_handle(lib, "mono_assembly_load_from_full", symbol);
@@ -159,7 +213,7 @@ index 2c2dd21..b90c18e 100644
  #endif
  
  	return (coreclr_initialize &&
-@@ -395,7 +335,7 @@ load_assembly_and_get_function_pointer_fn initialize_hostfxr_for_config(const ch
+@@ -395,7 +359,7 @@ load_assembly_and_get_function_pointer_fn initialize_hostfxr_for_config(const ch
  
  	return (load_assembly_and_get_function_pointer_fn)load_assembly_and_get_function_pointer;
  }
@@ -168,7 +222,7 @@ index 2c2dd21..b90c18e 100644
  load_assembly_and_get_function_pointer_fn initialize_hostfxr_self_contained(
  		const char_t *p_main_assembly_path) {
  	hostfxr_handle cxt = nullptr;
-@@ -474,7 +414,7 @@ godot_plugins_initialize_fn initialize_hostfxr_and_godot_plugins(bool &r_runtime
+@@ -474,7 +438,7 @@ godot_plugins_initialize_fn initialize_hostfxr_and_godot_plugins(bool &r_runtime
  
  	return godot_plugins_initialize;
  }
@@ -177,7 +231,7 @@ index 2c2dd21..b90c18e 100644
  godot_plugins_initialize_fn initialize_hostfxr_and_godot_plugins(bool &r_runtime_initialized) {
  	godot_plugins_initialize_fn godot_plugins_initialize = nullptr;
  
-@@ -535,38 +475,95 @@ godot_plugins_initialize_fn try_load_native_aot_library(void *&r_aot_dll_handle)
+@@ -535,38 +499,103 @@ godot_plugins_initialize_fn try_load_native_aot_library(void *&r_aot_dll_handle)
  
  #ifndef TOOLS_ENABLED
  #ifdef ANDROID_ENABLED
@@ -232,9 +286,16 @@ index 2c2dd21..b90c18e 100644
 +	// CoreCLR loads libclrjit alongside its own image, independently of the
 +	// managed P/Invoke search path. Both must be extracted into nativeLibraryDir.
 +	Dl_info info{};
-+	ERR_FAIL_COND_V(!dladdr(reinterpret_cast<void *>(coreclr_initialize), &info) || !info.dli_fname, false);
-+	const String native_dir = String::utf8(info.dli_fname).get_base_dir();
-+	ERR_FAIL_COND_V_MSG(!native_dir.is_absolute_path() || !FileAccess::exists(native_dir.path_join("libclrjit.so")), false, "CoreCLR requires an extracted sibling libclrjit.so.");
++	const bool resolved = dladdr(reinterpret_cast<void *>(coreclr_initialize), &info) && info.dli_fname;
++	const String &native_dir = android_native_dir;
++	const String jit_path = native_dir.path_join("libclrjit.so");
++	print_line("Android CoreCLR: nativeLibraryDir=", native_dir, " dladdr=", resolved ? info.dli_fname : "<unknown>", " JIT=", jit_path);
++	// Keep this reference for the VM lifetime, just like libcoreclr itself.
++	const char *error = nullptr;
++	void *jit = open_android_runtime_image(jit_path.utf8().get_data(), error);
++	ERR_FAIL_NULL_V_MSG(jit, false, vformat("Android CoreCLR: cannot load %s: %s", jit_path, error));
++	ERR_FAIL_NULL_V_MSG(dlsym(jit, "getJit"), false, vformat("Android CoreCLR: missing getJit in %s: %s", jit_path, dlerror()));
++	print_line("Android CoreCLR: libclrjit.so readable, loaded and getJit resolved.");
 +	ERR_FAIL_COND_V_MSG(!FileAccess::exists(p_publish.path_join("System.Private.CoreLib.dll")), false, "Missing published CoreLib.");
 +
 +	PackedStringArray assemblies;
@@ -298,12 +359,13 @@ index 2c2dd21..b90c18e 100644
 +	};
 +	static_assert(std::size(keys) == std::size(values));
 +	const int rc = coreclr_initialize(executable.get_data(), paths.entry.get_data(), std::size(keys), keys, values, r_handle, r_domain_id);
++	print_line("Android CoreCLR: coreclr_initialize rc=", rc, " domain=", *r_domain_id);
 +	ERR_FAIL_COND_V_MSG(rc != 0 || !*r_handle, false, "Android CoreCLR initialization failed: " + itos(rc));
 +	return true;
  }
  
  bool bootstrap_without_project(void *p_handle, GDMonoCache::ManagedCallbacks *p_callbacks, const void **p_funcs, int32_t p_size) {
-@@ -579,27 +576,31 @@ godot_plugins_initialize_fn initialize_coreclr_and_godot_plugins(bool &r_runtime
+@@ -579,40 +608,44 @@ godot_plugins_initialize_fn initialize_coreclr_and_godot_plugins(bool &r_runtime
  
  	String assembly_name = Path::get_csharp_project_name();
  
@@ -338,13 +400,15 @@ index 2c2dd21..b90c18e 100644
 +	// its own GodotSharp resolver and registers scripts before Apply runs.
 +	if (has_compat) {
  		rc = coreclr_create_delegate(coreclr_handle, domain_id, "STS2Mobile", "STS2Mobile.ModEntry", "Apply", (void **)&compat_apply);
- 		ERR_FAIL_COND_V_MSG(rc != 0 || !compat_apply, nullptr, "Could not bind mobile compatibility entry point.");
+-		ERR_FAIL_COND_V_MSG(rc != 0 || !compat_apply, nullptr, "Could not bind mobile compatibility entry point.");
 -		if (!FileAccess::exists(publish.path_join(assembly_name + ".dll"))) {
++		ERR_FAIL_COND_V_MSG(rc != 0 || !compat_apply, nullptr, "Could not bind mobile compatibility entry point: " + itos(rc));
 +		if (!has_project) {
  			rc = coreclr_create_delegate(coreclr_handle, domain_id, "STS2Mobile", "STS2Mobile.ModEntry", "InitializeGodotSharp", (void **)&compat_bootstrap);
- 			ERR_FAIL_COND_V_MSG(rc != 0 || !compat_bootstrap, nullptr, "Could not bind mobile bootstrap.");
+-			ERR_FAIL_COND_V_MSG(rc != 0 || !compat_bootstrap, nullptr, "Could not bind mobile bootstrap.");
++			ERR_FAIL_COND_V_MSG(rc != 0 || !compat_bootstrap, nullptr, "Could not bind mobile bootstrap: " + itos(rc));
  			return &bootstrap_without_project;
-@@ -607,12 +608,12 @@ godot_plugins_initialize_fn initialize_coreclr_and_godot_plugins(bool &r_runtime
+ 		}
  	}
  #endif
  
@@ -359,7 +423,7 @@ index 2c2dd21..b90c18e 100644
  
  	return godot_plugins_initialize;
  }
-@@ -661,6 +662,11 @@ void GDMono::initialize() {
+@@ -661,6 +694,11 @@ void GDMono::initialize() {
  	}
  #endif
  
@@ -371,7 +435,7 @@ index 2c2dd21..b90c18e 100644
  	if (load_hostfxr(hostfxr_dll_handle)) {
  		godot_plugins_initialize = initialize_hostfxr_and_godot_plugins(runtime_initialized);
  		ERR_FAIL_NULL(godot_plugins_initialize);
-@@ -687,6 +693,7 @@ void GDMono::initialize() {
+@@ -687,6 +725,7 @@ void GDMono::initialize() {
  #endif
  	}
  
@@ -379,19 +443,19 @@ index 2c2dd21..b90c18e 100644
  	int32_t interop_funcs_size = 0;
  	const void **interop_funcs = godotsharp::get_runtime_interop_funcs(interop_funcs_size);
  
-@@ -694,7 +701,10 @@ void GDMono::initialize() {
+@@ -694,7 +733,10 @@ void GDMono::initialize() {
  
  	void *godot_dll_handle = nullptr;
  
 -#if defined(UNIX_ENABLED) && !defined(MACOS_ENABLED) && !defined(APPLE_EMBEDDED_ENABLED)
 +#if defined(ANDROID_ENABLED) && !defined(TOOLS_ENABLED)
 +	godot_dll_handle = dlopen("libgodot_android.so", RTLD_NOW);
-+	ERR_FAIL_NULL_MSG(godot_dll_handle, "Could not obtain the Android Godot library handle.");
++	ERR_FAIL_NULL_MSG(godot_dll_handle, vformat("Could not obtain the Android Godot library handle: %s", dlerror()));
 +#elif defined(UNIX_ENABLED) && !defined(MACOS_ENABLED) && !defined(APPLE_EMBEDDED_ENABLED)
  	// Managed code can access it on its own on other platforms
  	godot_dll_handle = dlopen(nullptr, RTLD_NOW);
  #endif
-@@ -724,7 +734,7 @@ void GDMono::initialize() {
+@@ -724,7 +766,7 @@ void GDMono::initialize() {
  	if (compat_apply) {
  		compat_apply();
  	}
@@ -400,7 +464,7 @@ index 2c2dd21..b90c18e 100644
  #endif
  
  #ifdef TOOLS_ENABLED
-@@ -842,9 +852,13 @@ GDMono::~GDMono() {
+@@ -842,9 +884,13 @@ GDMono::~GDMono() {
  	if (hostfxr_dll_handle) {
  		OS::get_singleton()->close_dynamic_library(hostfxr_dll_handle);
  	}
@@ -414,3 +478,22 @@ index 2c2dd21..b90c18e 100644
  
  	finalizing_scripts_domain = false;
  	runtime_initialized = false;
+diff --git a/platform/android/java_godot_lib_jni.cpp b/platform/android/java_godot_lib_jni.cpp
+index 5057f47..f0c2938 100644
+--- a/platform/android/java_godot_lib_jni.cpp
++++ b/platform/android/java_godot_lib_jni.cpp
+@@ -305,7 +305,13 @@ JNIEXPORT jboolean JNICALL Java_org_godotengine_godot_GodotLib_step(JNIEnv *env,
+ 	if (step.get() == STEP_SETUP) {
+ 		// Since Godot is initialized on the UI thread, main_thread_id was set to that thread's id,
+ 		// but for Godot purposes, the main thread is the one running the game loop
+-		Main::setup2(false); // The logo is shown in the next frame otherwise we run into rendering issues
++		if (Main::setup2(false) != OK) {
++			// Partial setup has no main loop to end. Block further frames and
++			// let the Android host terminate this instance on the UI thread.
++			step.set(STEP_TERMINATED);
++			godot_java->force_quit(env);
++			return false;
++		}
+ 		input_handler = new AndroidInputHandler();
+ 		step.increment();
+ 		return true;

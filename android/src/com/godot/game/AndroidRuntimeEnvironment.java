@@ -45,7 +45,13 @@ public final class AndroidRuntimeEnvironment {
 
 		// The collector policy and nursery trials are specific to Mono's SGen.
 		try (var marker = context.getAssets().open("dotnet_bcl/" + CORECLR_MARKER)) {
-			Log.i(logTag, "Using bundled CoreCLR runtime");
+			String nativeDir = context.getApplicationInfo().nativeLibraryDir;
+			Log.i(logTag, "Using bundled CoreCLR runtime; nativeLibraryDir=" + nativeDir);
+			try {
+				android.system.Os.setenv("STS2_CORECLR_NATIVE_DIR", nativeDir, true);
+			} catch (android.system.ErrnoException error) {
+				Log.e(logTag, "Could not pass nativeLibraryDir to CoreCLR", error);
+			}
 		} catch (IOException absent) {
 			configureCollector(root, Runtime.getRuntime().availableProcessors(), logTag);
 		}
