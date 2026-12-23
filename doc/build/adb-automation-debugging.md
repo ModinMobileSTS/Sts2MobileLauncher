@@ -205,6 +205,35 @@ jq -s '[.[] | .slow_attribution[]? | select(.duration_ns > 100000000) | {elapsed
 
 GLES 以成功的 EGL swap 返回为边界，渲染耗时从渲染回调前算到交换前，交换等待单列，交换后限帧等待只计入下次间隔。Vulkan 以 Godot 引擎 step 返回为边界，渲染耗时包含引擎内等待，`swap_ns=-1`。CPU 耗时覆盖渲染与交换，不能和墙钟耗时相加。两种口径都不是 GPU 执行时间或屏幕实际呈现 FPS；定位合成器、系统调度或 GPU 完成延迟仍需下方真机追踪。
 
+<a id="gc-trials"></a>
+### 区分 GC、分配和原生清理
+
+用本地 `matrix` 兼容包配套 `full` 运行时录制。原五列 `samples` 不变，文件头的 `mono_gc_params` 是启动参数，不是实际堆大小。每批可选 `managed_samples[i]` 与 `samples[i]` 对齐，列名见 `managed_columns`：主线程相邻 pre-draw 间分配字节数（不连续或首次为 `-1`）、进程累计分配近似值（可能滞后）、两代累计回收计数。缺样本为 `null`，整批没有则省略。累计分配不是存活内存，也不能据此确定分配来自哪个 MOD。
+
+`gc_events` 按 `frame_id` 或批内 `sample_index` 对齐，含 `start_ns`、`end_ns`、`generation`（0 小、1 大）、`stage`（0 同步、1 并发启动、2 收尾）、`cycle` 和 `reason`。按同一进程、代次与周期号配对，不能把一轮并发回收的首尾暂停算成两轮；收尾与强制同步合并在一次暂停时沿用收尾编号。只记录本渲染线程发起的暂停，每帧最多 8 条、每批 256 条，超出见 `dropped_gc_events`。`heap_before_bytes` / `heap_after_bytes` 是 SGen 计入的空间（含预留新生代、老年代块和大对象），不是回收掉的字节数或 RSS。暂停已计入 `mono.gc_*`，不要重复相加。`engine.deferred_release` 是引擎主线程后续清理原生对象的时间，不属于暂停。
+
+按暂停耗时列出同一轮录制的事件和对应帧状态（同一周期中间的后台标记时间不是暂停时间）：
+
+```bash
+jq -s '[.[] | select(.event=="frames") as $b | $b.gc_events[]? as $g |
+  $b.state_runs[] | select(.sample_index <= $g.sample_index and .end_sample_index >= $g.sample_index) |
+  {room, visibility, frame:$g.frame_id, gen:$g.generation, cycle:$g.cycle, stage:$g.stage,
+   reason:$g.reason, pause_ms:(($g.end_ns-$g.start_ns)/1e6), alloc:$b.managed_samples[$g.sample_index][0]}]
+  | sort_by(-.pause_ms)' performance-*.jsonl
+```
+
+**同机对照**：先不写试验文件录一轮。之后每次只换一个变量，使用相同 MOD、画质、战斗路线和缓存条件，强行停止进程后重新启动。仅在允许 `run-as` 的本地包上使用，文件对该应用的所有配置生效，不能覆盖进程继承的 `MONO_GC_PARAMS`。
+
+```bash
+adb shell am force-stop com.megacrit.sts2re
+# 将 16 换为 8 或 32 可测另外两档，单位 MiB。
+adb shell "run-as com.megacrit.sts2re sh -c 'mkdir -p files/automation && echo 16 > files/automation/gc-nursery-mib'"
+# 对照完成后恢复原容量策略，再重启进程。
+adb shell run-as com.megacrit.sts2re rm -f files/automation/gc-nursery-mib
+```
+
+本版 SGen 的 `simple-par` 需新生代至少 16 MiB 才能用并行小回收。比较可见战斗每分钟暂停次数、最长单次暂停、帧间隔 P99 和峰值 RSS，同时检查加载遮罩时长，不按次数单独选档。允许设置调试属性的设备还可分别用 `adb shell setprop debug.sts2.gc_early 0` 关闭提前标记，或 `adb shell setprop debug.sts2.defer_release 0` 关闭延迟释放；改为 `1` 并重启进程恢复。旧引擎或旧包缺失字段不代表没有 GC。
+
 <a id="gameplay-benchmark"></a>
 ## 两层实战基准（独立测试包）
 

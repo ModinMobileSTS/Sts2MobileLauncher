@@ -52,6 +52,7 @@ public final class PerformanceRecorder {
 	private static native long nativeStart();
 	private static native void nativeStop(long epoch);
 	private static native void nativeBeginFrame(long epoch);
+	private static native int nativeReadMemory(long epoch, long[] metrics, byte[] reasons);
 	private static native int nativeFinishFrame(long epoch, String[] names, long[] draw, String[] labels, long[] values);
 
 	private static long startTrace() {
@@ -81,6 +82,7 @@ public final class PerformanceRecorder {
 	private long previousNs = -1;
 	private boolean previousVulkan;
 	private final FrameState.Probe probe = new FrameState.Probe();
+	private final MemoryProbe memory = new MemoryProbe();
 	private FrameState previousState;
 	private long frameId;
 	private final long sessionNs = SystemClock.elapsedRealtimeNanos();
@@ -132,6 +134,7 @@ public final class PerformanceRecorder {
 	public static void beginFrame() {
 		PerformanceRecorder r = active.get();
 		if (r == null) return;
+		if (r.frameThread != null) r.memory.previousBytes = -1; // abandoned draw
 		r.frameThread = Thread.currentThread();
 		r.swapStartNs = -1;
 		r.probe.windowStart = windowState();
@@ -168,6 +171,7 @@ public final class PerformanceRecorder {
 		Evidence evidence = null;
 		probe.data[0] = 0;
 		if (traceEpoch != 0) {
+			if (success) memory.read(traceEpoch, interval >= 0);
 			if (success && duration(interval, endNs - startNs) > SLOW_FRAME_NS) {
 				evidence = new Evidence();
 				evidence.size = nativeFinishFrame(traceEpoch, probe.names, probe.data, evidence.labels, evidence.values);
@@ -198,6 +202,7 @@ public final class PerformanceRecorder {
 			pending.processFrames[pending.size] = probe.processFrame();
 			pending.drawTimes[pending.size] = probe.drawNs();
 			pending.evidence[pending.size] = evidence;
+			if (traceEpoch != 0) pending.memory.add(pending.size, memory);
 			int index = pending.size++ * Batch.WIDTH;
 			pending.data[index] = endNs;
 			pending.data[index + 1] = interval;
@@ -219,9 +224,103 @@ public final class PerformanceRecorder {
 		int size;
 	}
 
+	// Layout shared with frame_trace.c. No strings, boxing or per-frame buffers
+	// on the render thread. The allocation baseline outlives a batch, not a pause.
+	static final class MemoryProbe {
+		static final int COUNTERS = 4, MAX_GC = 8, GC_WIDTH = 7, REASON_BYTES = 64;
+		final long[] metrics = new long[COUNTERS + MAX_GC * GC_WIDTH];
+		final byte[] reasons = new byte[MAX_GC * REASON_BYTES];
+		int events;
+		private long previousBytes = -1;
+		private Thread previousThread;
+		private boolean unavailable;
+
+		void read(long epoch, boolean continuous) {
+			metrics[0] = -1;
+			if (!unavailable) {
+				try {
+					events = nativeReadMemory(epoch, metrics, reasons);
+				} catch (UnsatisfiedLinkError oldCollector) {
+					unavailable = true;
+				}
+			}
+			finish(continuous);
+		}
+
+		void finish(boolean continuous) {
+			long bytes = metrics[0];
+			Thread thread = Thread.currentThread();
+			if (bytes < 0) metrics[1] = -1; // missing snapshot, not a zero-allocation frame
+			metrics[0] = continuous && previousThread == thread && previousBytes >= 0 && bytes >= previousBytes
+				? bytes - previousBytes : -1;
+			previousThread = thread;
+			previousBytes = bytes;
+		}
+	}
+
+	static final class MemoryBatch {
+		private static final int CAPACITY = 256; // pauses per writer batch, independent of frame capacity
+		private final long[] counters = new long[Batch.CAPACITY * MemoryProbe.COUNTERS];
+		private final int[] indices = new int[CAPACITY];
+		private final long[] events = new long[CAPACITY * MemoryProbe.GC_WIDTH];
+		private final byte[] reasons = new byte[CAPACITY * MemoryProbe.REASON_BYTES];
+		private int size, dropped;
+		private boolean sampled;
+
+		void add(int index, MemoryProbe probe) {
+			int offset = index * MemoryProbe.COUNTERS;
+			if (probe.metrics[1] < 0) counters[offset + 1] = -1;
+			else {
+				sampled = true;
+				System.arraycopy(probe.metrics, 0, counters, offset, MemoryProbe.COUNTERS);
+			}
+			if (probe.events == 0) return;
+			int n = Math.min(probe.events, Math.min(MemoryProbe.MAX_GC, CAPACITY - size));
+			Arrays.fill(indices, size, size + n, index);
+			System.arraycopy(probe.metrics, MemoryProbe.COUNTERS, events, size * MemoryProbe.GC_WIDTH, n * MemoryProbe.GC_WIDTH);
+			System.arraycopy(probe.reasons, 0, reasons, size * MemoryProbe.REASON_BYTES, n * MemoryProbe.REASON_BYTES);
+			size += n;
+			dropped += probe.events - n;
+		}
+
+		void describeGc(JSONObject batch, long firstId) throws JSONException {
+			if (size == 0) return;
+			JSONArray pauses = new JSONArray();
+			for (int i = 0; i < size; i++) {
+				int offset = i * MemoryProbe.GC_WIDTH;
+				int start = i * MemoryProbe.REASON_BYTES, length = 0;
+				while (length < MemoryProbe.REASON_BYTES && reasons[start + length] != 0) length++;
+				pauses.put(new JSONObject().put("frame_id", firstId + indices[i]).put("sample_index", indices[i])
+					.put("start_ns", events[offset]).put("end_ns", events[offset + 1])
+					.put("generation", events[offset + 2]).put("stage", events[offset + 3]).put("cycle", events[offset + 4])
+					.put("reason", new String(reasons, start, length, StandardCharsets.US_ASCII))
+					.put("heap_before_bytes", events[offset + 5]).put("heap_after_bytes", events[offset + 6]));
+			}
+			batch.put("gc_events", pauses).put("dropped_gc_events", dropped);
+		}
+
+		// Parallel to samples, preserving the original five-column timing ABI.
+		void appendSamples(StringBuilder rows, int frames) {
+			if (!sampled) return;
+			rows.append("],\"managed_samples\":[");
+			for (int i = 0; i < frames * MemoryProbe.COUNTERS; i += MemoryProbe.COUNTERS) {
+				if (i != 0) rows.append(',');
+				if (counters[i + 1] < 0) rows.append("null");
+				else rows.append('[').append(counters[i]).append(',').append(counters[i + 1])
+					.append(',').append(counters[i + 2]).append(',').append(counters[i + 3]).append(']');
+			}
+		}
+
+		void clear() {
+			sampled = false;
+			size = dropped = 0;
+		}
+	}
+
 	private static final class Batch {
 		static final int CAPACITY = 512;
 		static final int WIDTH = 5;
+		final MemoryBatch memory = new MemoryBatch();
 		final long[] data = new long[CAPACITY * WIDTH];
 		final Evidence[] evidence = new Evidence[CAPACITY];
 		final FrameState[] states = new FrameState[CAPACITY], before = new FrameState[CAPACITY];
@@ -240,6 +339,7 @@ public final class PerformanceRecorder {
 				pending = spare;
 			}
 			writeFrames(writing);
+			writing.memory.clear();
 			writing.size = writing.dropped = writing.errors = 0;
 			line(systemSample());
 			writer.flush();
@@ -269,6 +369,7 @@ public final class PerformanceRecorder {
 		output = File.createTempFile("performance-" + stamp + "-", ".jsonl", directory);
 		writer = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(output), StandardCharsets.UTF_8));
 		count = totalNs = maxNs = frames = dropped = errors = 0;
+		String gcParams = android.system.Os.getenv("MONO_GC_PARAMS");
 		JSONObject header = new JSONObject().put("event", "session_start").put("schema", 2)
 			.put("session_elapsed_ns", sessionNs)
 			.put("wall_time_ms", System.currentTimeMillis()).put("elapsed_ns", SystemClock.elapsedRealtimeNanos())
@@ -278,6 +379,9 @@ public final class PerformanceRecorder {
 			.put("measurement", "GLES successful EGL swap return; swap_ns=-1: Vulkan GodotLib.step return. Not presentation or GPU time.")
 			.put("slow_frame_threshold_ns", SLOW_FRAME_NS)
 			.put("frame_trace_available", traceEpoch != 0)
+			.put("mono_gc_params", gcParams == null ? JSONObject.NULL : gcParams)
+			.put("managed_columns", new JSONArray().put("main_allocated_bytes").put("total_allocated_bytes")
+				.put("gc_gen0_count").put("gc_gen1_count"))
 			.put("columns", new JSONArray().put("elapsed_ns").put("interval_ns").put("render_ns").put("thread_cpu_ns").put("swap_ns"));
 		FrameState.describe(header);
 		LaunchProfileManager.LaunchProfile profile = new LaunchProfileManager(context).getSelectedProfile();
@@ -319,7 +423,7 @@ public final class PerformanceRecorder {
 		if (batch.size + batch.errors + batch.dropped == 0) return;
 		int n = 0;
 		long sum = 0;
-		StringBuilder rows = new StringBuilder(batch.size * 60);
+		StringBuilder rows = new StringBuilder(batch.size * (batch.memory.sampled ? 96 : 60));
 		StringBuilder slow = null;
 		JSONArray runs = new JSONArray();
 		JSONObject openRun = null;
@@ -376,6 +480,8 @@ public final class PerformanceRecorder {
 		frames += batch.size;
 		dropped += batch.dropped;
 		errors += batch.errors;
+		batch.memory.describeGc(stats, batch.firstId);
+		batch.memory.appendSamples(rows, batch.size);
 		String prefix = stats.toString();
 		writer.write(prefix, 0, prefix.length() - 1);
 		writer.write(",\"samples\":[");

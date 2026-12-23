@@ -7,6 +7,8 @@
 // Java owns foreground epochs. Only the thread executing begin_frame can
 // record scopes, and a stop on another thread immediately invalidates them.
 enum { MAX_PHASES = 40, MAX_DEPTH = 32, PHASE_LENGTH = 64, DETAIL_LENGTH = 192 };
+// PerformanceRecorder.MemoryProbe: counters, followed by packed pause records.
+enum { COUNTERS = 4, MAX_GC = 8, GC_WIDTH = 7, REASON_BYTES = 64 };
 
 typedef struct {
     uint16_t phase[PHASE_LENGTH], detail[DETAIL_LENGTH];
@@ -34,6 +36,10 @@ typedef struct {
     Label location[3]; // room, screen, action (detail buffers)
     int draws, mask, progress, mask_flags, floor, round, game_flags, act;
     int64_t process_frame, draw_ns;
+    int64_t counters[COUNTERS];
+    int gc_count;
+    int64_t gc[MAX_GC * GC_WIDTH];
+    char reasons[MAX_GC * REASON_BYTES];
     int size, depth, dropped;
     Phase phases[MAX_PHASES];
     Scope stack[MAX_DEPTH + 1]; // extra slot excludes overflow from its parent's time
@@ -60,6 +66,8 @@ static void begin_frame(uint64_t epoch) {
         trace.context_dirty = trace.location_dirty = true;
     }
     trace.draws = 0;
+    trace.counters[0] = -1;
+    trace.gc_count = 0;
     trace.epoch = epoch;
     trace.open = true;
     // Also discards an abandoned draw that never reached EGL swap.
@@ -92,6 +100,38 @@ static int64_t now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_BOOTTIME, &ts); // SystemClock.elapsedRealtimeNanos
     return (int64_t) ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+// Independent of the draw ABI. Multiple pre-draws within a swap keep the last
+// snapshot, just like draw_ns. The recorder differences successful samples.
+__attribute__((visibility("default"))) void sts2_trace_alloc_v1(int64_t thread_bytes, int64_t total_bytes,
+        int gen0, int gen1) {
+    if (!sts2_trace_active_v1()) return;
+    trace.counters[0] = thread_bytes;
+    trace.counters[1] = total_bytes;
+    trace.counters[2] = gen0;
+    trace.counters[3] = gen1;
+}
+
+// Mono calls after restart_world, before ending the existing mono.gc_* scope.
+// Keep this evidence separate from exclusive phase times to avoid double-counting.
+__attribute__((visibility("default"))) void sts2_trace_gc_v1(int generation, int stage, int cycle,
+        const char *reason, uint64_t before, uint64_t after) {
+    if (!sts2_trace_active_v1()) return;
+    int index = trace.gc_count++;
+    if (index >= MAX_GC) return;
+    int64_t *event = trace.gc + index * GC_WIDTH;
+    event[0] = trace.depth ? trace.stack[trace.depth - 1].start_ns : -1;
+    event[1] = now_ns();
+    event[2] = generation;
+    event[3] = stage;
+    event[4] = cycle;
+    event[5] = before;
+    event[6] = after;
+    // ASCII SGen reason; don't retain a Mono pointer beyond the callback.
+    char *text = trace.reasons + index * REASON_BYTES;
+    strncpy(text, reason ? reason : "", REASON_BYTES - 1);
+    text[REASON_BYTES - 1] = '\0';
 }
 
 void sts2_trace_context_v1(const uint16_t *phase, int length, const uint16_t *detail, int detail_length) {
@@ -281,6 +321,20 @@ JNIEXPORT void JNICALL Java_com_godot_game_PerformanceRecorder_nativeStop(JNIEnv
 
 JNIEXPORT void JNICALL Java_com_godot_game_PerformanceRecorder_nativeBeginFrame(JNIEnv *env, jclass cls, jlong epoch) {
     begin_frame(epoch);
+}
+
+// Optional side channel, read before nativeFinishFrame closes the frame. Old
+// launchers keep their JNI layout; the writer decodes strings off-thread.
+JNIEXPORT jint JNICALL Java_com_godot_game_PerformanceRecorder_nativeReadMemory(
+        JNIEnv *env, jclass cls, jlong epoch, jlongArray metrics, jbyteArray reasons) {
+    if (!sts2_trace_active_v1() || trace.epoch != (uint64_t) epoch) return 0;
+    if (trace.counters[0] >= 0) (*env)->SetLongArrayRegion(env, metrics, 0, COUNTERS, trace.counters);
+    if (trace.gc_count) {
+        int count = trace.gc_count < MAX_GC ? trace.gc_count : MAX_GC;
+        (*env)->SetLongArrayRegion(env, metrics, COUNTERS, count * GC_WIDTH, trace.gc);
+        (*env)->SetByteArrayRegion(env, reasons, 0, count * REASON_BYTES, (const jbyte *)trace.reasons);
+    }
+    return trace.gc_count;
 }
 
 static bool put_string(JNIEnv *env, jobjectArray labels, int index, const uint16_t *text, int length) {

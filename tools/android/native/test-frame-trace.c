@@ -23,6 +23,9 @@ static void *background(void *unused) {
     assert(!sts2_trace_begin_v1());
     sts2_trace_context_v1(TEXT("wrong thread"), NULL, 0);
     sts2_trace_draw_v1(1, 1, 0, 0, 0, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0);
+    sts2_trace_alloc_v1(1, 2, 3, 4);
+    sts2_trace_gc_v1(0, 0, 1, "worker", 5, 6);
+    assert(!trace.gc_count && !trace.counters[0]);
     return NULL;
 }
 
@@ -105,6 +108,49 @@ static void native_within_managed(void) {
     assert(frame->phases[2].total_ns == 2 && !memcmp(frame->phases[2].label.phase, TEXT("engine.message_queue") * 2));
     stop_epoch(epoch);
     assert(!sts2_trace_native_v1.begin());
+}
+
+static void allocation_and_gc_evidence(void) {
+    uint64_t epoch = start_epoch();
+    begin_frame(epoch);
+    sts2_trace_alloc_v1(50, 100, 10, 1);
+    tick = 40;
+    uint64_t scope = sts2_trace_native_v1.begin();
+    tick = 52;
+    char reason[] = "alloc failure";
+    sts2_trace_gc_v1(1, 1, 2, reason, UINT64_C(5000000000), UINT64_C(4900000000));
+    reason[0] = 'X';
+    sts2_trace_native_v1.end(scope, "mono.gc_major");
+    sts2_trace_alloc_v1(60, 175, 11, 2); // last of multiple draws
+    const Trace *frame = finish_frame(epoch);
+    assert(frame->counters[0] == 60 && frame->counters[1] == 175);
+    assert(frame->counters[2] == 11 && frame->counters[3] == 2);
+    assert(frame->gc_count == 1 && !strcmp(frame->reasons, "alloc failure"));
+    assert(frame->gc[0] == 40 && frame->gc[1] == 52);
+    assert(frame->gc[2] == 1 && frame->gc[3] == 1 && frame->gc[4] == 2);
+    assert(frame->gc[5] == 5000000000 && frame->gc[6] == 4900000000);
+    assert(frame->size == 1 && frame->phases[0].total_ns == 12 && !frame->dropped);
+    begin_frame(epoch);
+    char long_reason[REASON_BYTES + 20];
+    memset(long_reason, 'x', sizeof(long_reason) - 1);
+    long_reason[sizeof(long_reason) - 1] = 0;
+    for (int i = 0; i <= MAX_GC; i++) {
+        scope = sts2_trace_native_v1.begin();
+        sts2_trace_gc_v1(1, 2, 2 + i, long_reason, 42, 0);
+        sts2_trace_native_v1.end(scope, "mono.gc_major");
+    }
+    frame = finish_frame(epoch);
+    assert(frame->counters[0] < 0 && frame->gc_count == MAX_GC + 1);
+    assert(frame->gc[3] == 2 && frame->gc[4] == 2 && frame->gc[(MAX_GC - 1) * GC_WIDTH + 4] == MAX_GC + 1);
+    assert(strlen(frame->reasons + (MAX_GC - 1) * REASON_BYTES) == REASON_BYTES - 1);
+    assert(!frame->dropped && frame->phases[0].count == MAX_GC + 1);
+    begin_frame(epoch);
+    sts2_trace_alloc_v1(70, 180, 11, 2);
+    sts2_trace_gc_v1(0, 0, 12, "minor", 20, 10);
+    begin_frame(epoch); // skipped swap must not leak evidence
+    frame = finish_frame(epoch);
+    assert(frame->counters[0] < 0 && !frame->gc_count);
+    stop_epoch(epoch);
 }
 
 static int descriptions;
@@ -261,6 +307,7 @@ static void bounds(void) {
 int main(void) {
     nesting_and_lifecycle();
     native_within_managed();
+    allocation_and_gc_evidence();
     tree_callbacks();
     slow_messages();
     draw_boundaries();

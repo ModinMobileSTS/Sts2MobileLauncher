@@ -125,10 +125,12 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/FrameTrace.cs" \
     "STS2AndroidPortCompat/Patches/GameFrameTracing.cs" \
     "STS2AndroidPortCompat/Patches/FrameMask.cs" \
+    "STS2AndroidPortCompat/Patches/ShaderCodeHash.cs" \
     "STS2AndroidPortCompat/Patches/FrameMaskPolicy.cs" \
     "STS2AndroidPortCompat/Patches/FrameLocation.cs" \
     "STS2AndroidPortCompat/Patches/PerformanceGameBuild.cs" \
     "STS2AndroidPortCompat/Patches/CardHotPathPatches.cs" \
+    "STS2AndroidPortCompat/Patches/CardInterop.cs" \
     "STS2AndroidPortCompat/Patches/TextLayoutPatches.cs" \
     "STS2AndroidPortCompat/Patches/BestiaryPatches.cs" \
     "STS2AndroidPortCompat/Patches/LibraryGridPatches.cs" \

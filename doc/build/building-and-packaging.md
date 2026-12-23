@@ -194,9 +194,11 @@ STS2_NATIVE_MODE=full tools/package/build_importer_apk.sh
 自编运行时的专项离线检查（沿用上面的环境；另按运行时文档跑两种 `FramePreparation.Tests` 的真实 GLES 测试）：
 
 ```bash
+cc -std=c11 -Wall -Wextra -Werror -I"$STS2_NATIVE_ROOT/runtime/src/mono/mono/sgen" tools/android/native/test-gc-schedule.c -o "$STS2_NATIVE_ROOT/test-gc" && "$STS2_NATIVE_ROOT/test-gc"
 c++ -std=c++17 -I"$STS2_NATIVE_ROOT/godot" tools/android/native/test-frame-pacer.cpp -o "$STS2_NATIVE_ROOT/test-pacer"
 "$STS2_NATIVE_ROOT/test-pacer"
 cc -std=gnu17 -Wall -Wextra -Werror -pthread tools/android/native/test-frame-trace.c -o "$STS2_NATIVE_ROOT/test-trace" && "$STS2_NATIVE_ROOT/test-trace"
+c++ -std=c++17 -Wall -Wextra -Werror -pthread -I"$STS2_NATIVE_ROOT/godot" tools/android/native/test-deferred-release.cpp -o "$STS2_NATIVE_ROOT/test-release" && "$STS2_NATIVE_ROOT/test-release"
 c++ -std=c++17 -I"$STS2_NATIVE_ROOT/godot/drivers/gles3/storage" tools/android/native/test-particle-preprocess.cpp -o "$STS2_NATIVE_ROOT/test-particles" && "$STS2_NATIVE_ROOT/test-particles"
 python3 tools/debug/test_native_frames.py
 export DOTNET_ROOT="$(dirname "$(realpath "$DOTNET_BIN")")"

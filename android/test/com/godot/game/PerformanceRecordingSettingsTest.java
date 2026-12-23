@@ -122,6 +122,82 @@ public class PerformanceRecordingSettingsTest {
 		assertTrue(lines.stream().anyMatch(line -> "system".equals(line.optString("event")) && line.has("cpu_process_ms")));
 	}
 
+	@Test public void oldCompatKeepsTimingRowsAndRecordsOnlyTheCollectorPolicy() throws Exception {
+		String policy = "major=marksweep,nursery-size=16m";
+		String old = AndroidLinuxTestShadow.environment.put("MONO_GC_PARAMS", policy);
+		try {
+			start();
+			glesFrame(20, 1, EGL14.EGL_SUCCESS);
+			stop();
+			List<JSONObject> lines = read(onlyRecording());
+			assertEquals(policy, lines.get(0).getString("mono_gc_params"));
+			assertEquals(5, samples(lines).get(0).length());
+			assertFalse(lines.stream().anyMatch(line -> line.has("managed_samples") || line.has("gc_events")));
+		} finally {
+			if (old == null) AndroidLinuxTestShadow.environment.remove("MONO_GC_PARAMS");
+			else AndroidLinuxTestShadow.environment.put("MONO_GC_PARAMS", old);
+		}
+	}
+
+	@Test public void allocationDeltasDoNotCrossGapsOrCounterResetsAndPreserveMissingRows() throws Exception {
+		PerformanceRecorder.MemoryProbe probe = new PerformanceRecorder.MemoryProbe();
+		PerformanceRecorder.MemoryBatch batch = new PerformanceRecorder.MemoryBatch();
+		long[] bytes = {500, 550, -1, 600, 610, 20, 20, 100};
+		for (int i = 0; i < bytes.length; i++) {
+			probe.metrics[0] = bytes[i];
+			probe.metrics[1] = 7_000_000_000L;
+			probe.metrics[2] = 43;
+			probe.metrics[3] = 5;
+			probe.finish(i != 0 && i != 7);
+			batch.add(i, probe);
+		}
+		StringBuilder rows = new StringBuilder("{\"samples\":[");
+		batch.appendSamples(rows, bytes.length);
+		JSONArray samples = new JSONObject(rows.append("]}").toString()).getJSONArray("managed_samples");
+		assertEquals(bytes.length, samples.length());
+		assertTrue(samples.isNull(2));
+		for (int index : new int[]{0, 3, 5, 7}) assertEquals(-1, samples.getJSONArray(index).getLong(0));
+		assertEquals(50, samples.getJSONArray(1).getLong(0));
+		assertEquals(10, samples.getJSONArray(4).getLong(0));
+		assertEquals(0, samples.getJSONArray(6).getLong(0));
+		assertEquals(7_000_000_000L, samples.getJSONArray(1).getLong(1));
+		assertEquals(43, samples.getJSONArray(1).getInt(2));
+		assertEquals(5, samples.getJSONArray(1).getInt(3));
+	}
+
+	@Test public void gcEventsSurviveWithoutManagedDrawsAndDoNotLeakAcrossBatchReuse() throws Exception {
+		PerformanceRecorder.MemoryProbe probe = new PerformanceRecorder.MemoryProbe();
+		PerformanceRecorder.MemoryBatch batch = new PerformanceRecorder.MemoryBatch();
+		probe.metrics[0] = -1;
+		probe.finish(false);
+		probe.events = PerformanceRecorder.MemoryProbe.MAX_GC + 2;
+		long[] pause = {120, 170, 1, 2, 88, 5_000_000_000L, 4_000_000_000L};
+		System.arraycopy(pause, 0, probe.metrics, PerformanceRecorder.MemoryProbe.COUNTERS, pause.length);
+		byte[] reason = "finish \"gc\"".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+		System.arraycopy(reason, 0, probe.reasons, 0, reason.length);
+		batch.add(3, probe);
+		probe.reasons[0] = 0;
+		probe.metrics[PerformanceRecorder.MemoryProbe.COUNTERS] = 0;
+		JSONObject result = new JSONObject();
+		batch.describeGc(result, 400);
+		assertEquals(2, result.getInt("dropped_gc_events"));
+		JSONObject event = new JSONObject(result.toString()).getJSONArray("gc_events").getJSONObject(0);
+		assertEquals(403, event.getLong("frame_id"));
+		assertEquals(3, event.getLong("sample_index"));
+		assertEquals(120, event.getLong("start_ns"));
+		assertEquals(170, event.getLong("end_ns"));
+		assertEquals(2, event.getInt("stage"));
+		assertEquals(88, event.getInt("cycle"));
+		assertEquals("finish \"gc\"", event.getString("reason"));
+		assertEquals(5_000_000_000L, event.getLong("heap_before_bytes"));
+		assertEquals(4_000_000_000L, event.getLong("heap_after_bytes"));
+		batch.clear();
+		JSONObject next = new JSONObject();
+		batch.describeGc(next, 500);
+		assertFalse(next.has("gc_events"));
+		assertFalse(next.has("dropped_gc_events"));
+	}
+
 	@Test public void slowFrameAttributionIsSparseAndStrictlyAboveThreshold() throws Exception {
 		start();
 		for (int i = 0; i < 2; i++) {

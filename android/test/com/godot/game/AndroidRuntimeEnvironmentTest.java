@@ -70,6 +70,31 @@ public class AndroidRuntimeEnvironmentTest {
 		assertEquals("major=marksweep", Os.getenv("MONO_GC_PARAMS"));
 	}
 
+	@Test public void nurseryTrialsDoNotInjectOptionsOrChangeInheritedPolicy() throws Exception {
+		File root = privateContext().getFilesDir();
+		File trial = new File(root, "automation/gc-nursery-mib");
+		assertTrue(trial.getParentFile().mkdir());
+		String parallel = "major=marksweep-conc-par,minor=simple-par";
+		for (String size : new String[] {"8", "16", "32"}) {
+			AndroidLinuxTestShadow.environment.clear();
+			Files.write(trial.toPath(), (size + "\n").getBytes(StandardCharsets.UTF_8));
+			AndroidRuntimeEnvironment.configureCollector(root, 4, "Test");
+			assertEquals(parallel + ",nursery-size=" + size + "m", Os.getenv("MONO_GC_PARAMS"));
+		}
+		Files.write(trial.toPath(), "8".getBytes(StandardCharsets.UTF_8));
+		AndroidRuntimeEnvironment.configureCollector(root, 2, "Test");
+		assertEquals(parallel + ",nursery-size=32m", Os.getenv("MONO_GC_PARAMS"));
+		AndroidLinuxTestShadow.environment.clear();
+		AndroidRuntimeEnvironment.configureCollector(root, 2, "Test");
+		assertEquals("nursery-size=8m", Os.getenv("MONO_GC_PARAMS"));
+		for (String invalid : new String[] {"", "64", "16\n32", "8,major=marksweep"}) {
+			AndroidLinuxTestShadow.environment.clear();
+			Files.write(trial.toPath(), invalid.getBytes(StandardCharsets.UTF_8));
+			AndroidRuntimeEnvironment.configureCollector(root, 4, "Test");
+			assertEquals(parallel, Os.getenv("MONO_GC_PARAMS"));
+		}
+	}
+
 	@Test public void blockedHomePreservesTempAndCanRetryWithoutReplacingFiles() throws Exception {
 		Context context = privateContext();
 		File blocked = new File(context.getFilesDir(), ".config");

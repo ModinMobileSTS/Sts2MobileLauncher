@@ -125,7 +125,7 @@ def stage(out, mode):
     if hashes(ANDROID / 'assets/dotnet_bcl', BCL) != BCL:
         raise ValueError('Unsupported GodotSharp, CoreLib or MonoMod helper')
     check_build(out / 'godot', {ENGINE}, ['godot.patch', 'canvas.patch', 'frame-stages.patch', 'uid.patch', 'material-scan.patch',
-                                          'noise-jobs.patch', 'particle-batches.patch', 'tree-trace.patch',
+                                          'noise-jobs.patch', 'particle-batches.patch', 'tree-trace.patch', 'deferred-release.patch',
                                           'apply-series.sh', 'build-godot.sh', 'PatchGodotSwap.java'])
     root = out.parent
     notices = {
@@ -134,7 +134,7 @@ def stage(out, mode):
         'Swappy.txt': root / 'godot/thirdparty/swappy-frame-pacing/LICENSE',
     }
     if mode == 'full':
-        check_build(out / 'mono', MONO, ['mono.patch', 'vm-trace.patch', 'prejit.patch', 'apply-series.sh', 'build-mono.sh'])
+        check_build(out / 'mono', MONO, ['mono.patch', 'vm-trace.patch', 'prejit.patch', 'gc-schedule.patch', 'apply-series.sh', 'build-mono.sh'])
         notices['Mono.txt'] = root / 'runtime/LICENSE.TXT'
         notices['Mono-third-party.txt'] = root / 'runtime/THIRD-PARTY-NOTICES.TXT'
     with tempfile.TemporaryDirectory(dir=release) as tmp:

@@ -1,0 +1,191 @@
+diff --git a/src/mono/mono/utils/sts2-trace.h b/src/mono/mono/utils/sts2-trace.h
+--- a/src/mono/mono/utils/sts2-trace.h
++++ b/src/mono/mono/utils/sts2-trace.h
+@@ -8,4 +8,6 @@
+ 	void (*end) (uint64_t token, const char *name);
+ } Sts2FrameTrace;
+ 
++typedef void (*Sts2GcTrace) (int generation, int stage, int cycle, const char *reason, uint64_t before, uint64_t after);
++extern Sts2GcTrace sts2_trace_gc __attribute__ ((visibility ("hidden")));
+ extern const Sts2FrameTrace *sts2_frame_trace __attribute__ ((visibility ("hidden")));
+diff --git a/src/mono/mono/mini/mini.c b/src/mono/mono/mini/mini.c
+--- a/src/mono/mono/mini/mini.c
++++ b/src/mono/mono/mini/mini.c
+@@ -78,13 +78,16 @@
+ #include "mono/utils/sts2-trace.h"
+ 
+ const Sts2FrameTrace *sts2_frame_trace;
++Sts2GcTrace sts2_trace_gc;
+ 
+ static void __attribute__ ((constructor))
+ sts2_init_frame_trace (void)
+ {
+ 	void *lib = dlopen ("libsts2_frame_trace.so", RTLD_LOCAL | RTLD_NOW);
+-	if (lib)
++	if (lib) {
+ 		sts2_frame_trace = (const Sts2FrameTrace *)dlsym (lib, "sts2_trace_native_v1");
++		sts2_trace_gc = (Sts2GcTrace)dlsym (lib, "sts2_trace_gc_v1");
++	}
+ }
+ #include <stdio.h>
+ #endif
+diff --git a/src/mono/mono/sgen/sts2-gc-schedule.h b/src/mono/mono/sgen/sts2-gc-schedule.h
+new file mode 100644
+--- /dev/null
++++ b/src/mono/mono/sgen/sts2-gc-schedule.h
+@@ -0,0 +1,16 @@
++#pragma once
++
++#include <stddef.h>
++
++// The governor measures major blocks plus LOS usage. Only borrow from growth
++// above its minimum, and only after a sweep that freed at least one nursery.
++static inline int
++sts2_early_mark_due (size_t heap, size_t trigger, size_t before_sweep, size_t survived, size_t nursery, size_t minimum)
++{
++	if (before_sweep <= survived || before_sweep - survived < nursery || trigger <= survived || heap > trigger)
++		return 0;
++
++	const size_t allowance = trigger - survived;
++	const size_t gap = trigger - heap;
++	return allowance > minimum && gap < allowance - minimum && gap < allowance / 8 && gap < nursery;
++}
+diff --git a/src/mono/mono/sgen/sgen-memory-governor.h b/src/mono/mono/sgen/sgen-memory-governor.h
+--- a/src/mono/mono/sgen/sgen-memory-governor.h
++++ b/src/mono/mono/sgen/sgen-memory-governor.h
+@@ -26,6 +26,10 @@
+ void sgen_memgov_collection_end (int generation, gint64 stw);
+ 
+ gboolean sgen_need_major_collection (mword space_needed, gboolean *forced);
++#ifdef __ANDROID__
++gboolean sgen_sts2_early_mark_due (void) __attribute__ ((visibility ("hidden")));
++mword sgen_sts2_heap_bytes (void) __attribute__ ((visibility ("hidden")));
++#endif
+ 
+ 
+ typedef enum {
+diff --git a/src/mono/mono/sgen/sgen-memory-governor.c b/src/mono/mono/sgen/sgen-memory-governor.c
+--- a/src/mono/mono/sgen/sgen-memory-governor.c
++++ b/src/mono/mono/sgen/sgen-memory-governor.c
+@@ -23,6 +23,13 @@
+ #include "mono/sgen/sgen-workers.h"
+ #include "mono/sgen/sgen-client.h"
+ #include "mono/utils/memfuncs.h"
++#ifdef __ANDROID__
++#include <sys/system_properties.h>
++#include "mono/sgen/sts2-gc-schedule.h"
++
++static gboolean sts2_early_mark;
++static size_t sts2_survived;
++#endif
+ 
+ /*
+  * The allowance we are targeting is a third of the current heap size. Still, we
+@@ -120,6 +127,9 @@
+ 		sgen_major_collector.free_swept_blocks (GDOUBLE_TO_SIZE (sgen_major_collector.get_num_major_sections () * SGEN_DEFAULT_ALLOWANCE_HEAP_SIZE_RATIO));
+ 
+ 	major_collection_trigger_size = new_heap_size + allowance;
++#ifdef __ANDROID__
++	sts2_survived = new_heap_size;
++#endif
+ 
+ 	need_calculate_minor_collection_allowance = FALSE;
+ 
+@@ -149,6 +159,26 @@
+ {
+ 	return sgen_major_collector.get_num_major_sections () * sgen_major_collector.section_size + sgen_los_memory_usage;
+ }
++
++#ifdef __ANDROID__
++gboolean
++sgen_sts2_early_mark_due (void)
++{
++	// Called under the GC lock after the normal governor declined a major.
++	// Don't wait for concurrent sweep or use a previous cycle's threshold.
++	return sts2_early_mark && !need_calculate_minor_collection_allowance &&
++		sts2_early_mark_due (get_heap_size (), major_collection_trigger_size, major_pre_sweep_heap_size,
++			sts2_survived, sgen_nursery_size, GDOUBLE_TO_SIZE (MIN_MINOR_COLLECTION_ALLOWANCE));
++}
++
++mword
++sgen_sts2_heap_bytes (void)
++{
++	// Governor charges: reserved nursery, major blocks and LOS space. Not live
++	// bytes or RSS. Concurrent sweep can release blocks after the pause.
++	return __atomic_load_n (&allocated_heap, __ATOMIC_RELAXED);
++}
++#endif
+ 
+ static void
+ update_gc_info (mword used_slots_size)
+@@ -533,6 +563,12 @@
+ 	if (soft_limit)
+ 		soft_heap_limit = soft_limit;
+ 
++#ifdef __ANDROID__
++	// Leave explicit heap budgets and non-parallel collectors entirely alone.
++	char early [PROP_VALUE_MAX];
++	sts2_early_mark = !max_heap && !soft_limit && sgen_major_collector.is_concurrent && sgen_major_collector.is_parallel &&
++		(__system_property_get ("debug.sts2.gc_early", early) != 1 || early [0] != '0');
++#endif
+ 	debug_print_allowance = debug_allowance;
+ 	major_collection_trigger_size = GDOUBLE_TO_SIZE (MIN_MINOR_COLLECTION_ALLOWANCE);
+ 
+diff --git a/src/mono/mono/sgen/sgen-gc.c b/src/mono/mono/sgen/sgen-gc.c
+--- a/src/mono/mono/sgen/sgen-gc.c
++++ b/src/mono/mono/sgen/sgen-gc.c
+@@ -2645,7 +2645,15 @@
+ #ifdef __ANDROID__
+ 	// Do not enter the Android tracing library while mutators are suspended.
+ 	const uint64_t gc_scope = stw && sts2_frame_trace ? sts2_frame_trace->begin () : 0;
+-	const gboolean major_pause = generation_to_collect == GENERATION_OLD || finish_concurrent;
++	const gboolean gc_details = gc_scope && sts2_trace_gc;
++	const uint64_t heap_before = gc_details ? sgen_sts2_heap_bytes () : 0;
++	const gboolean was_marking = sgen_concurrent_collection_in_progress;
++	// A forced full collection may finish a concurrent cycle and run another
++	// serial major in the same pause. Keep the finishing ticket in that case.
++	const int finishing_cycle = gc_details && finish_concurrent ? sgen_gc_collection_count (GENERATION_OLD) : 0;
++	const gboolean early_mark = stw && !forced_serial && requested_size && generation_to_collect == GENERATION_NURSERY &&
++		!was_marking && !disable_major_collections && !disable_minor_collections && sgen_sts2_early_mark_due ();
++	const gboolean major_pause = generation_to_collect == GENERATION_OLD || finish_concurrent || early_mark;
+ 	const gboolean trace_gc = stw && ATrace_isEnabled ();
+ 	if (trace_gc)
+ 		ATrace_beginSection (major_pause ? "sts2.gc_major" : "sts2.gc_minor");
+@@ -2711,6 +2719,16 @@
+ 		sgen_degraded_mode = 1;
+ 	}
+ 
++#ifdef __ANDROID__
++	// Reuse a successful allocation-triggered minor as the nursery pass of
++	// a concurrent start. Don't change overflow handling, force another STW,
++	// or move the governor's trigger (also used to force a timely finish).
++	if (early_mark && overflow_generation_to_collect == -1 && !sgen_degraded_mode) {
++		reason = "Early minor allowance";
++		major_start_concurrent_collection (reason);
++	}
++#endif
++
+ 	TV_GETTIME (gc_total_end);
+ 
+ 	time_last = TV_ELAPSED (gc_total_start, gc_total_end);
+@@ -2731,8 +2749,18 @@
+ #ifdef __ANDROID__
+ 	if (trace_gc)
+ 		ATrace_endSection ();
+-	if (gc_scope)
+-		sts2_frame_trace->end (gc_scope, major_pause ? "mono.gc_major" : "mono.gc_minor");
++	if (gc_scope) {
++		// Report the actual pause, including overflow majors. A minor during
++		// concurrent marking is not another concurrent start.
++		const gboolean started = !was_marking && sgen_concurrent_collection_in_progress;
++		const int generation = started ? GENERATION_OLD : oldest_generation_collected;
++		if (gc_details) {
++			const int stage = finish_concurrent ? 2 : started ? 1 : 0;
++			const int cycle = finish_concurrent ? finishing_cycle : sgen_gc_collection_count (generation);
++			sts2_trace_gc (generation, stage, cycle, overflow_reason ? overflow_reason : reason, heap_before, sgen_sts2_heap_bytes ());
++		}
++		sts2_frame_trace->end (gc_scope, generation == GENERATION_OLD ? "mono.gc_major" : "mono.gc_minor");
++	}
+ #endif
+ }
+ 

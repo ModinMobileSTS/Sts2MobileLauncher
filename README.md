@@ -26,6 +26,8 @@
 
 Optional [source-built Android engine and runtime](doc/build/building-and-packaging.md#native-perf): [Godot 4.5.1](https://github.com/godotengine/godot/tree/4.5.1-stable), [Swappy](https://github.com/godotengine/godot-swappy) and [Mono 9.0.7](https://github.com/dotnet/runtime/tree/v9.0.7). The GLES build submits the frame before waiting for the FPS cap, batches card cleanup in Godot on v0.115.0, and pairs with Mono to prepare frequently compiled methods during loading. Keep the matching signed template APK to roll back native libraries without deleting data.
 
+With a matching local compatibility pack and source-built runtime, performance records can also distinguish managed allocations, collection pauses and deferred native cleanup. [Compare GC settings on the same device](doc/build/adb-automation-debugging.md#gc-trials) before changing the nursery size; larger values can make an individual pause longer.
+
 ## Screenshots
 
 <p align="center">

@@ -4,6 +4,7 @@ import android.content.Context;
 import android.util.Log;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 
@@ -41,15 +42,7 @@ public final class AndroidRuntimeEnvironment {
 			return configuredPath;
 		}
 
-		// SGen reads this only when the native runtime starts. Do not override
-		// an explicit collector policy or grow the nursery to hide pauses.
-		if (Runtime.getRuntime().availableProcessors() >= 4) {
-			try {
-				android.system.Os.setenv("MONO_GC_PARAMS", "major=marksweep-conc-par,minor=simple-par", false);
-			} catch (android.system.ErrnoException error) {
-				Log.w(logTag, "Using the default Mono collector", error);
-			}
-		}
+		configureCollector(root, Runtime.getRuntime().availableProcessors(), logTag);
 
 		if (!homeConfigured) {
 			try {
@@ -79,6 +72,39 @@ public final class AndroidRuntimeEnvironment {
 		} catch (Throwable throwable) {
 			Log.w(logTag, "Unable to configure Android temp directory", throwable);
 			return null;
+		}
+	}
+
+	// A/B runs only. SGen permits parallel minor collections from 16 MiB,
+	// but a larger nursery can also increase the longest mobile pause.
+	static void configureCollector(File root, int processors, String tag) {
+		if (android.system.Os.getenv("MONO_GC_PARAMS") != null) return;
+		String policy = processors >= 4 ? "major=marksweep-conc-par,minor=simple-par" : "";
+		File trial = new File(root, "automation/gc-nursery-mib");
+		if (trial.isFile()) {
+			try (FileInputStream input = new FileInputStream(trial)) {
+				int first = input.read();
+				int next = input.read();
+				int size = 0;
+				if (first == '8') {
+					size = 8;
+				} else if ((first == '1' && next == '6') || (first == '3' && next == '2')) {
+					size = first == '1' ? 16 : 32;
+					next = input.read();
+				}
+				if (next == '\n') next = input.read();
+				if (next == -1 && size != 0) {
+					policy += (policy.isEmpty() ? "" : ",") + "nursery-size=" + size + "m";
+				}
+			} catch (IOException error) {
+				Log.w(tag, "Ignoring unreadable nursery trial", error);
+			}
+		}
+		if (policy.isEmpty()) return;
+		try {
+			android.system.Os.setenv("MONO_GC_PARAMS", policy, false);
+		} catch (android.system.ErrnoException error) {
+			Log.w(tag, "Using the default Mono collector", error);
 		}
 	}
 
