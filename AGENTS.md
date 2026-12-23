@@ -1,7 +1,7 @@
 # AGENTS.md
 
 面向编码代理与维护者的**全局总纲与文档路由**（本文件常驻注入，必须保持精简）。
-最后同步：2026-12-21。
+最后同步：2026-12-23。
 
 > **反膨胀硬规则（必守）**：本文件只保留全局红线、架构概览、高频命令与路由表，**严禁**把单个功能的实现细节、UI 像素参数、长段防回退说明或逐项回归清单直接追加到本文件（目标体积保持在 **15 KB 以内**，避免被代理上下文截断）。新增或变更模块级工程不变量、版本备忘与回归入口时，请写入下方路由表对应的 `doc/agent/*.md`；用户可见说明同步到 `README.md` / `doc/`；每次修改流水写入不提交的 `.agent/agent-docs/changelog/`。
 
@@ -17,11 +17,13 @@
   - 工程防回退护栏、版本矩阵备忘与回归清单更新对应 `doc/agent/*.md`；
   - 每次可见行为或维护规则变更在 ignored 的 `.agent/agent-docs/changelog/YYYY-MM-DD-简短主题.md` 新增记录（不提交，不要建 `doc/changelog/`）；
   - 新增直接引用资源、改编第三方仓库实现或新增依赖时同步 `THIRD_PARTY_LICENSES.md` 与 `README.md`。
-- **代码改动后默认构建验证**：完成用户要求的代码/资源修改后，默认运行导入版构建脚本便于测试（纯文档改动或用户明确跳过除外）：
-  ```bash
-  tools/package/build_importer_apk.sh
-  ```
 - **发布流程红线**：启动器“按 release 流程”默认只执行[网盘内测阶段](doc/build/building-and-packaging.md#0-启动器发布先内测再公开)：构建导入版与直装版并上传到两个网盘各自的版本文件夹，每盘只私发一个无提取码文件夹链接（夸克永久、钛盘 `model=2`），此阶段不打 tag、不发 GitHub Release；等用户明确确认内测通过后再用同一导入版发 GitHub Release。网盘目录与 CLI 命令见本地 `.agent/agent-docs/release-process.md`。
+
+### 编码代理开发节奏
+
+1. **开工先协调**：默认同一工作区可能有多个代理。先查看父仓库和 `port-mod/` 的 HEAD、暂存区及工作区改动，再与并行代理约定各自负责的文件或代码段。遇到重叠先协商由一人整合；发现文件有新改动时，基于最新内容继续，禁止覆盖、回滚或收起他人的改动。
+2. **按改动验证**：运行相关检查；代码或资源改动默认再运行 `tools/package/build_importer_apk.sh`（纯文档改动或用户明确要求跳过构建时除外）。共用同一工作区时，先协调好顺序，串行执行 runtime 同步、Gradle 测试和 APK 打包。**仅在用户明确要求时才用模拟器验证**，不自动启动或连接已有模拟器。
+3. **完成即本地提交**：每次修改（含纯文档）验证通过后，除非用户明确要求不提交，直接 commit，不等再次确认。提交前核对差异，按文件或变更块只选本次任务的内容，不夹带他人已暂存或未暂存的工作；涉及 `port-mod/` 时先提交子模块，再核对并提交父仓库指针。回复列出提交短哈希和验证结果，未经用户要求不 push。
 
 ## 1. 四层架构速览
 
@@ -89,7 +91,7 @@ tools/android/sync-runtime-from-references.sh
 # 巡检父仓库与 port-mod submodule HEAD/分支/脏状态
 tools/git/report-heads.sh
 
-# ADB 自动化构建安装、状态查询与启动采集
+# 按需使用 ADB 构建安装、查询状态与启动采集；模拟器仅限用户明确要求时使用
 tools/debug/sts2-adb-debug.sh build-install
 tools/debug/sts2-adb-debug.sh status --pull
 tools/debug/sts2-adb-debug.sh launch --mode perf --preload aggressive --logcat-duration 45 --perfetto 45 --pull
