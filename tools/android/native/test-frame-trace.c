@@ -107,6 +107,53 @@ static void native_within_managed(void) {
     assert(!sts2_trace_native_v1.begin());
 }
 
+static int descriptions;
+static int describe_node(uint64_t id, uint16_t *out, int capacity) {
+    descriptions++;
+    if (!id) return 0; // freed during callback
+    if (id == 1) {
+        out[capacity - 1] = 0xd83d;
+        return capacity;
+    }
+    assert(id == 2);
+    memcpy(out, TEXT("战斗.cs") * 2);
+    return 5;
+}
+
+static void tree_callbacks(void) {
+    uint64_t epoch = start_epoch();
+    assert(!sts2_trace_tree_v1.active());
+    begin_frame(epoch);
+    assert(sts2_trace_tree_v1.active());
+    uint64_t root = sts2_trace_native_v1.begin();
+    tick += 2;
+    uint64_t ready = sts2_trace_tree_v1.begin();
+    tick += 3;
+    uint64_t callback = sts2_trace_tree_v1.begin();
+    tick += 4;
+    uint64_t nested = sts2_trace_native_v1.begin();
+    tick += 10;
+    sts2_trace_native_v1.end(nested, "sts2.enter_tree");
+    sts2_trace_tree_v1.end(callback, TEXT("engine.tree_script_ready"), 1, describe_node);
+    assert(trace.phases[1].label.detail_length == DETAIL_LENGTH - 1);
+    callback = sts2_trace_tree_v1.begin();
+    tick += 6;
+    sts2_trace_tree_v1.end(callback, TEXT("engine.tree_script_ready"), 2, describe_node);
+    callback = sts2_trace_tree_v1.begin();
+    tick += 1;
+    sts2_trace_tree_v1.end(callback, TEXT("engine.tree_script_ready"), 3, describe_node);
+    sts2_trace_tree_v1.end(ready, TEXT("engine.tree_ready"), 0, describe_node);
+    sts2_trace_native_v1.end(root, "sts2.enter_tree");
+    const Trace *frame = finish_frame(epoch);
+    assert(frame->size == 3 && !frame->dropped && descriptions == 3);
+    assert(frame->phases[0].total_ns == 12 && frame->phases[0].count == 2);
+    const Phase *script = &frame->phases[1];
+    assert(script->total_ns == 11 && script->count == 3 && script->slowest_ns == 6);
+    assert(script->label.detail_length == 5 && !memcmp(script->label.detail, TEXT("战斗.cs") * 2));
+    assert(frame->phases[2].total_ns == 3 && !frame->phases[2].label.detail_length);
+    stop_epoch(epoch);
+}
+
 static void slow_messages(void) {
     uint64_t epoch = start_epoch();
     begin_frame(epoch);
@@ -214,6 +261,7 @@ static void bounds(void) {
 int main(void) {
     nesting_and_lifecycle();
     native_within_managed();
+    tree_callbacks();
     slow_messages();
     draw_boundaries();
     bounds();

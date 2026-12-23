@@ -163,24 +163,51 @@ static Phase *find_phase(const uint16_t *name, int length, const uint16_t *key, 
     return phase;
 }
 
-void sts2_trace_end_v1(uint64_t token, const uint16_t *name, int length, const uint16_t *detail, int detail_length) {
-    if (!sts2_trace_active_v1() || !trace.depth) return;
+// Only a new exclusive maximum needs a label. Tree callbacks can run thousands
+// of times in a frame; don't resolve a node or format its script path each time.
+static Phase *finish_scope(uint64_t token, const uint16_t *name, int length) {
+    if (!sts2_trace_active_v1() || !trace.depth) return NULL;
     Scope *scope = &trace.stack[trace.depth - 1];
-    if (scope->token != token) return; // stale scope from an abandoned frame
+    if (scope->token != token) return NULL; // stale scope from an abandoned frame
     int64_t elapsed = now_ns() - scope->start_ns;
     if (--trace.depth) trace.stack[trace.depth - 1].children_ns += elapsed;
     Phase *phase = trace.depth < MAX_DEPTH ? find_phase(name, length, NULL, 0) : NULL;
     if (!phase) {
         trace.dropped++;
-        return;
+        return NULL;
     }
     int64_t exclusive = elapsed - scope->children_ns;
     phase->total_ns += exclusive;
-    if (!phase->count++ || exclusive > phase->slowest_ns) {
-        phase->slowest_ns = exclusive;
-        set_detail(&phase->label, detail, detail_length);
-    }
+    if (phase->count++ && exclusive <= phase->slowest_ns) return NULL;
+    phase->slowest_ns = exclusive;
+    phase->slowest_start_ns = scope->start_ns;
+    phase->slowest_wall_ns = elapsed;
+    return phase;
 }
+
+void sts2_trace_end_v1(uint64_t token, const uint16_t *name, int length, const uint16_t *detail, int detail_length) {
+    Phase *phase = finish_scope(token, name, length);
+    if (phase) set_detail(&phase->label, detail, detail_length);
+}
+
+typedef int (*TreeDetail)(uint64_t, uint16_t *, int);
+
+static void end_tree(uint64_t token, const uint16_t *name, int length, uint64_t id, TreeDetail describe) {
+    Phase *phase = finish_scope(token, name, length);
+    if (!phase) return;
+    Label *label = &phase->label;
+    int n = describe(id, label->detail, DETAIL_LENGTH);
+    if (n && (label->detail[n - 1] & 0xfc00) == 0xd800) n--;
+    label->detail_length = n;
+}
+
+// Optional, independent of sts2_trace_native_v1. The engine checks the frame
+// once per _set_tree and never retains a Node pointer across a notification.
+__attribute__((visibility("default"))) const struct {
+    int (*active)(void);
+    uint64_t (*begin)(void);
+    void (*end)(uint64_t, const uint16_t *, int, uint64_t, TreeDetail);
+} sts2_trace_tree_v1 = { sts2_trace_active_v1, sts2_trace_begin_v1, end_tree };
 
 // Godot and Mono resolve this pair once, before running any probes. Begin is
 // the same thread/epoch gate as for managed scopes, including on GC workers.

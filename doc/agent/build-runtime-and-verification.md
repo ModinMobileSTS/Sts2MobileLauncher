@@ -39,6 +39,7 @@
    - `apply-series.sh` 只接受原版树或与补丁序列前缀精确一致的源码；新补丁同时进入构建与 staging 配方。`frame-stages.patch` / `vm-trace.patch` 在首次加载时解析进程内录制接口，不在 GC 暂停区查找符号。`uid.patch` 仅给同 UID 同路径的已验证回退消重，真实 UID 表始终优先，不修改用户 PCK。
    - `particle-batches.patch` 只合并 GLES3 标准材质、连续、分数增量、名义步数 ≥60 的合格 2D 初始化；新纳入的固定步长需保留含端点循环的结束相位、帧序号和常规固定步长。一次性、爆发、碰撞、拖尾、子发射器、手动推进、自定义 shader 不改。跑 `audit-particle-costs.py --old-source <旧解包根> --new-source <新解包根>`、`test-particle-preprocess.cpp` 与 `test-frame-trace.c`，统计不等于实际 GPU 时间。
    - `noise-jobs.patch` 只在支持线程的 Android 游戏模板上异步生成原生 FastNoiseLite 纹理。不可后台读取共享可变资源，不能在析构或消息队列中等待未完成任务。主线程保留 RID、合并变更、丢弃过期结果；脚本和私有加载队列不能误走该分支。检查首次加载、重入修改、离树释放和关闭。
+   - `tree-trace.patch` 只细分性能记录，不逐节点发 ATrace。单节点计时不跨子树递归，复用原生独占栈；`sts2_trace_tree_v1` 缺失时保留外层。按 ObjectID 仅为新最慢样本取详情，不持有节点、不读动态名称。跑 `test-frame-trace.c`，真机核对深树、Ready 内同步挂载、重入和退树、关闭记录；[字段口径](../build/adb-automation-debugging.md#performance-recording)。
 
 ## 4. APK 打包与本体重导出关键红线
 

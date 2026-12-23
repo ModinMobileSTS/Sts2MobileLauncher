@@ -10,7 +10,7 @@ tools="$ANDROID_HOME/ndk/28.1.13356709/toolchains/llvm/prebuilt/linux-x86_64/bin
 cd "$root/godot"
 [[ $(git rev-parse HEAD) == f62fdbde15035c5576dad93e586201f4d41ef0cb ]] || {
     echo 'Expected Godot 4.5.1-stable' >&2; exit 1; }
-patches=(godot.patch canvas.patch frame-stages.patch uid.patch material-scan.patch noise-jobs.patch particle-batches.patch)
+patches=(godot.patch canvas.patch frame-stages.patch uid.patch material-scan.patch noise-jobs.patch particle-batches.patch tree-trace.patch)
 bash "$here/apply-series.sh" "${patches[@]/#/$here/}"
 archive="$root/godot-swappy.zip"
 if [[ ! -f $archive ]]; then

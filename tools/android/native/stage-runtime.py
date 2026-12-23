@@ -125,7 +125,7 @@ def stage(out, mode):
     if hashes(ANDROID / 'assets/dotnet_bcl', BCL) != BCL:
         raise ValueError('Unsupported GodotSharp, CoreLib or MonoMod helper')
     check_build(out / 'godot', {ENGINE}, ['godot.patch', 'canvas.patch', 'frame-stages.patch', 'uid.patch', 'material-scan.patch',
-                                          'noise-jobs.patch', 'particle-batches.patch',
+                                          'noise-jobs.patch', 'particle-batches.patch', 'tree-trace.patch',
                                           'apply-series.sh', 'build-godot.sh', 'PatchGodotSwap.java'])
     root = out.parent
     notices = {

@@ -183,6 +183,20 @@ tools/debug/sts2-adb-debug.sh --help
 - `measured_ns` 为独占耗时合计；`unattributed_ns` 为剩余渲染时间。`dropped_spans` 表示超出容量或未闭合的计时段，不是丢帧。最多保留 40 类，详情截断到 192 个 UTF-16 单位。后台 JIT、异步读盘和驱动内部等待不能由这些时间直接推断。
 - `dominant` 比较各时间段，取 `measured`、`swap`、`inter_frame_wait`、`cpu_gap` 或 `unknown`。先比较 `phases` 中的独占耗时，再看未覆盖时间；`cpu_gap` 与现有时间段有重叠，不能再次相加。首次开启记录安装探针的开销单列 `trace.install`。每个慢阶段还保留 `slowest_start_ns` / `slowest_wall_ns`，可与 `frame_start_ns` 对齐；不抓调用栈，不记录存档内容。
 
+自编引擎的入树耗时按下表拆分。对照旧版 `engine.enter_tree`，应将同帧 `engine.enter_tree` 和以下 `engine.tree_*` 的 `exclusive_ns` 相加；已单列的资源加载、JIT 等仍不计入。`slowest_ns` 是各阶段独立的最大值，不能相加还原一次挂载。若 `dropped_spans` 非零，汇总可能不完整。
+
+| 阶段 | 统计内容 |
+|---|---|
+| `engine.enter_tree` | 挂载、遍历及其余未细分工作；`count` 是挂载次数 |
+| `engine.tree_enter` | 每个节点的入树注册、原生通知、`tree_entered` 和父节点的 `child_entered_tree` 信号；看 `count` 判断节点量 |
+| `engine.tree_script_enter` / `engine.tree_script_ready` | `_enter_tree` / `_ready` 虚调用，含查找与分发，不代表一定有脚本实现 |
+| `engine.tree_node_added` | `SceneTree` 的节点加入通知及同步监听器 |
+| `engine.tree_ready` | 每个节点的入树后通知、Ready 通知及信号剩余耗时；重入树可能不再调用 `_ready` |
+| `engine.tree_hook_probe` | Ready 时检查并启用输入、处理和物理处理回调 |
+| `engine.tree_changed` | 本次挂载结束时的场景树变更通知 |
+
+`engine.tree_*` 的 `detail` 对应本帧该阶段独占耗时最长的一次，包含原生类型、能取得的脚本文件名和节点自身的 `res://` 场景路径。节点已释放时可能为空。它不是所有节点的列表，也不能用同一帧不同阶段的 `detail` 拼出调用链。
+
 例：按时长列出超过 100 ms 的帧及最耗时的实测阶段：
 
 ```bash
