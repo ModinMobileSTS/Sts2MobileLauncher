@@ -10,8 +10,11 @@ static const uint64_t lobby = 0x0180000100000007ULL;
 static int entered, accepted, released, sent, left, holding, frames;
 static struct { uint64_t handle; int id, size; } completion;
 static int next_id;
+static int presence_set, presence_clear;
 static unsigned char status[712];
 static int status_size;
+static unsigned char join_data[264];
+static int join_size;
 static unsigned char wire[1024];
 static int wire_size;
 static bool incoming;
@@ -23,6 +26,11 @@ static const char *friend_name(void *self, uint64_t id) { assert(id == peer); re
 static bool game_played(void *self, uint64_t id, uint64_t *out) {
     assert(id == peer);
     out[0] = 2868840; out[1] = 0; out[2] = lobby;
+    return true;
+}
+static bool set_presence(void *self, const char *key, const char *value) {
+    assert(!strcmp(key, "status"));
+    if (value && value[0]) presence_set++; else presence_clear++;
     return true;
 }
 static uint64_t match(int id, int size) {
@@ -59,13 +67,40 @@ static void frame(void *self) { frames++; }
 static bool get_callback(int pipe, SteamCallback *msg) {
     assert(pipe == 7 && !holding && frames);
     if (!next_id) return false;
-    *msg = (SteamCallback){1, next_id, &completion, sizeof completion};
-    if (next_id == 1221) { msg->param = status; msg->size = status_size; }
+    if (next_id == 333 || next_id == 337)
+        *msg = (SteamCallback){1, next_id, join_data, join_size};
+    else {
+        *msg = (SteamCallback){1, next_id, &completion, sizeof completion};
+        if (next_id == 1221) { msg->param = status; msg->size = status_size; }
+    }
     next_id = 0;
     holding = 1;
     return true;
 }
 static void free_callback(int pipe) { assert(pipe == 7 && holding); holding = 0; }
+void queue_join(int id) {
+    assert((id == 333 || id == 337) && !next_id && !holding);
+    memset(join_data, 0, sizeof join_data);
+    if (id == 333) {
+        memcpy(join_data, &lobby, sizeof lobby);
+        memcpy(join_data + 8, &peer, sizeof peer);
+        join_size = 16;
+    } else {
+        memcpy(join_data, &peer, sizeof peer);
+        memcpy(join_data + 8, "lobby-invite", sizeof "lobby-invite");
+        join_size = 264;
+    }
+    next_id = id;
+}
+
+int consume_join(int expected) {
+    SteamCallback msg;
+    if (!SteamAPI_ManualDispatch_GetNextCallback(7, &msg)) return 0;
+    int ok = msg.id == expected && msg.param == join_data && msg.size == join_size;
+    SteamAPI_ManualDispatch_FreeLastCallback(7);
+    return ok;
+}
+
 void connection_event(int state, int size) {
     assert(!next_id && !holding);
     memset(status, 0, sizeof status);
@@ -119,7 +154,7 @@ static int receive(void *self, int conn, void **out, int max) {
 }
 void deliver_handshake(void) { assert(!incoming && sent); incoming = true; }
 int event_count(int which) {
-    int values[] = {accepted, sent, released, entered, left, holding};
+    int values[] = {accepted, sent, released, entered, left, holding, presence_set, presence_clear};
     return values[which];
 }
 static bool ping(void *self, float age) { return age > 0; }
@@ -128,7 +163,8 @@ static int current(void *self, void *details) { return 100; }
 static void *lookup(void *self, int user, int pipe, const char *version) {
     assert(user == 1 && pipe == 7);
     static void *user_v[] = {[2]=get_id}, **u = user_v;
-    static void *friends_v[] = {[3]=count, [4]=by_index, [7]=friend_name, [8]=game_played}, **f = friends_v;
+    static void *friends_v[] = {[3]=count, [4]=by_index, [7]=friend_name, [8]=game_played,
+        [43]=set_presence}, **f = friends_v;
     static void *match_v[] = {[13]=create, [14]=join, [15]=leave, [17]=members, [18]=member, [35]=owner}, **m = match_v;
     static void *utils_v[] = {[1]=current, [7]=ping}, **n = utils_v;
     static void *sockets_v[] = {[2]=listen_p2p, [3]=connect_p2p, [4]=accept_p2p, [5]=close_conn,

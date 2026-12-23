@@ -73,7 +73,8 @@
   - 设备偏好按 profile id 存获准 SteamID（默认关，不写入存档或 `instance.json`，删配置时清除；旧设备授权仅首次 bootstrap 前迁给已选现存配置）；授权 SteamID 绑定一次性启动凭据，`--sts2-bionic-steam` 只由启动器签发，不接受外部指定。
   - 仅匹配的 schema 2 full `bionic_steam_api=1` + 锁定 `Steamworks.NET` + 私有导入五库可用；严禁打包 Valve 原生库或重用他人/未许可会话。JNI 全局登录管道与游戏单线程回调管道分离；不伪造 PC 平台、不跳订阅、不用 LAN 伪装、不重写消息/握手。
   - 开关先后台校验五库，缺失/损坏才提示下载（不可用“已提示”偏好替代）；用户确认后直连 `https://downloads.gamenative.app/steam-androidarm64-20260709.tzst`（不带 Steam 凭据、不跟随重定向），与本地导入共用固定长度/SHA-256/白名单/原子安装；取消/销毁中止请求；安装不等于授权，仍须按 SteamID 确认。
-  - 回归：`BionicSteamModeTest`、`BionicSteamRuntimeTest`、`CompatLaunchReadinessTest`、`tools/android/test-bionic-steam.sh --matrix`（`tools/android/tests/BionicSteam.Tests/pipe.c` 仅模拟接口边界，严禁入 APK；公网联机仍须真机与同版本 PC 好友双向验证）。
+  - 绑定游戏 pipe 后必须创建原版 `SteamJoinCallbackHandler`，并保留 Steam `GameLobbyJoinRequested_t`（333）/`GameRichPresenceJoinRequested_t`（337）回调及 16/264 字节布局，不能再像未知回调一样释放；状态发布只使用已校验 `SteamFriends` 接口，不启用桌面 Overlay、Stats、Workshop 或 RemoteStorage。
+  - 回归：`BionicSteamModeTest`、`BionicSteamRuntimeTest`、`CompatLaunchReadinessTest`、`tools/android/test-bionic-steam.sh --matrix`（`tools/android/tests/BionicSteam.Tests/pipe.c` 仅模拟接口边界，严禁入 APK；公网联机仍须真机验证在线状态、Lobby 邀请、同版本 PC 好友双向加入和会话时长）。
 
 ## 6. 跨版本杂项与 MOD 兼容性排查规范
 

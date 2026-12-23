@@ -24,3 +24,12 @@ typedef struct {
 int sts2_bind_steam_api(const SteamGamePipe *game);
 // 0 off, 1 pending, 2 ready, negative terminal error. Nonblocking.
 int sts2_steam_status(void);
+
+// Publish/clear the app-level rich-presence status after the authorized game pipe is ready.
+// These functions operate only on the verified SteamFriends interface.
+int sts2_steam_publish_presence(void);
+void sts2_steam_clear_presence(void);
+
+// Steamworks.NET manual-dispatch entrypoints used by the managed callback dispatcher.
+bool SteamAPI_ManualDispatch_GetNextCallback(int pipe, SteamCallback *msg);
+void SteamAPI_ManualDispatch_FreeLastCallback(int pipe);

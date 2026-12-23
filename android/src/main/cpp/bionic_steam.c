@@ -283,6 +283,7 @@ static int serve_game(Host *host) {
     // A headless login has no desktop friends UI to go online and receive lobby presence.
     METHOD(host->friends, FRIENDS_SET_PERSONA_STATE, void (*)(void *, int))(host->friends, 1);
     if (!advance(STARTING, READY)) return STOPPED;
+    (void)sts2_steam_publish_presence();
 
     int64_t next_check = now_ms() + 1000;
     while (sts2_steam_status() == READY) {
@@ -309,6 +310,7 @@ static void *login_worker(void *arg) {
     if (!result) result = connect_game(&host);
     if (!result) result = authorize_game(&host, steam_id);
     if (!result) result = serve_game(&host);
+    sts2_steam_clear_presence();
     finish(result);
     // LogOff also cancels an outstanding LogOn. Never unload the client or
     // release pipes/interfaces underneath a game thread still returning from it.
