@@ -225,6 +225,70 @@ static void jit_evidence(void) {
     assert(jit_descriptions == 3 && !finish_frame(epoch));
 }
 
+static int shader_descriptions;
+static int describe_shader(const void *context, uint16_t *out, int capacity) {
+    shader_descriptions++;
+    const uint16_t *text = context;
+    int n = 0;
+    while (n < capacity && text[n]) {
+        out[n] = text[n];
+        n++;
+    }
+    return n;
+}
+
+static void shader_evidence(void) {
+    uint64_t epoch = start_epoch();
+    assert(!sts2_trace_shader_v1.begin());
+    begin_frame(epoch);
+    uint64_t stale = sts2_trace_shader_v1.begin();
+    begin_frame(epoch);
+    tick = 0;
+    uint64_t outer = sts2_trace_shader_v1.begin();
+    sts2_trace_shader_v1.end(stale, 0, NULL, describe_shader);
+    tick = 2;
+    uint64_t binary = sts2_trace_shader_v1.begin();
+    tick = 12;
+    sts2_trace_shader_v1.end(binary, 1, u"CanvasShaderGLES3 cache=hit", describe_shader);
+    tick = 13;
+    sts2_trace_shader_v1.end(outer, 0, u"CanvasShaderGLES3 cache=missing_mask", describe_shader);
+    uint64_t compile = sts2_trace_shader_v1.begin();
+    tick = 19;
+    uint16_t material[] = u"ParticlesShaderGLES3 cache=rejected sts2-ppm:42";
+    sts2_trace_shader_v1.end(compile, 0, material, describe_shader);
+    material[0] = 'X';
+    compile = sts2_trace_shader_v1.begin();
+    tick = 25;
+    sts2_trace_shader_v1.end(compile, 0, NULL, describe_shader); // tie preserves first maximum
+    const Trace *frame = finish_frame(epoch);
+    assert(frame && frame->size == 2 && !frame->dropped && shader_descriptions == 3);
+    const Phase *cache = &frame->phases[0], *source = &frame->phases[1];
+    assert(!memcmp(cache->label.phase, TEXT("engine.shader_binary") * 2));
+    assert(cache->count == 1 && cache->total_ns == 10 && cache->slowest_start_ns == 2);
+    assert(!memcmp(cache->label.detail, TEXT("CanvasShaderGLES3 cache=hit") * 2));
+    assert(!memcmp(source->label.phase, TEXT("engine.shader_compile") * 2));
+    assert(source->count == 3 && source->total_ns == 15 && source->slowest_ns == 6);
+    assert(source->slowest_start_ns == 13 && source->slowest_wall_ns == 6);
+    assert(source->label.detail_length == (int)(sizeof(material) / sizeof(*material) - 1));
+    assert(!memcmp(source->label.detail, TEXT("ParticlesShaderGLES3 cache=rejected sts2-ppm:42") * 2));
+
+    begin_frame(epoch);
+    uint16_t long_path[DETAIL_LENGTH + 1];
+    for (int i = 0; i < DETAIL_LENGTH - 1; i++) long_path[i] = 'x';
+    long_path[DETAIL_LENGTH - 1] = 0xd83d;
+    long_path[DETAIL_LENGTH] = 0xde00;
+    binary = sts2_trace_shader_v1.begin();
+    tick++;
+    sts2_trace_shader_v1.end(binary, 1, long_path, describe_shader);
+    frame = finish_frame(epoch);
+    assert(frame && frame->size == 1 && frame->phases[0].label.detail_length == DETAIL_LENGTH - 1);
+    begin_frame(epoch);
+    compile = sts2_trace_shader_v1.begin();
+    stop_epoch(epoch);
+    sts2_trace_shader_v1.end(compile, 0, NULL, describe_shader);
+    assert(shader_descriptions == 4 && !finish_frame(epoch));
+}
+
 static int descriptions;
 static int describe_node(uint64_t id, uint16_t *out, int capacity) {
     descriptions++;
@@ -380,6 +444,7 @@ int main(void) {
     nesting_and_lifecycle();
     native_within_managed();
     jit_evidence();
+    shader_evidence();
     allocation_and_gc_evidence();
     tree_callbacks();
     slow_messages();

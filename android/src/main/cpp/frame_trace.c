@@ -333,6 +333,27 @@ __attribute__((visibility("default"))) const struct {
     void (*end)(uint64_t, int64_t, int64_t, const void *, JitDescribe);
 } sts2_trace_jit_v1 = { jit_elapsed, end_jit };
 
+// The GLES scope owns its version and resource hints. Borrow them only for
+// the slowest exclusive sample, never across a callback or a frame boundary.
+typedef int (*ShaderDetail)(const void *, uint16_t *, int);
+
+static void end_shader(uint64_t token, int binary, const void *scope, ShaderDetail describe) {
+    static const uint16_t compile_name[] = u"engine.shader_compile";
+    static const uint16_t binary_name[] = u"engine.shader_binary";
+    Phase *phase = binary ? finish_scope(token, binary_name, sizeof(binary_name) / sizeof(*binary_name) - 1)
+                          : finish_scope(token, compile_name, sizeof(compile_name) / sizeof(*compile_name) - 1);
+    if (!phase) return;
+    Label *label = &phase->label;
+    int n = describe(scope, label->detail, DETAIL_LENGTH);
+    if (n && (label->detail[n - 1] & 0xfc00) == 0xd800) n--;
+    label->detail_length = n;
+}
+
+__attribute__((visibility("default"))) const struct {
+    uint64_t (*begin)(void);
+    void (*end)(uint64_t, int, const void *, ShaderDetail);
+} sts2_trace_shader_v1 = { sts2_trace_begin_v1, end_shader };
+
 // Optional, independent of sts2_trace_native_v1. The engine checks the frame
 // once per _set_tree and never retains a Node pointer across a notification.
 __attribute__((visibility("default"))) const struct {

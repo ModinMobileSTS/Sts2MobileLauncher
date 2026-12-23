@@ -1,0 +1,227 @@
+diff --git a/core/core_bind.cpp b/core/core_bind.cpp
+--- a/core/core_bind.cpp
++++ b/core/core_bind.cpp
+@@ -46,4 +46,5 @@
+ #ifdef GLES3_ENABLED
+ #include "drivers/gles3/shader_gles3.h"
++#include "drivers/gles3/sts2_shader_learning.h"
+ #endif
+ #endif
+@@ -2106,4 +2107,6 @@
+ 	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_prepare_2d", "material", "kind", "uses"), &ShaderGLES3::warmup_2d);
+ 	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_stats"), &ShaderGLES3::warmup_stats);
++	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_prepare_2d_v3", "input", "kind", "uses", "path", "startup", "expected", "mask"), &Sts2ShaderPreparation::prepare);
++	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_drain_misses", "enable"), &Sts2ShaderPreparation::drain);
+ #endif
+ #endif
+diff --git a/drivers/gles3/storage/material_storage.cpp b/drivers/gles3/storage/material_storage.cpp
+--- a/drivers/gles3/storage/material_storage.cpp
++++ b/drivers/gles3/storage/material_storage.cpp
+@@ -2283,4 +2283,11 @@
+ 	if (shader->data) {
+ 		shader->data->set_path_hint(p_path);
++#ifdef ANDROID_ENABLED
++		if (shader->mode == RS::SHADER_PARTICLES) {
++			shaders.particles_process_shader.version_set_sts2_path(static_cast<ParticlesShaderData *>(shader->data)->version, p_path);
++		} else if (shader->mode == RS::SHADER_CANVAS_ITEM) {
++			shaders.canvas_shader.version_set_sts2_path(static_cast<CanvasShaderData *>(shader->data)->version, p_path);
++		}
++#endif
+ 	}
+ }
+diff --git a/drivers/gles3/shader_gles3.cpp b/drivers/gles3/shader_gles3.cpp
+--- a/drivers/gles3/shader_gles3.cpp
++++ b/drivers/gles3/shader_gles3.cpp
+@@ -782,7 +782,54 @@
+ 	// The three base hashes include the raw vendor, renderer, driver version,
+ 	// built-in GLSL and platform defines. Never use the shortened adapter name.
+-	return "2d-v3:GLSC" + itos(cache_file_version) + ":" + canvas + ":" + particles + ":" + copy;
++	return "2d-v4:GLSC" + itos(cache_file_version) + ":" + canvas + ":" + particles + ":" + copy;
+ }
+ 
++static bool sts2_collect_misses = false;
++static PackedStringArray sts2_shader_misses;
++
++bool sts2_learning_active() {
++	return sts2_collect_misses && sts2_shader_misses.size() < 32 && !Sts2ShaderPreparation::current;
++}
++
++void sts2_learn_program(const String &p_family, const String &p_version, uint64_t p_mask) {
++	const bool particles = p_family == "ParticlesShaderGLES3";
++	if (!particles && p_family != "CanvasShaderGLES3") {
++		return;
++	}
++	const String path = sts2_shader_path();
++	if (path.length() > 512 || (!(particles && path.begins_with("sts2-ppm:")) && !path.ends_with(".gdshader"))) {
++		return;
++	}
++	String record = (particles ? "P:" : "C:") + p_version + ":" + itos(p_mask) + ":" + path;
++	if (!sts2_shader_misses.has(record)) {
++		sts2_shader_misses.push_back(record);
++	}
++}
++
++PackedStringArray Sts2ShaderPreparation::drain(bool p_enable) {
++	if (!sts2_gl_ready()) {
++		return {};
++	}
++	sts2_collect_misses = p_enable;
++	PackedStringArray batch = sts2_shader_misses;
++	sts2_shader_misses.clear();
++	return batch;
++}
++
++String Sts2ShaderPreparation::prepare(const Variant &p_input, int p_kind, int p_uses, const String &p_path, bool p_startup, const String &p_expected, int64_t p_mask) {
++	if (!sts2_gl_ready()) {
++		return String();
++	}
++	Sts2ShaderPreparation scope(p_path, p_startup, p_expected, p_mask);
++	if (p_kind == 7) {
++		if (!p_startup || p_expected.is_empty() || p_input.get_type() != Variant::INT) {
++			return String();
++		}
++		Ref<ParticleProcessMaterial> material = ParticleProcessMaterial::from_warmup_key(uint64_t(p_input));
++		return material.is_valid() ? ShaderGLES3::warmup_2d(material, 4, 0) : String();
++	}
++	return ShaderGLES3::warmup_2d(p_input, p_kind, p_uses);
++}
++
+ // These are usage bits, not a GLSL specialization. A shared shader can be
+ // drawn several ways, each requiring a separate program in the same file.
+@@ -929,4 +976,22 @@
+ 		return String();
+ 	}
++	const auto *scope = Sts2ShaderPreparation::current;
++	if (scope && !scope->expected.is_empty()) {
++		// Never accept raw specialization bits from disk. Match a real
++		// command for this driver and the freshly generated program.
++		const bool particles = name == "ParticlesShaderGLES3";
++		if ((!particles && name != "CanvasShaderGLES3") ||
++				scope->expected != (particles ? "P:" : "C:") + _version_get_sha1(version)) {
++			return String();
++		}
++		uint64_t mask = scope->mask;
++		if (mask != p_mask && mask != specialization_default_mask) {
++			if (particles) return String();
++			if (mask == (p_mask | CanvasShaderGLES3::USE_NINEPATCH)) p_canvas_uses = STS2_NINEPATCH;
++			else if (mask == (p_mask | CanvasShaderGLES3::USE_ATTRIBUTES)) p_canvas_uses = STS2_MESH;
++			else if (mask == (p_mask | CanvasShaderGLES3::USE_ATTRIBUTES | CanvasShaderGLES3::USE_INSTANCING)) p_canvas_uses = STS2_INSTANCES;
++			else return String();
++		}
++	}
+ 	const uint64_t before = sts2_source_count;
+ 	if (version->variants.is_empty()) {
+diff --git a/scene/resources/particle_process_material.cpp b/scene/resources/particle_process_material.cpp
+--- a/scene/resources/particle_process_material.cpp
++++ b/scene/resources/particle_process_material.cpp
+@@ -32,4 +32,7 @@
+ 
+ #include "core/version.h"
++#ifdef ANDROID_ENABLED
++#include "scene/resources/placeholder_textures.h"
++#endif
+ 
+ Mutex ParticleProcessMaterial::dirty_materials_mutex;
+@@ -1252,4 +1255,46 @@
+ }
+ 
++#ifdef ANDROID_ENABLED
++// Build a private, non-emitting material. Only presence and orbit texture
++// type affect program generation. Recompute the key to reject unknown bits.
++Ref<ParticleProcessMaterial> ParticleProcessMaterial::from_warmup_key(uint64_t p_key) {
++	MaterialKey key;
++	memcpy(&key, &p_key, sizeof(key));
++	if (key.invalid_key || !(key.particle_flags & (1 << PARTICLE_FLAG_DISABLE_Z)) ||
++			key.emission_shape >= EMISSION_SHAPE_MAX || key.sub_emitter >= SUB_EMITTER_MAX || key.collision_mode >= COLLISION_MAX) {
++		return {};
++	}
++	Ref<ParticleProcessMaterial> m;
++	m.instantiate();
++	m->emission_shape = EmissionShape(key.emission_shape);
++	m->sub_emitter_mode = SubEmitterMode(key.sub_emitter);
++	m->collision_mode = CollisionMode(key.collision_mode);
++	m->collision_scale = key.collision_scale;
++	m->attractor_interaction_enabled = key.attractor_enabled;
++	m->turbulence_enabled = key.turbulence_enabled;
++	for (int i = 0; i < PARTICLE_FLAG_MAX; ++i) {
++		m->particle_flags[i] = (key.particle_flags >> i) & 1;
++	}
++	Ref<Texture2D> sampler = memnew(PlaceholderTexture2D);
++	if (key.texture_color) m->color_ramp = sampler;
++	if (key.alpha_curve) m->alpha_curve = sampler;
++	if (key.emission_curve) m->emission_curve = sampler;
++	if (key.has_initial_ramp) m->color_initial_ramp = sampler;
++	if (key.limiter_curve) m->velocity_limit_curve = sampler;
++	if (key.has_emission_color) m->emission_color_texture = sampler;
++	for (int i = 0; i < PARAM_MAX; ++i) {
++		if (key.texture_mask & (1 << i)) {
++			m->tex_parameters[i] = sampler;
++		}
++	}
++	if (key.orbit_uses_curve_xyz) {
++		m->tex_parameters[PARAM_ORBIT_VELOCITY] = Ref<CurveXYZTexture>(memnew(CurveXYZTexture));
++	} else if (key.texture_mask & (1 << PARAM_ORBIT_VELOCITY)) {
++		m->tex_parameters[PARAM_ORBIT_VELOCITY] = Ref<CurveTexture>(memnew(CurveTexture));
++	}
++	return m->get_warmup_key() == p_key ? m : Ref<ParticleProcessMaterial>();
++}
++#endif
++
+ void ParticleProcessMaterial::flush_changes() {
+ 	MutexLock lock(dirty_materials_mutex);
+diff --git a/scene/resources/particle_process_material.h b/scene/resources/particle_process_material.h
+--- a/scene/resources/particle_process_material.h
++++ b/scene/resources/particle_process_material.h
+@@ -516,4 +516,5 @@
+ 		return result;
+ 	}
++	static Ref<ParticleProcessMaterial> from_warmup_key(uint64_t p_key);
+ #endif
+ 
+diff --git a/drivers/gles3/sts2_shader_learning.h b/drivers/gles3/sts2_shader_learning.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/gles3/sts2_shader_learning.h
+@@ -0,0 +1,42 @@
++#pragma once
++
++#include "core/variant/variant.h"
++
++// Render thread only. A preparation call never spans a yield or retains its inputs.
++struct Sts2ShaderPreparation {
++	const String &path;
++	bool startup;
++	const String &expected;
++	int64_t mask;
++	static inline thread_local const Sts2ShaderPreparation *current = nullptr;
++	const Sts2ShaderPreparation *previous = current;
++
++	Sts2ShaderPreparation(const String &p_path, bool p_startup, const String &p_expected, int64_t p_mask) :
++			path(p_path), startup(p_startup), expected(p_expected), mask(p_mask) { current = this; }
++	~Sts2ShaderPreparation() { current = previous; }
++
++	static String prepare(const Variant &p_input, int p_kind, int p_uses, const String &p_path, bool p_startup, const String &p_expected, int64_t p_mask);
++	static PackedStringArray drain(bool p_enable);
++};
++
++struct Sts2ShaderPathScope {
++	static inline thread_local const String *current = nullptr;
++	const String *previous = current;
++	explicit Sts2ShaderPathScope(const String &p_path) { current = &p_path; }
++	~Sts2ShaderPathScope() { current = previous; }
++};
++
++inline String sts2_shader_origin() {
++	const auto *scope = Sts2ShaderPreparation::current;
++	return !scope ? "runtime" : scope->startup ? "startup" : "transition";
++}
++
++inline String sts2_shader_path() {
++	const auto *scope = Sts2ShaderPreparation::current;
++	const String *hint = Sts2ShaderPathScope::current;
++	if (scope && !scope->path.is_empty()) return scope->path;
++	return hint ? *hint : String();
++}
++
++bool sts2_learning_active();
++void sts2_learn_program(const String &p_family, const String &p_version, uint64_t p_mask);

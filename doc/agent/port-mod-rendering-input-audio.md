@@ -35,7 +35,9 @@
 ## 3. 预加载、热身、VFX 池与资源生命周期
 
 - **底层优化模式（`PreloadPolicy`）、后台 JIT 与热路径补丁**：
-  - `PreloadPolicy` 按启动选择唯一模式：`android_low_level_optimization_enabled` 与 `android_optimization_{gles,combat_code,vfx,learning}_enabled` 均缺省开，不覆盖旧 `preload_*`；仅旧模式允许旧开关热更新。GLES `2d-v3` 私扫非 debug 场景、材质与独立 shader，不能在失败时退回完整场景解码；额外常驻 VFX 仅限 `WarmAssetPolicy.CombatEffects`，不得经学习列表或通用启动快照重新锁死房间专属资源。主菜单根直接持有背景；不要把整个 `MainMenuSet` 固定。房间收集成功后仅在单人遮罩内周期性 purge，不恢复独占 Dispose。
+  - `PreloadPolicy` 按启动选择唯一模式：`android_low_level_optimization_enabled` 与 `android_optimization_{gles,combat_code,vfx,learning}_enabled` 均缺省开，不覆盖旧 `preload_*`；仅旧模式允许旧开关热更新。GLES `2d-v4` 私扫非 debug 场景、材质与独立 shader，不能在失败时退回完整场景解码；额外常驻 VFX 仅限 `WarmAssetPolicy.CombatEffects`，不得经学习列表或通用启动快照重新锁死房间专属资源。主菜单根直接持有背景；不要把整个 `MainMenuSet` 固定。房间收集成功后仅在单人遮罩内周期性 purge，不恢复独占 Dispose。
+  - `FloorParticlePatches` 仅 114/115 的 Android GLES，`NTreasureRoom` 与 `NVfxParticleSystem` 分别核对自有 Ready、场景与 shader 指纹、节点和子资源；宝箱 18 位全关，其他七场景仅缩放位开。预热与发射共用同一检查和三采样器程序；不要给原始 `particles_floor_collision.gdshader` 放开独立扫描、替身或学习通路。`FramePreparation.Tests` 用 `STS2_FRAME_FLOOR_PCK` 指向相应原版 PCK。
+  - `preload-gles.json` 仅同一预热指纹、GLES 和学习同时开启时重放。最多 32 条经过校验的 2D 材质键或本体独立着色器，启动完成后才采集；后台仅处理字符串和文件。禁止重放外部源码、资源指针或盲信旧 mask。回归 `CombatHotPath.Tests`、`RoomWarmup.Tests`，真机复查冷启动、重启、换 MOD、开箱及首次战斗。
   - 图鉴分帧不得在创建单个节点或 `AddChild` 中间让帧；取消后仍要收取已接受的 threaded request，禁止发布过期选择。验证快速切换/重开、全锁首屏、滚动筛选、方向导航中途接管、语言和缩放改变、普通 MOD 及性能记录开关。球池与普通 VFX 池分离，只复用已完成原版淡出和退订的视觉；手牌首战仅补池缺口。遮挡时只控制本次暂停的原生 Spine 更新模式，不禁用整棵子树。回归：`CardHotPath.Tests`、`AndroidSettingsMerge.Tests`、`CombatHotPath.Tests`、`FramePreparation.Tests`。
   - 后台 JIT 仅在配套 `mono_sts2_prejit_method_v1` 可用、主菜单与 ModelDb 就绪后运行。启动只编译原版和所选兼容方法，不调用游戏、不在工作线程调 Godot/Harmony、不执行 `.cctor`。主线程按 `(Module, MetadataToken)` 快照 Harmony 排除和实际 owner 类型；学习只针对 `sts2.dll`，不得绕过声明方法和状态机排除。仅使用已冻结的存档元数据，不冻结配置或写模拟存档。
   - 单人 `characters=`、`Act=` 和本房快照只投喂当前角色/卡池、幕中怪物与本局/本房模型；先读活动实例，不冷生成 MOD 遭遇或卡池。MOD 白名单只来自 `GetLoadedMods()` 的 `assembly` / `assemblies`，不收动态或可回收程序集，不全扫 DLL。仅展开模型自己声明的实例构造器、方法与对应状态机 `MoveNext`，不为 MOD 闭合本体泛型族。MOD 上限为总预算的 1/5 且最多 1000 次，每个选择批次最多一半。
