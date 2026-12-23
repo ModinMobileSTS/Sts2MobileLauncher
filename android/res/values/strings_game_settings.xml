@@ -842,6 +842,10 @@
     <string name="mod_card_more_actions">More actions</string>
     <string name="mod_action_info">Info</string>
     <string name="mod_action_select">Select</string>
+    <string name="mod_action_export">Export</string>
+    <string name="status_busy_export_mods">Exporting MODs to ZIP…</string>
+    <string name="status_export_mods_done">MODs exported: %1$d</string>
+    <string name="status_export_mods_legacy">MODs exported: %1$d. Only main files included for MODs without install records.</string>
     <string name="mod_action_unselect">Unselect</string>
     <string name="mod_filter_all">All</string>
     <string name="mod_filter_enabled">Enabled</string>

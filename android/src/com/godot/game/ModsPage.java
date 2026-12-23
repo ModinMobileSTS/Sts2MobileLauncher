@@ -658,22 +658,22 @@ public final class ModsPage {
 		}
 		showBottomPanel();
 		LinearLayout handleRow = ExtraSettingsUi.horizontal(context);
-		handleRow.setGravity(Gravity.CENTER);
+		handleRow.setGravity(Gravity.CENTER_VERTICAL);
 		MaterialButton collapseToggle = ExtraSettingsUi.iconButton(context, bottomPanelCollapsed ? R.drawable.ic_expand_less_24 : R.drawable.ic_expand_more_24);
 		collapseToggle.setContentDescription(context.getString(bottomPanelCollapsed ? R.string.mod_selection_panel_expand : R.string.mod_selection_panel_collapse));
 		collapseToggle.setOnClickListener(v -> {
 			bottomPanelCollapsed = !bottomPanelCollapsed;
 			updateSelectionActionsPanel();
 		});
-		handleRow.addView(collapseToggle, new LinearLayout.LayoutParams(ExtraSettingsUi.dp(context, 52), ExtraSettingsUi.dp(context, 30)));
-		bottomPanelContent.addView(handleRow);
+		handleRow.addView(collapseToggle);
 		TextView selectedTitle = ExtraSettingsUi.sectionTitle(context, context.getString(R.string.mod_selected_count_format, selectedModIds.size()));
-		if (bottomPanelCollapsed) {
-			selectedTitle.setGravity(Gravity.CENTER);
-			ExtraSettingsUi.addSmallSpacing(bottomPanelContent, selectedTitle);
-			return;
-		}
-		ExtraSettingsUi.addSmallSpacing(bottomPanelContent, selectedTitle);
+		handleRow.addView(selectedTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+		MaterialButton export = ExtraSettingsUi.textButton(context, context.getString(R.string.mod_action_export), R.drawable.ic_download_24);
+		export.setMinHeight(ExtraSettingsUi.dp(context, 48));
+		export.setOnClickListener(v -> actions.requestExportMods(selectedEntries()));
+		handleRow.addView(export);
+		bottomPanelContent.addView(handleRow);
+		if (bottomPanelCollapsed) return;
 
 		LinearLayout selectionRow = ExtraSettingsUi.horizontal(context);
 		MaterialButton selectRange = ExtraSettingsUi.outlineButton(context, R.string.mod_select_range, R.drawable.ic_list_24);
@@ -2519,7 +2519,6 @@ public final class ModsPage {
 			actionsRow.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
 			if (history != null && SteamWorkshopActivity.isValidWorkshopPublishedFileId(history.workshopId)) {
 				MaterialButton workshop = detailIconButton(R.drawable.ic_steam_24, R.string.workshop_detail_title);
-				if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) workshop.setTooltipText(workshop.getContentDescription());
 				workshop.setOnClickListener(v -> context.startActivity(new Intent(context, SteamWorkshopActivity.class)
 					.putExtra(SteamWorkshopActivity.EXTRA_PUBLISHED_FILE_ID, history.workshopId)));
 				actionsRow.addView(workshop);
@@ -2529,14 +2528,17 @@ public final class ModsPage {
 			select.setTag("select_btn");
 			MaterialButton note = detailIconButton(R.drawable.ic_edit_24, R.string.mod_note_action);
 			MaterialButton info = detailIconButton(R.drawable.ic_info_24, R.string.mod_action_info);
+			MaterialButton export = detailIconButton(R.drawable.ic_download_24, R.string.mod_action_export);
 			MaterialButton delete = detailIconButton(R.drawable.ic_delete_24, R.string.delete);
 			select.setOnClickListener(v -> toggleSelected(entry.modId));
 			note.setOnClickListener(v -> showModNoteDialog(entry));
 			info.setOnClickListener(v -> showModDetails(entry, enabledState[0]));
+			export.setOnClickListener(v -> actions.requestExportMods(Collections.singletonList(entry)));
 			delete.setOnClickListener(v -> confirmDelete(entry));
 			actionsRow.addView(select);
 			actionsRow.addView(note);
 			actionsRow.addView(info);
+			actionsRow.addView(export);
 			actionsRow.addView(delete);
 			LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
 			actionParams.topMargin = ExtraSettingsUi.dp(context, 12);
@@ -2726,6 +2728,7 @@ public final class ModsPage {
 	private MaterialButton detailIconButton(int iconRes, int descriptionRes) {
 		MaterialButton button = ExtraSettingsUi.iconButton(context, iconRes);
 		button.setContentDescription(context.getString(descriptionRes));
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) button.setTooltipText(button.getContentDescription());
 		button.setIconTint(ColorStateList.valueOf(ExtraSettingsUi.COLOR_PRIMARY));
 		return button;
 	}
@@ -3738,21 +3741,7 @@ public final class ModsPage {
 
 	/** Worker only. Never widen a confirmed selection to other installations with the same ID. */
 	private List<ExtraSettingsRepository.ModEntry> requireCurrentEntries(List<ExtraSettingsRepository.ModEntry> confirmed) {
-		Map<File, ExtraSettingsRepository.ModEntry> byManifest = new HashMap<>();
-		for (ExtraSettingsRepository.ModEntry entry : repository.listInstalledModManifests()) {
-			byManifest.put(entry.manifestFile, entry);
-		}
-		List<ExtraSettingsRepository.ModEntry> result = new ArrayList<>(confirmed.size());
-		for (ExtraSettingsRepository.ModEntry entry : confirmed) {
-			ExtraSettingsRepository.ModEntry current = byManifest.get(entry.manifestFile);
-			if (current == null || !entry.modId.equals(current.modId) || !entry.pckName.equals(current.pckName)
-				|| !TextUtils.equals(entry.version, current.version)) {
-				ModManifestCache.invalidatePath(entry.manifestFile);
-				throw new IllegalStateException(context.getString(R.string.mod_selection_changed, entry.relativePath));
-			}
-			result.add(current);
-		}
-		return result;
+		return repository.requireCurrentMods(repository.listInstalledModManifests(), ExtraSettingsRepository.ModSelection.capture(confirmed));
 	}
 
 	private List<ExtraSettingsRepository.ModEntry> selectedEntries() {

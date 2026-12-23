@@ -13,6 +13,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
@@ -207,6 +208,50 @@ final class ModInstallStore {
 		try (Lease ignored = lock()) {
 			if (exists(journal)) return Collections.emptyMap();
 			return readState(index).history;
+		}
+	}
+
+	interface ExportSelection {
+		Map<String, ModZip> resolve() throws IOException;
+	}
+
+	/** Resolve and stream under one lease so an install cannot replace files between entries. */
+	boolean exportZip(ExportSelection selection, OutputStream output) throws IOException {
+		try (Lease ignored = lock()) {
+			recoverLocked();
+			State state = readState(index);
+			Map<String, ModZip> archives = selection.resolve();
+			boolean hasLegacy = false;
+			for (ModZip archive : archives.values()) {
+				Module module = archive.module;
+				if (!state.ownsManifest(module.key())) {
+					if (state.files.containsKey(module.manifestPath)) throw new IOException("MOD owner changed: " + module.manifestPath);
+					hasLegacy = true;
+				}
+				// Loose installs and separately added payloads have no receipt. Never infer a whole directory.
+				for (String name : module.primaryPaths) {
+					if (state.files.containsKey(name) || (name.endsWith(".json") && !name.equals(module.manifestPath))) continue;
+					File file = target(name);
+					if (file.isFile()) archive.add(name, file);
+					else if (name.equals(module.manifestPath)) throw new IOException("Missing MOD manifest: " + name);
+				}
+			}
+			// One pass over the index; shared assets belong in each of their owners' ZIPs.
+			for (Map.Entry<String, Entry> entry : state.files.entrySet()) {
+				String path = entry.getKey();
+				File file = null;
+				for (String owner : entry.getValue().owners) {
+					ModZip archive = archives.get(owner);
+					if (archive == null) continue;
+					if (file == null) {
+						file = target(path);
+						if (!file.isFile()) throw new IOException("Missing MOD file: " + path);
+					}
+					archive.add(path, file);
+				}
+			}
+			ModZip.writeAll(archives.values(), output);
+			return hasLegacy;
 		}
 	}
 
@@ -995,6 +1040,12 @@ final class ModInstallStore {
 			if (e.errno == OsConstants.ENOENT) return 0;
 			throw new IOException("Unable to inspect path: " + file, e);
 		}
+	}
+
+	/** An earlier ZIP entry may have taken long enough for a file editor to change this path. */
+	static FileInputStream openExportFile(File file) throws IOException {
+		if (!OsConstants.S_ISREG(checkPath(file))) throw new IOException("Not a regular MOD file: " + file);
+		return new FileInputStream(file);
 	}
 
 	/** Reject symlinks in every ancestor, including dangling directory entries. */

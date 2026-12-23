@@ -2,6 +2,7 @@ package com.godot.game;
 
 import android.animation.ObjectAnimator;
 import android.app.Dialog;
+import android.content.ActivityNotFoundException;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.res.ColorStateList;
@@ -72,6 +73,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	private static final int REQUEST_IMPORT_FULL_DATA_BACKUP = 1005;
 	private static final int REQUEST_STEAM_PAYLOAD_RESULT = 1008;
 	private static final int REQUEST_IMPORT_BIONIC_STEAM = 1009;
+	private static final int REQUEST_EXPORT_MODS = 1010;
 	private static final long COMPAT_LAUNCH_DIALOG_CHECK_DEBOUNCE_MS = 45_000L;
 	private static final ExecutorService MOD_IMPORT_EXECUTOR = Executors.newSingleThreadExecutor(runnable -> new Thread(runnable, "sts2-mod-import"));
 
@@ -121,6 +123,8 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	private boolean directoriesReady;
 	private int pendingPickerRequest;
 	private Intent pendingPickerResult;
+	private ExtraSettingsRepository.ModSelection[] pendingModExport;
+	private boolean returningFromModExport;
 	private Runnable cancelLaunchPreparation;
 	private final Handler startupHandler = new Handler(Looper.getMainLooper());
 	private final Runnable continueStartup = this::continueStartupWhenIdle;
@@ -139,6 +143,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 		if (savedInstanceState != null) {
 			pendingPickerRequest = savedInstanceState.getInt("pending_picker_request");
 			pendingPickerResult = savedInstanceState.getParcelable("pending_picker_result");
+			pendingModExport = (ExtraSettingsRepository.ModSelection[]) savedInstanceState.getSerializable("pending_mod_export");
 		}
 		// Resolving the selected roots also bootstraps launch profiles, on the readiness worker.
 		ModInstallReadiness.open(this, repository::ensureAppDirectories, () -> openSettings(savedInstanceState));
@@ -167,6 +172,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	@Override
 	protected void onSaveInstanceState(Bundle outState) {
 		super.onSaveInstanceState(outState);
+		if (pendingModExport != null) outState.putSerializable("pending_mod_export", pendingModExport);
 		if (pendingPickerResult != null) {
 			outState.putInt("pending_picker_request", pendingPickerRequest);
 			outState.putParcelable("pending_picker_result", pendingPickerResult);
@@ -180,11 +186,12 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 		if (directoriesReady && contentFrame != null) {
 			if (currentTabId == R.id.nav_game && homePage != null) {
 				homePage.setPageActive(true);
-			} else {
+			} else if (!returningFromModExport) {
 				refreshCurrentScreen();
 			}
 			maybeRunCleanExitSteamCloudPush();
 		}
+		returningFromModExport = false;
 		updateCompatReleaseDialog();
 		scheduleStartupContinuation();
 	}
@@ -505,11 +512,15 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 		if (busy) {
 			return;
 		}
+		createZipDocument(REQUEST_EXPORT_SAVE, repository.buildDefaultSaveExportName());
+	}
+
+	private void createZipDocument(int request, String name) {
 		Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
 		intent.addCategory(Intent.CATEGORY_OPENABLE);
 		intent.setType("application/zip");
-		intent.putExtra(Intent.EXTRA_TITLE, repository.buildDefaultSaveExportName());
-		startActivityForResult(intent, REQUEST_EXPORT_SAVE);
+		intent.putExtra(Intent.EXTRA_TITLE, name);
+		startActivityForResult(intent, request);
 	}
 
 	@Override
@@ -1060,11 +1071,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 		if (busy) {
 			return;
 		}
-		Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-		intent.addCategory(Intent.CATEGORY_OPENABLE);
-		intent.setType("application/zip");
-		intent.putExtra(Intent.EXTRA_TITLE, repository.buildDefaultFullDataBackupName());
-		startActivityForResult(intent, REQUEST_EXPORT_FULL_DATA_BACKUP);
+		createZipDocument(REQUEST_EXPORT_FULL_DATA_BACKUP, repository.buildDefaultFullDataBackupName());
 	}
 
 	@Override
@@ -1084,6 +1091,22 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 				startActivityForResult(intent, REQUEST_IMPORT_FULL_DATA_BACKUP);
 			})
 			.show();
+	}
+
+	@Override
+	public void requestExportMods(List<ExtraSettingsRepository.ModEntry> entries) {
+		if (busy || pendingModExport != null) return;
+		if (entries.isEmpty()) {
+			showMessage(getString(R.string.mod_batch_empty));
+			return;
+		}
+		pendingModExport = ExtraSettingsRepository.ModSelection.capture(entries);
+		try {
+			createZipDocument(REQUEST_EXPORT_MODS, ModZip.defaultName(pendingModExport));
+		} catch (ActivityNotFoundException exception) {
+			pendingModExport = null;
+			showError(exception);
+		}
 	}
 
 	@Override
@@ -1137,7 +1160,10 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	@Override
 	protected void onActivityResult(int requestCode, int resultCode, Intent data) {
 		super.onActivityResult(requestCode, resultCode, data);
+		// Keep the selection on cancellation and avoid racing the export lease with a fresh MOD scan.
+		returningFromModExport = requestCode == REQUEST_EXPORT_MODS && currentTabId == R.id.nav_mods;
 		if (resultCode != RESULT_OK || data == null) {
+			if (requestCode == REQUEST_EXPORT_MODS) pendingModExport = null;
 			return;
 		}
 		// Android can redeliver the picker's result to a recreated Activity before it resumes.
@@ -1190,6 +1216,15 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 			runAsyncOperation(getString(R.string.status_busy_import_full_data_backup), () -> {
 				repository.importFullDataBackupZip(uri, zipPasswords);
 				return getString(R.string.status_import_full_data_backup_done);
+			});
+		} else if (requestCode == REQUEST_EXPORT_MODS) {
+			ExtraSettingsRepository.ModSelection[] selection = pendingModExport;
+			pendingModExport = null;
+			Uri uri = data.getData();
+			if (selection == null || uri == null) return;
+			runAsyncOperation(getString(R.string.status_busy_export_mods), () -> {
+				boolean hasLegacy = repository.exportModsZip(uri, selection);
+				return getString(hasLegacy ? R.string.status_export_mods_legacy : R.string.status_export_mods_done, selection.length);
 			});
 		} else if (requestCode == REQUEST_IMPORT_MOD) {
 			List<Uri> uris = extractDocumentUris(data);

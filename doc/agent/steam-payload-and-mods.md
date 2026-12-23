@@ -105,4 +105,5 @@
 - **替换策略**：本地/Nexus 完整归档/目录默认完整更新（冲突 Dialog 可取消勾选改补丁导入），单文件仅覆盖。完整更新只删未修改且归属完全被替换的旧记录文件（跨目录同 ID 也清）；补丁保留未提供文件及原有归属；多 MOD 辅助文件按最近 manifest 目录归属，歧义路径共享。未知/运行时生成文件不自动纳管，无记录历史安装只处理已知主文件并提示；修改过的旧文件更新时保留并提示，卸载先备份到 scope 下 `preserved/<uuid>/` 再移除。更新保留原单 MOD 启用、分组、备注和顺序（不得再调卸载清偏好）。非独占/修改过目标需另行明确覆盖确认并转移归属。
 - **并发、作用域与崩溃恢复**：准备与提交绑定 MOD 根，切换隔离 scope 拒绝旧 staging；哈希/冲突检查在后台逐项重查。使用独占锁、写前日志（WAL）及幂等进程中断恢复；损坏记录/符号链接/目录类型冲突 fail closed，启动前必须恢复（不承诺断电持久性）。Workshop 仍以 `<group>/<branch>/<published_file_id>/` 整 item 替换并按记录清理 item 外同 ID 文件，library 记录成功后才 finalize 文件事务。路径规则不改变 C# `AppPaths`/ModLoader 或普通 MOD 布局。
 - **Manifest 路径安全红线**：manifest 的 `id`/`pck_name` 及其受支持拼写只能是文件基名；导入预检必须在别名生成前拒绝路径分隔符、控制字符和单独 `.`/`..`。Java/C# 别名创建与删除校验同目录边界，不跟随清单/别名符号链接；**不可**把 ZIP Slip 检查当 manifest 路径安全检查。
+- **已安装 MOD 导出**：单项与多选共用 SAF 创建文档；返回后在当前 MOD 根锁内按原清单绝对路径、ID、载荷名和版本重新核对。只打包所属文件和已知主文件，保留相对路径；禁止递归打包父目录或因载荷名推断夹带同目录其他 MOD。多选多个时流式嵌套独立 ZIP，外层不重复压缩。回归：`ModsPageOrderingTest`、`ModInstallReplacementTest`。
 - **回归**：`ModInstallReplacementTest`、`ModInstallStoreTest`、`ModImportSafetyTest`（`android/test/com/godot/game/ModImportSafetyTest.java`）、`port-mod/tests/ModManifestAlias.Tests`。

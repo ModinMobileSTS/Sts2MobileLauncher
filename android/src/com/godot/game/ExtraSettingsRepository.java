@@ -31,6 +31,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -94,7 +95,7 @@ public final class ExtraSettingsRepository {
 
 	private static final String LEGACY_KEY_HIGH_REFRESH_RATE_ENABLED = "android_high_refresh_rate_enabled";
 	private static final String MOD_SOURCE_MODS_DIRECTORY = "mods_directory";
-	private static final String MOD_GROUP_MARKER_FILE_NAME = ".sts2_mod_group";
+	static final String MOD_GROUP_MARKER_FILE_NAME = ".sts2_mod_group";
 	private static final String MOD_GROUP_CORE_NAME = "core";
 	private static final String MOD_GROUP_CONTENT_NAME = "content";
 	private static final String MOD_GROUP_UNGROUPED_NAME = "__root__";
@@ -766,6 +767,66 @@ public final class ExtraSettingsRepository {
 		saveSetting(settings -> settings.put("aspect_ratio", aspectRatio));
 	}
 
+	/** Only the confirmed identity crosses the document picker, never a cached file list. */
+	record ModSelection(File manifest, String relativePath, String modId, String pckName, String version)
+		implements java.io.Serializable {
+		static ModSelection[] capture(List<ModEntry> entries) {
+			ModSelection[] result = new ModSelection[entries.size()];
+			int i = 0;
+			for (ModEntry entry : entries) {
+				result[i++] = new ModSelection(entry.manifestFile, entry.relativePath, entry.modId, entry.pckName, entry.version);
+			}
+			return result;
+		}
+	}
+
+	List<ModEntry> requireCurrentMods(List<ModEntry> installed, ModSelection[] selection) {
+		Map<File, ModEntry> byManifest = new HashMap<>();
+		for (ModEntry entry : installed) byManifest.put(entry.manifestFile, entry);
+		List<ModEntry> result = new ArrayList<>(selection.length);
+		for (ModSelection selected : selection) {
+			ModEntry current = byManifest.get(selected.manifest);
+			if (current == null || !selected.modId.equals(current.modId) || !selected.pckName.equals(current.pckName)
+				|| !TextUtils.equals(selected.version, current.version)) {
+				ModManifestCache.invalidatePath(selected.manifest);
+				throw new IllegalStateException(context.getString(R.string.mod_selection_changed, selected.relativePath));
+			}
+			result.add(current);
+		}
+		return result;
+	}
+
+	/** Returns whether the archive includes a legacy install with no ownership receipt. */
+	boolean exportModsZip(Uri uri, ModSelection[] selection) throws IOException {
+		if (selection.length == 0) throw new IOException(context.getString(R.string.mod_batch_empty));
+		File root = getModsRootDir().getAbsoluteFile();
+		ModInstallStore store = new ModInstallStore(context.getFilesDir(), root);
+		try (OutputStream output = context.getContentResolver().openOutputStream(uri, "w")) {
+			return store.exportZip(() -> resolveModExports(root, selection), requireNonNull(output));
+		}
+	}
+
+	private Map<String, ModZip> resolveModExports(File root, ModSelection[] selection) throws IOException {
+		List<ModEntry> installed = scanManifests(root, root, ScanMode.INSTALLED);
+		Map<String, ModZip> archives = new LinkedHashMap<>();
+		Set<File> payloads = null;
+		for (ModEntry entry : requireCurrentMods(installed, selection)) {
+			ModInstallStore.Module module = toInstallModule(root, entry, "");
+			ModZip archive = new ModZip(module);
+			// The loader can guess the first DLL/PCK in a folder. That guess is not
+			// permission to export a sibling MOD's main file, even on older shared receipts.
+			if (entry.inferredPckName && !entry.modId.equals(entry.pckName)) {
+				if (payloads == null) {
+					payloads = new HashSet<>();
+					for (ModEntry other : installed) payloads.add(new File(other.directory(), other.modId));
+				}
+				if (payloads.contains(new File(entry.directory(), entry.pckName))) archive.excludePayload(entry.pckName);
+			}
+			archives.put(module.key(), archive);
+		}
+		return archives;
+	}
+
 	public void exportSaveZip(Uri outputUri) throws Exception {
 		File sourceRoot = getAccountRootDir();
 		ensureDirectory(sourceRoot);
@@ -1037,21 +1098,23 @@ public final class ExtraSettingsRepository {
 	}
 
 	private List<ModInstallStore.Module> toInstallModules(File sourceRoot, List<ModEntry> entries, String prefix) throws IOException {
-		List<ModInstallStore.Module> modules = new ArrayList<>();
+		List<ModInstallStore.Module> modules = new ArrayList<>(entries.size());
 		String pathPrefix = prefix.isEmpty() ? "" : prefix + "/";
-		for (ModEntry entry : entries) {
-			if (!isSafeModBaseName(entry.modId) || !isSafeModBaseName(entry.pckName)) {
-				throw new IOException("Invalid MOD file name.");
-			}
-			Set<String> paths = new LinkedHashSet<>();
-			paths.add(pathPrefix + requireModRelativePath(sourceRoot, entry.manifestFile));
-			File parent = entry.manifestFile.getParentFile();
-			for (String name : new String[] {entry.modId + ".json", entry.modId + ".dll", entry.modId + ".pck", entry.pckName + ".dll", entry.pckName + ".pck"}) {
-				paths.add(pathPrefix + requireModRelativePath(sourceRoot, requireModSibling(parent, name)));
-			}
-			modules.add(new ModInstallStore.Module(entry.modId, pathPrefix + requireModRelativePath(sourceRoot, entry.manifestFile), entry.version, paths));
-		}
+		for (ModEntry entry : entries) modules.add(toInstallModule(sourceRoot, entry, pathPrefix));
 		return modules;
+	}
+
+	private ModInstallStore.Module toInstallModule(File sourceRoot, ModEntry entry, String pathPrefix) throws IOException {
+		if (!isSafeModBaseName(entry.modId) || !isSafeModBaseName(entry.pckName)) {
+			throw new IOException("Invalid MOD file name.");
+		}
+		String manifest = pathPrefix + requireModRelativePath(sourceRoot, entry.manifestFile);
+		Set<String> paths = new LinkedHashSet<>();
+		File parent = entry.manifestFile.getParentFile();
+		for (String name : new String[] {entry.modId + ".json", entry.modId + ".dll", entry.modId + ".pck", entry.pckName + ".dll", entry.pckName + ".pck"}) {
+			paths.add(pathPrefix + requireModRelativePath(sourceRoot, requireModSibling(parent, name)));
+		}
+		return new ModInstallStore.Module(entry.modId, manifest, entry.version, paths);
 	}
 
 	private List<ModEntry> conflictEntries(List<ModImportConflict> conflicts) {
@@ -2503,13 +2566,9 @@ public final class ExtraSettingsRepository {
 			if (!isSafeModBaseName(modId)) {
 				return null;
 			}
-			String pckName = firstNonEmpty(
-				manifest.optString("pck_name", ""),
-				manifest.optString("pckName", ""),
-				manifest.optString("PckName", ""),
-				fallbackPayload,
-				modId
-			).trim();
+			String declaredPckName = firstNonEmpty(manifest.optString("pck_name", ""),
+				manifest.optString("pckName", ""), manifest.optString("PckName", ""));
+			String pckName = declaredPckName.isEmpty() ? firstNonEmpty(fallbackPayload, modId) : declaredPckName;
 			if (!isSafeModBaseName(pckName)) {
 				return null;
 			}
@@ -2548,7 +2607,8 @@ public final class ExtraSettingsRepository {
 				declaredHasPck,
 				declaredHasDll,
 				hasPck,
-				hasDll
+				hasDll,
+				declaredPckName.isEmpty()
 			);
 		} catch (JSONException ignored) { // Other JSON resources are not manifests.
 			return null;
@@ -3367,6 +3427,7 @@ public final class ExtraSettingsRepository {
 		public final File manifestFile;
 		public final String modId;
 		public final String pckName;
+		private final boolean inferredPckName;
 		public final String displayName;
 		public final String relativePath;
 		public final String version;
@@ -3402,9 +3463,11 @@ public final class ExtraSettingsRepository {
 			boolean declaredHasPck,
 			boolean declaredHasDll,
 			boolean hasPck,
-			boolean hasDll
+			boolean hasDll,
+			boolean inferredPckName
 		) {
 			this.manifestFile = manifestFile;
+			this.inferredPckName = inferredPckName;
 			this.modId = modId;
 			this.pckName = TextUtils.isEmpty(pckName) ? modId : pckName;
 			this.displayName = displayName;

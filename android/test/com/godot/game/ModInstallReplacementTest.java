@@ -1,6 +1,7 @@
 package com.godot.game;
 
 import android.content.Context;
+import android.net.Uri;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -11,14 +12,19 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.Assert.*;
@@ -232,6 +238,97 @@ public class ModInstallReplacementTest {
 		assertBytes("Dependency.dll", "vendor-v2");
 	}
 
+	@Test public void singleExportRoundTripsCurrentWorkshopFilesWithoutUnrelatedData() throws Exception {
+		ExtraSettingsRepository.WorkshopModImportResult result = workshop("pack/mod_manifest.json",
+			"{\"id\":\"模组.A\",\"pck_name\":\"payload\"}", "pack/payload.dll", "code", "pack/assets/icon.bin", "old");
+		repository.finalizeWorkshopModImport(result);
+		write(new File(result.installRoot, "pack/assets/icon.bin"), "edited");
+		write(new File(result.installRoot, "pack/assets/private.bin"), "private");
+		write(new File(result.installRoot, "pack/B.json"), manifest("B", "1"));
+		ExtraSettingsRepository.ModEntry selected = entry("模组.A");
+		String prefix = selected.relativePath.substring(0, selected.relativePath.lastIndexOf('/') + 1);
+		byte[] bytes = export(false, selected);
+		Map<String, byte[]> files = unzip(bytes);
+		assertEquals(Set.of(prefix + "模组.A.json", prefix + "模组.A.dll", prefix + "payload.dll", prefix + "assets/icon.bin"), files.keySet());
+		assertArrayEquals("edited".getBytes(StandardCharsets.UTF_8), files.get(prefix + "assets/icon.bin"));
+		File archive = File.createTempFile("export-", ".zip", context.getCacheDir());
+		Files.write(archive.toPath(), bytes);
+		repository.deleteMod(selected);
+		repository.commitPreparedModImport(repository.prepareDownloadedModImport(archive, "模组.A.zip"), false);
+		assertTrue(entry("模组.A").hasDll);
+		assertBytes(prefix + "模组.A.dll", "code");
+		assertBytes(prefix + "assets/icon.bin", "edited");
+	}
+
+	@Test public void batchExportSeparatesOwnersAndIncludesSharedAssetsInEachZip() throws Exception {
+		install("a/A.json", manifest("A", "1"), "a/A.dll", "first", "a/images/icon", "a-icon",
+			"b/B.json", manifest("B", "1"), "b/B.pck", "second", "shared/data.bin", "both");
+		install("C.json", manifest("C", "1"), "C.dll", "other");
+		Map<String, byte[]> batch = unzip(export(false, entry("A"), entry("B")));
+		assertEquals(Set.of("A.zip", "B.zip"), batch.keySet());
+		Map<String, byte[]> a = unzip(batch.get("A.zip"));
+		Map<String, byte[]> b = unzip(batch.get("B.zip"));
+		assertEquals(Set.of("a/A.json", "a/A.dll", "a/images/icon", "shared/data.bin"), a.keySet());
+		assertEquals(Set.of("b/B.json", "b/B.pck", "shared/data.bin"), b.keySet());
+		assertArrayEquals("first".getBytes(StandardCharsets.UTF_8), a.get("a/A.dll"));
+		assertArrayEquals("second".getBytes(StandardCharsets.UTF_8), b.get("b/B.pck"));
+		assertArrayEquals("both".getBytes(StandardCharsets.UTF_8), a.get("shared/data.bin"));
+		assertArrayEquals(a.get("shared/data.bin"), b.get("shared/data.bin"));
+	}
+
+	@Test public void looseExportsNeverIncludeGuessedSiblingPayloadsOrOverwriteDuplicateIds() throws Exception {
+		write(new File(mods, "A.json"), "{\"id\":\"A\"}");
+		write(new File(mods, "A.dll"), "unselected");
+		write(new File(mods, "B.json"), "{\"id\":\"B\"}");
+		write(new File(mods, "B.dll"), "one");
+		write(new File(mods, "private.txt"), "private");
+		write(new File(mods, "copy/B.json"), manifest("B", "2"));
+		write(new File(mods, "copy/B.dll"), "two");
+		List<ExtraSettingsRepository.ModEntry> copies = repository.listInstalledModManifests();
+		copies.removeIf(entry -> !entry.modId.equals("B"));
+		Map<String, byte[]> batch = unzip(export(true, copies.get(0), copies.get(1)));
+		assertEquals(Set.of("B.zip", "B (2).zip"), batch.keySet());
+		assertEquals(Set.of("B.json", "B.dll"), unzip(batch.get("B.zip")).keySet());
+		assertEquals(Set.of("copy/B.json", "copy/B.dll"), unzip(batch.get("B (2).zip")).keySet());
+	}
+
+	@Test public void changedSelectionAndSymlinkedAssetsAbortBeforeWritingAnyZipEntries() throws Exception {
+		install("A.json", manifest("A", "1"), "A.dll", "code", "assets/data", "data");
+		install("B.json", manifest("B", "1"));
+		ExtraSettingsRepository.ModSelection[] selection = ExtraSettingsRepository.ModSelection.capture(repository.listInstalledModManifests());
+		Uri uri = Uri.parse("content://exports/rejected.zip");
+		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+		org.robolectric.Shadows.shadowOf(context.getContentResolver()).registerOutputStream(uri, bytes);
+		write(new File(mods, "B.json"), manifest("B", "2"));
+		assertThrows(IllegalStateException.class, () -> repository.exportModsZip(uri, selection));
+		write(new File(mods, "B.json"), manifest("B", "1"));
+		File outside = Files.createTempDirectory(context.getCacheDir().toPath(), "outside-").toFile();
+		write(new File(outside, "data"), "private");
+		deleteTree(new File(mods, "assets"));
+		Files.createSymbolicLink(new File(mods, "assets").toPath(), outside.toPath());
+		assertThrows(IOException.class, () -> repository.exportModsZip(uri, selection));
+		assertEquals(0, bytes.size());
+	}
+
+	private byte[] export(boolean legacy, ExtraSettingsRepository.ModEntry... entries) throws IOException {
+		Uri uri = Uri.parse("content://exports/mods.zip");
+		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+		org.robolectric.Shadows.shadowOf(context.getContentResolver()).registerOutputStream(uri, bytes);
+		assertEquals(legacy, repository.exportModsZip(uri, ExtraSettingsRepository.ModSelection.capture(Arrays.asList(entries))));
+		return bytes.toByteArray();
+	}
+
+	private static Map<String, byte[]> unzip(byte[] archive) throws IOException {
+		Map<String, byte[]> entries = new LinkedHashMap<>();
+		try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(archive))) {
+			ZipEntry entry;
+			while ((entry = zip.getNextEntry()) != null) {
+				assertNull(entry.getName(), entries.put(entry.getName(), zip.readAllBytes()));
+			}
+		}
+		return entries;
+	}
+
 	@Test public void multiModuleUpdateDoesNotDeleteOtherModuleOrAmbiguousSharedFiles() throws Exception {
 		install("a/A.json", manifest("A", "1"), "a/A.dll", "a-v1", "a/assets/a.bin", "a-asset",
 			"b/B.json", manifest("B", "1"), "b/B.dll", "b-v1", "b/assets/b.bin", "b-asset",
@@ -347,6 +444,7 @@ public class ModInstallReplacementTest {
 		long globalInstall = 1_584_576_000_000L;
 		seedSingleReceipt(globalInstall);
 		File globalMods = mods;
+		ExtraSettingsRepository.ModEntry globalSelection = entry("A");
 		ExtraSettingsRepository.PreparedModImport globalPrepared = prepare("A.json", manifest("A", "2"), "A.dll", "wrong-scope");
 		assertEquals("A", repository.listInstalledModManifestsForDisplay().get(0).modId);
 		LaunchProfileManager profiles = new LaunchProfileManager(context);
@@ -361,6 +459,8 @@ public class ModInstallReplacementTest {
 		assertFalse(new File(mods, "A.dll").exists());
 
 		install("A.json", manifest("A", "1"), "A.dll", "isolated", "assets/data.bin", "isolated-asset");
+		assertThrows(IllegalStateException.class, () -> export(false, globalSelection));
+		assertArrayEquals("isolated".getBytes(StandardCharsets.UTF_8), unzip(export(false, entry("A"))).get("A.dll"));
 		assertNotEquals(globalInstall, history("A").installedAtMs);
 		assertEquals(0, history("A").updatedAtMs);
 		assertEquals(mods, repository.listInstalledModManifestsForDisplay().get(0).directory());

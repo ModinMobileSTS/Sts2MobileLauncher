@@ -832,6 +832,10 @@
     <string name="mod_card_more_actions">更多操作</string>
     <string name="mod_action_info">信息</string>
     <string name="mod_action_select">选中</string>
+    <string name="mod_action_export">导出</string>
+    <string name="status_busy_export_mods">正在将 MOD 导出为 ZIP…</string>
+    <string name="status_export_mods_done">已导出 %1$d 个 MOD。</string>
+    <string name="status_export_mods_legacy">已导出 %1$d 个 MOD。无安装记录的 MOD 仅包含主文件。</string>
     <string name="mod_action_unselect">取消选中</string>
     <string name="mod_filter_all">全部</string>
     <string name="mod_filter_enabled">已启用</string>
