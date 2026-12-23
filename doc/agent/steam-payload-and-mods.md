@@ -58,6 +58,7 @@
 - **SteamPipe 本体下载**：
   - 提供 1 / 2 / 4 个 chunk worker（默认 2），复用 prepared manifest，单 writer 按 offset 落盘，结果通道与在途数据受 16–64 MiB 自适应内存预算约束，`.payload_manifest.json` 的 `source.steam` 记录 `concurrent_chunks`。
   - 任务目录稳定为 `<files>/steam/downloads/payload-<fingerprint>/`：同 branch/depot/manifest 重试校验 `*.steam.part` 续传；旧 `staging-*`/`failed-*` 直接清理，其他 fingerprint 超 7 天清理。
+  - 同一次本体下载复用一个已登录 Steam CM session，避免 appinfo、depot key、manifest 和 chunk 阶段重复建连；每个 app/depot 建独立 CDN pool，先按 Steam weighted load 和历史健康排序，再用真实 chunk 的吞吐/延迟 EWMA 动态选择不同节点，最多保留 4 个活跃节点。节点失败冷却后自动换候选，仍保留 proxy → origin、token 刷新、chunk 重试和完整性校验。
   - “继续下载”使用 `sts2_steam_payload_downloads` 中的选择与进度提示，单 Windows depot 固定原 ManifestID，保留原选择模式和手动 ID 的空来源分支。必须重新授权、核对指纹、逐块校验（不能按稀疏文件长度跳过），本地校验不计网速。安装失败保留下载目录；本地归档仍清理临时解压目录。回归：`SteamDepotResumeTest`、`SteamPayloadResumeTest`、`ZipImportTest`。
   - 下载与安装全程持 `<files>/steam/downloads/locks/payload-download.lock` 全局独占锁（Activity 重建不可并写）。
   - **代理/重定向/token 边界**：Steam 目录返回 `use_as_proxy` 须保持显式 proxy → origin fallback 顺序（HTTP-only proxy 也优先于 HTTPS origin）并遵守 bypass 类型；允许跟随区域内容节点的 HTTP(S) 重定向；Workshop 使用 `25/75/75/120s` 超时、本体保留独立策略，共享 transport 不覆盖二者；depot auth token **仅发给** Steam 返回的 origin/proxy 及其区域内容重定向目标，**严禁**发给 rmbgame 兼容访问。网络请求须 coroutine-aware，取消下载须向下取消 OkHttp Call。

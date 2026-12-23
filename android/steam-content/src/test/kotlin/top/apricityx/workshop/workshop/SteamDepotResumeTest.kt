@@ -10,6 +10,7 @@ import okhttp3.OkHttpClient
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import top.apricityx.workshop.steam.protocol.OkHttpSteamCmSession
 import top.apricityx.workshop.steam.protocol.SteamDirectoryClient
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -121,10 +122,11 @@ class SteamDepotResumeTest {
         fetch: (Int) -> ByteArray = { chunks[it] },
     ) {
         val client = OkHttpClient()
-        val downloader = SteamDepotDirectoryDownloader(client, SteamDirectoryClient(client),
-            { error("no Steam session") }, { _, _ -> error("no Steam session") })
-        downloader.downloadFiles(temp.root, listOf(file), 1, { progress(it) }, { check() }) { chunk ->
-            fetch(chunk.id.first().toInt())
+        OkHttpSteamCmSession(client).use { session ->
+            val downloader = SteamDepotDirectoryDownloader(client, SteamDirectoryClient(client), session)
+            downloader.downloadFiles(temp.root, listOf(file), 1, { progress(it) }, { check() }) { chunk ->
+                fetch(chunk.id.first().toInt())
+            }
         }
     }
 

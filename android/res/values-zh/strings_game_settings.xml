@@ -1183,6 +1183,15 @@
     <string name="update_available_message">当前启动器：%1$s\n最新启动器：%2$s\n\n%3$s</string>
     <string name="update_download">打开 Release</string>
     <string name="update_later">稍后</string>
+    <string name="contributors_title">贡献者</string>
+    <string name="contributors_desc">来自启动器和兼容包的 GitHub 仓库</string>
+    <string name="contributors_expand">展开贡献者列表</string>
+    <string name="contributors_collapse">收起贡献者列表</string>
+    <string name="contributors_loading">正在从 GitHub 获取贡献者…</string>
+    <string name="contributors_empty">暂无可显示的贡献者。</string>
+    <string name="contributors_failed">无法从 GitHub 获取贡献者列表。</string>
+    <string name="contributors_partial">仅加载了部分贡献者。</string>
+    <string name="contributors_retry">重试</string>
     <string name="friend_links_title">友情链接</string>
     <string name="friend_link_amethyst_title">Slay The Amethyst Modded</string>
     <string name="friend_link_amethyst_desc">塔一 MOD启动器，也为本软件提供了设计和技术参考</string>

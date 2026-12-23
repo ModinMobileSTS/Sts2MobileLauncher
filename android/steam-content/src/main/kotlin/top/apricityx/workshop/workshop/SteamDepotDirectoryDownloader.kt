@@ -9,7 +9,6 @@ import java.util.LinkedHashMap
 import java.util.Locale
 import java.util.zip.Adler32
 import java.util.zip.ZipInputStream
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -20,8 +19,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import top.apricityx.workshop.steam.protocol.CdnServer
-import top.apricityx.workshop.steam.protocol.CmServer
-import top.apricityx.workshop.steam.protocol.SessionContext
 import top.apricityx.workshop.steam.protocol.SteamCmSession
 import top.apricityx.workshop.steam.protocol.SteamContentClient
 import top.apricityx.workshop.steam.protocol.SteamDirectoryClient
@@ -91,59 +88,57 @@ data class PreparedDepotManifest(
     }
 }
 
+/** One download task. The caller owns the connected session and prepares depots sequentially. */
 class SteamDepotDirectoryDownloader(
-    private val client: OkHttpClient,
+    client: OkHttpClient,
     private val directoryClient: SteamDirectoryClient,
-    private val sessionFactory: () -> SteamCmSession,
-    private val sessionConnector: suspend (SteamCmSession, List<CmServer>) -> SessionContext,
+    session: SteamCmSession,
 ) {
     private val cdnTransport = SteamCdnTransport.shared(client)
+    private val contentClient = SteamContentClient(session, directoryClient)
+    private var contentServers: List<CdnServer>? = null
+    private val depots = mutableMapOf<Pair<UInt, UInt>, DepotSource>()
+
+    // The directory is session-wide, but permissions and CDN tokens are scoped to app + depot + host.
+    private suspend fun source(appId: UInt, depotId: UInt): DepotSource {
+        val key = appId to depotId
+        depots[key]?.let { return it }
+        val servers = contentServers ?: loadContentServers().also {
+            require(it.isNotEmpty()) { "No CDN servers available for SteamPipe" }
+            contentServers = it
+        }
+        val pool = cdnTransport.buildServerPool(appId, servers)
+        require(pool.downloadServers.isNotEmpty()) { "No CDN download servers available for app=$appId" }
+        return DepotSource(appId, depotId, pool).also { depots[key] = it }
+    }
+
+    private inner class DepotSource(
+        private val appId: UInt,
+        private val depotId: UInt,
+        pool: SteamCdnServerPool,
+    ) {
+        val nodes = SteamDepotCdnPool(cdnTransport.rankServers(pool.downloadServers))
+        private val proxy = pool.proxyServer
+        private val tokens = SteamCdnAuthTokenCache()
+
+        suspend fun request(server: CdnServer, path: String, expectedLength: Long? = null): ByteArray =
+            cdnTransport.requestBytes(
+                server = server,
+                path = path,
+                query = tokens.cached(server.host),
+                proxyServer = proxy,
+                expectedLength = expectedLength,
+                resolveRejectedAuthToken = { host, rejected ->
+                    tokens.resolve(host, rejected) { contentClient.getCdnAuthToken(appId, depotId, it) }
+                },
+            )
+    }
+
     suspend fun loadManifest(
         request: SteamDepotManifestRequest,
         waitIfPaused: suspend () -> Unit = {},
     ): PreparedDepotManifest = withContext(Dispatchers.IO) {
-        withCancellationPolling(waitIfPaused) {
-            waitIfPaused()
-            val cmServers = directoryClient.loadServers()
-            sessionFactory().use { session ->
-                waitIfPaused()
-                sessionConnector(session, cmServers)
-                val contentClient = SteamContentClient(session, directoryClient)
-                waitIfPaused()
-                val manifestRequestCode = contentClient.getManifestRequestCode(
-                    appId = request.appId,
-                    depotId = request.depotId,
-                    manifestId = request.manifestId,
-                    branch = request.branch,
-                )
-                if (manifestRequestCode == 0uL) {
-                    throw WorkshopDownloadException(
-                        "Steam returned no manifest request code for depot=${request.depotId} manifest=${request.manifestId}",
-                    )
-                }
-                val contentServers = loadContentServers(contentClient)
-                require(contentServers.isNotEmpty()) { "No CDN servers available for SteamPipe" }
-                val serverPool = cdnTransport.buildServerPool(request.appId, contentServers)
-                require(serverPool.downloadServers.isNotEmpty()) { "No CDN download servers available for app=${request.appId}" }
-                val downloadServers = cdnTransport.rankServers(serverPool.downloadServers)
-                val tokenCache = SteamCdnAuthTokenCache()
-                val manifest = downloadManifest(
-                    appId = request.appId,
-                    depotId = request.depotId,
-                    manifestId = request.manifestId,
-                    branch = request.branch,
-                    manifestRequestCode = manifestRequestCode,
-                    depotKey = request.depotKey,
-                    contentServers = downloadServers,
-                    proxyServer = serverPool.proxyServer,
-                    contentClient = contentClient,
-                    cdnTransport = cdnTransport,
-                    cdnAuthTokenCache = tokenCache,
-                    waitIfPaused = waitIfPaused,
-                )
-                manifest.toPrepared(request.appId, request.branch)
-            }
-        }
+        withCancellationPolling(waitIfPaused) { downloadManifest(request, waitIfPaused) }
     }
 
     suspend fun download(
@@ -152,105 +147,54 @@ class SteamDepotDirectoryDownloader(
         waitIfPaused: suspend () -> Unit = {},
     ): List<File> = withContext(Dispatchers.IO) {
         withCancellationPolling(waitIfPaused) {
-            waitIfPaused()
-            val cmServers = directoryClient.loadServers()
-            sessionFactory().use { session ->
-                waitIfPaused()
-                sessionConnector(session, cmServers)
-                val contentClient = SteamContentClient(session, directoryClient)
-                waitIfPaused()
-                val contentServers = loadContentServers(contentClient)
-                require(contentServers.isNotEmpty()) { "No CDN servers available for SteamPipe" }
-                val serverPool = cdnTransport.buildServerPool(request.appId, contentServers)
-                require(serverPool.downloadServers.isNotEmpty()) { "No CDN download servers available for app=${request.appId}" }
-                val downloadServers = cdnTransport.rankServers(serverPool.downloadServers)
-                val tokenCache = SteamCdnAuthTokenCache()
-                val preparedManifest = request.preparedManifest?.also { prepared ->
-                    requirePreparedManifestMatches(request, prepared)
-                } ?: run {
-                    waitIfPaused()
-                    val manifestRequestCode = contentClient.getManifestRequestCode(
-                        appId = request.appId,
-                        depotId = request.depotId,
-                        manifestId = request.manifestId,
-                        branch = request.branch,
-                    )
-                    if (manifestRequestCode == 0uL) {
-                        throw WorkshopDownloadException(
-                            "Steam returned no manifest request code for depot=${request.depotId} manifest=${request.manifestId}",
-                        )
-                    }
-                    downloadManifest(
-                        appId = request.appId,
-                        depotId = request.depotId,
-                        manifestId = request.manifestId,
-                        branch = request.branch,
-                        manifestRequestCode = manifestRequestCode,
-                        depotKey = request.depotKey,
-                        contentServers = downloadServers,
-                        proxyServer = serverPool.proxyServer,
-                        contentClient = contentClient,
-                        cdnTransport = cdnTransport,
-                        cdnAuthTokenCache = tokenCache,
-                        waitIfPaused = waitIfPaused,
-                    ).toPrepared(request.appId, request.branch)
-                }
-                val files = preparedManifest.regularFiles()
-                    .asSequence()
-                    .filter(request.includePredicate)
-                    .sortedBy { it.path.lowercase(Locale.ROOT) }
-                    .toList()
-                downloadFiles(request.outputRoot, files, request.maxConcurrentChunks, emitProgress, waitIfPaused) { chunk ->
-                    downloadChunkWithRetries(
-                        appId = request.appId,
-                        depotId = request.depotId,
-                        depotKey = request.depotKey,
-                        contentServers = downloadServers,
-                        proxyServer = serverPool.proxyServer,
-                        contentClient = contentClient,
-                        cdnTransport = cdnTransport,
-                        cdnAuthTokenCache = tokenCache,
-                        chunk = chunk,
-                        waitIfPaused = waitIfPaused,
-                    )
-                }
+            val prepared = request.preparedManifest?.also { requirePreparedManifestMatches(request, it) }
+                ?: downloadManifest(
+                    SteamDepotManifestRequest(request.appId, request.depotId, request.manifestId, request.branch, request.depotKey),
+                    waitIfPaused,
+                )
+            val source = source(request.appId, request.depotId)
+            val files = prepared.regularFiles()
+                .asSequence()
+                .filter(request.includePredicate)
+                .sortedBy { it.path.lowercase(Locale.ROOT) }
+                .toList()
+            downloadFiles(request.outputRoot, files, request.maxConcurrentChunks, emitProgress, waitIfPaused) { chunk ->
+                val path = "depot/${request.depotId}/chunk/${chunk.idHex}"
+                source.nodes.fetchChunk(
+                    expectedBytes = chunk.compressedLength,
+                    waitIfPaused = waitIfPaused,
+                    request = { server -> source.request(server, path, chunk.compressedLength.toLong().takeIf { it > 0L }) },
+                    process = { raw -> ChunkProcessor.process(raw, chunk, request.depotKey) },
+                )
             }
         }
     }
 
     private suspend fun downloadManifest(
-        appId: UInt,
-        depotId: UInt,
-        manifestId: ULong,
-        branch: String,
-        manifestRequestCode: ULong,
-        depotKey: ByteArray,
-        contentServers: List<CdnServer>,
-        proxyServer: CdnServer?,
-        contentClient: SteamContentClient,
-        cdnTransport: SteamCdnTransport,
-        cdnAuthTokenCache: SteamCdnAuthTokenCache,
+        request: SteamDepotManifestRequest,
         waitIfPaused: suspend () -> Unit,
-    ): DepotManifest {
+    ): PreparedDepotManifest {
+        val (appId, depotId, manifestId, branch, depotKey) = request
+        val code = contentClient.getManifestRequestCode(appId, depotId, manifestId, branch)
+        if (code == 0uL) {
+            throw WorkshopDownloadException("Steam returned no manifest request code for depot=$depotId manifest=$manifestId")
+        }
+        waitIfPaused()
+        val source = source(appId, depotId)
+        val path = "depot/$depotId/manifest/$manifestId/5/$code"
         var lastError: Throwable? = null
-        for (server in distinctPhysicalServers(cdnTransport.rankServers(contentServers))) {
+        for (server in source.nodes.rankedForManifest()) {
             waitIfPaused()
             try {
-                val bytes = requestBytes(
-                    server = server,
-                    proxyServer = proxyServer,
-                    path = "depot/$depotId/manifest/$manifestId/5/$manifestRequestCode",
-                    query = cdnAuthTokenCache.cached(server.host),
-                    appId = appId,
-                    depotId = depotId,
-                    contentClient = contentClient,
-                    cdnTransport = cdnTransport,
-                    cdnAuthTokenCache = cdnAuthTokenCache,
-                )
-                val parsed = DepotManifestParser.parse(unzipSingleEntry(bytes))
-                return if (parsed.filenamesEncrypted) parsed.decryptFilenames(depotKey) else parsed
+                val parsed = DepotManifestParser.parse(unzipSingleEntry(source.request(server, path)))
+                if (parsed.depotId != depotId || parsed.manifestId != manifestId) {
+                    throw WorkshopDownloadException("Steam returned a different depot/manifest than requested.")
+                }
+                val manifest = if (parsed.filenamesEncrypted) parsed.decryptFilenames(depotKey) else parsed
+                return manifest.toPrepared(appId, branch)
             } catch (error: Throwable) {
-                rethrowCancellation(error)
+                rethrowDepotCancellation(error)
+                source.nodes.manifestFailed(server)
                 lastError = error
             }
         }
@@ -372,7 +316,7 @@ class SteamDepotDirectoryDownloader(
                             try {
                                 fetchChunk(plan.chunk)
                             } catch (error: Throwable) {
-                                rethrowCancellation(error)
+                                rethrowDepotCancellation(error)
                                 throw WorkshopDownloadException(
                                     "Failed to download depot chunk ${plan.chunk.idHex}: ${describeThrowable(error)}",
                                     error,
@@ -477,84 +421,10 @@ class SteamDepotDirectoryDownloader(
         }
     }
 
-    private suspend fun downloadChunkWithRetries(
-        appId: UInt,
-        depotId: UInt,
-        depotKey: ByteArray,
-        contentServers: List<CdnServer>,
-        proxyServer: CdnServer?,
-        contentClient: SteamContentClient,
-        cdnTransport: SteamCdnTransport,
-        cdnAuthTokenCache: SteamCdnAuthTokenCache,
-        chunk: ManifestChunk,
-        waitIfPaused: suspend () -> Unit,
-    ): ByteArray {
-        var lastError: Throwable? = null
-        if (contentServers.isEmpty()) {
-            throw WorkshopDownloadException("No distinct Steam CDN server is available")
-        }
-        val servers = distinctPhysicalServers(contentServers)
-        for (attempt in 1..MAX_CHUNK_DOWNLOAD_ATTEMPTS) {
-            currentCoroutineContext().ensureActive()
-            waitIfPaused()
-            val attemptServers = cdnTransport.rankServers(servers)
-            for (server in attemptServers.take(MAX_CHUNK_SERVER_CANDIDATES)) {
-                currentCoroutineContext().ensureActive()
-                waitIfPaused()
-                try {
-                    val raw = requestBytes(
-                        server = server,
-                        proxyServer = proxyServer,
-                        path = "depot/$depotId/chunk/${chunk.idHex}",
-                        query = cdnAuthTokenCache.cached(server.host),
-                        appId = appId,
-                        depotId = depotId,
-                        contentClient = contentClient,
-                        cdnTransport = cdnTransport,
-                        cdnAuthTokenCache = cdnAuthTokenCache,
-                        expectedLength = chunk.compressedLength.toLong().takeIf { it > 0L },
-                    )
-                    return ChunkProcessor.process(raw, chunk, depotKey)
-                } catch (error: Throwable) {
-                    rethrowCancellation(error)
-                    lastError = error
-                }
-            }
-            if (attempt < MAX_CHUNK_DOWNLOAD_ATTEMPTS) {
-                delay(CHUNK_RETRY_DELAY_MILLIS * attempt)
-            }
-        }
-        throw WorkshopDownloadException("Failed to download chunk ${chunk.idHex}: ${describeThrowable(lastError)}", lastError)
-    }
-
-    private suspend fun requestBytes(
-        server: CdnServer,
-        proxyServer: CdnServer?,
-        path: String,
-        query: String?,
-        appId: UInt,
-        depotId: UInt,
-        contentClient: SteamContentClient,
-        cdnTransport: SteamCdnTransport,
-        cdnAuthTokenCache: SteamCdnAuthTokenCache,
-        expectedLength: Long? = null,
-    ): ByteArray = cdnTransport.requestBytes(
-        server = server,
-        path = path,
-        query = query,
-        proxyServer = proxyServer,
-        expectedLength = expectedLength,
-        resolveRejectedAuthToken = { host, rejectedToken ->
-            cdnAuthTokenCache.resolve(host, rejectedToken) { tokenHost ->
-                contentClient.getCdnAuthToken(appId, depotId, tokenHost)
-            }
-        },
-    )
-
-    private suspend fun loadContentServers(contentClient: SteamContentClient): List<CdnServer> = try {
+    private suspend fun loadContentServers(): List<CdnServer> = try {
         contentClient.getServersForSteamPipe()
     } catch (error: Throwable) {
-        rethrowCancellation(error)
+        rethrowDepotCancellation(error)
         directoryClient.loadContentServers()
     }
 
@@ -672,20 +542,8 @@ class SteamDepotDirectoryDownloader(
         }
     }
 
-    private fun distinctPhysicalServers(servers: List<CdnServer>): List<CdnServer> =
-        servers.distinctBy { it.host.trim().lowercase(Locale.ROOT) }
-
     private fun saturatingAddDownloadBytes(left: Long, right: Long): Long =
         if (right > 0L && left > Long.MAX_VALUE - right) Long.MAX_VALUE else left + right
-
-    private fun rethrowCancellation(error: Throwable) {
-        if (error is Error) throw error
-        if (error is CancellationException) throw error
-        if (error is InterruptedException) {
-            Thread.currentThread().interrupt()
-            throw error
-        }
-    }
 
     private class DepotOutputFile(
         val manifestFile: ManifestFile,
@@ -835,11 +693,8 @@ class SteamDepotDirectoryDownloader(
     }
 
     private companion object {
-        private const val MAX_CHUNK_DOWNLOAD_ATTEMPTS = 3
-        private const val MAX_CHUNK_SERVER_CANDIDATES = 8
         private const val MAX_CONCURRENT_CHUNKS = 8
         private const val MAX_OPEN_OUTPUT_FILES = 8
-        private const val CHUNK_RETRY_DELAY_MILLIS = 750L
         private const val CANCELLATION_POLL_MILLIS = 150L
         private const val CHUNK_MEMORY_HEAP_DIVISOR = 12L
         private const val CHUNK_MEMORY_ESTIMATE_MULTIPLIER = 2L

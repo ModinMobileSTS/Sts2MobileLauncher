@@ -1184,6 +1184,15 @@
     <string name="update_download">開啟 Release</string>
     <string name="update_bilibili">Bilibili</string>
     <string name="update_later">稍後</string>
+    <string name="contributors_title">貢獻者</string>
+    <string name="contributors_desc">來自啟動器和相容包的 GitHub 存放庫</string>
+    <string name="contributors_expand">展開貢獻者清單</string>
+    <string name="contributors_collapse">收合貢獻者清單</string>
+    <string name="contributors_loading">正在從 GitHub 取得貢獻者…</string>
+    <string name="contributors_empty">目前沒有可顯示的貢獻者。</string>
+    <string name="contributors_failed">無法從 GitHub 取得貢獻者清單。</string>
+    <string name="contributors_partial">僅載入了部分貢獻者。</string>
+    <string name="contributors_retry">重試</string>
     <string name="friend_links_title">友情連結</string>
     <string name="friend_link_amethyst_title">Slay The Amethyst Modded</string>
     <string name="friend_link_amethyst_desc">塔一 MOD啟動器，也為本軟體提供了設計和技術參考</string>

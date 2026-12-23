@@ -36,6 +36,7 @@
   - 必须保留原 `MethodInfo`、`call`/`callvirt`、instance/struct calling convention 与 Cecil generic parameter，同时守住 `MMReflectionImporter.ImportReference(MethodBase, ...)` 与 `CecilILGenerator` 的实际导入 helper，且两层重复经过保持幂等。**禁止**把 init-only setter 全量换成运行期反射 shim（破坏 callvirt 并在热路径引入反射/装箱/分配）。
   - 回归：`port-mod/tools/test-harmony-method-reference-importer.sh`（覆盖 JSON 探针、direct importer、独立 Cecil emitter fallback、class/struct、closed generic、parameter modifier 与可执行 setter；不代替 Android 真机验证）。
 - **`EarlyLocalizationFallbackPatches`**：在普通 MOD 加载前保护 `LocString.GetFormattedText()`，当 Android/Mono 在 `PatchAll` 阶段提前跑 UI `.cctor` 而 `LocManager.Initialize()` 尚未执行时临时返稳定 fallback 文本，初始化完成后停止吞异常，避免 `NPotionHolder` 等被永久标为 cctor 失败。
+- **性能补丁与普通 MOD 的边界**：主菜单初始化后再按实际 Harmony owner 逐目标判冲突；预 JIT 的模块与方法号必须配对，不能用一个 DLL 的 token 排除另一个 DLL 的同号方法。禁止把扫描 MOD DLL、触发模型构造、生成遭遇前移到启动预热。范围、预算与验证见[预加载护栏](port-mod-rendering-input-audio.md#3-预加载热身vfx-池与资源生命周期)。
 - **`DeferredModPatchQueue`**：
   - 在 MOD initializer 窗口拦截 direct `PatchProcessor.Patch()`、Ekyso Harmony `PatchAll()` 的逐目标 `PatchClassProcessor.ProcessPatchJob()`，以及读取 `ModelDb` 的 `HarmonyTargetMethods`/`HarmonyTargetMethod` 工厂。
   - 将目标为 `sts2` Godot/UI 类型（如 `MegaCrit.Sts2.Core.Nodes.*`、`MegaCrit.Sts2.addons.*`）、带静态初始化器的模型、以及 `AssetSets` 等静态初始化经辅助方法/字段/构造器/迭代器读取模型内容或消费 MOD 池的资源 target 排队，等 `ExecuteEssential` 中 `LocManager.Initialize()`、`ModelDb.Init()`、`ModelIdSerializationCache.Init()`、`ModelDb.InitIds()` 及原版网络 `MessageTypes.Initialize()`/`ActionTypes.Initialize()`（不可漏掉，否则单人战斗写 `CombatReplay` 会因 `INetAction` 缺 ID 失败）完成后按原全局顺序重放一次。

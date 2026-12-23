@@ -18,11 +18,13 @@ import java.util.regex.Pattern;
 
 public final class ExtraSettingsUpdateChecker {
 	public static final String GAME_DOWNLOAD_URL = "https://pan.quark.cn/s/9e8dcfd284cb";
-	public static final String RELEASES_URL = "https://github.com/ModinMobileSTS/Sts2MobileLauncher/releases";
+	static final String REPOSITORY = "ModinMobileSTS/Sts2MobileLauncher";
+	static final String REPOSITORY_URL = "https://github.com/" + REPOSITORY;
+	static final String USER_AGENT = "Sts2MobileLauncher/" + BuildConfig.VERSION_NAME + " Android";
+	public static final String RELEASES_URL = REPOSITORY_URL + "/releases";
 
 	private static final String TAG = "Sts2UpdateChecker";
-	private static final String RELEASES_API_URL = "https://api.github.com/repos/ModinMobileSTS/Sts2MobileLauncher/releases?per_page=20";
-	private static final String USER_AGENT = "Sts2MobileLauncher/" + BuildConfig.VERSION_NAME + " Android";
+	private static final String RELEASES_API_URL = "https://api.github.com/repos/" + REPOSITORY + "/releases?per_page=20";
 	private static final Pattern VERSION_WITH_DOT_PATTERN = Pattern.compile("(?i)(?:^|[^0-9A-Za-z])v?(\\d+(?:\\.\\d+)+)([-+][0-9A-Za-z.-]+)?(?:$|[^0-9A-Za-z])");
 	private static final Pattern SINGLE_NUMBER_VERSION_PATTERN = Pattern.compile("(?i)(?:^|[^0-9A-Za-z])v?(\\d+)([-+][0-9A-Za-z.-]+)?(?:$|[^0-9A-Za-z])");
 

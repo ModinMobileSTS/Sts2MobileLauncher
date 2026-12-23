@@ -44,6 +44,7 @@ import android.os.Bundle;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 
 import org.json.JSONObject;
 
@@ -95,6 +96,10 @@ public class GodotApp extends GodotActivity {
 	private GodotKeyboardHost keyboardHostPlugin;
 	private GodotInputSourceHost inputSourceHostPlugin;
 	private BionicSteam bionicSteam;
+	private volatile NativeGameLoadingScreen nativeLoadingScreen;
+	private volatile int nativeLoadingProgress;
+	private volatile int nativeLoadingDescriptionRes = R.string.native_loading_starting;
+	private boolean nativeLoadingScreenDismissed;
 
 	static {
 		Log.i(TAG, "DIAG GodotApp static init begin versionCode=" + BuildConfig.VERSION_CODE + " versionName=" + BuildConfig.VERSION_NAME + " flavor=" + BuildConfig.FLAVOR);
@@ -133,6 +138,7 @@ public class GodotApp extends GodotActivity {
 	@Override
 	public void onCreate(Bundle savedInstanceState) {
 		Log.i(TAG, "DIAG GodotApp.onCreate begin savedInstanceState=" + (savedInstanceState != null) + " intent=" + describeIntent(getIntent()));
+		updateNativeLoadingState(5, R.string.native_loading_starting);
 		if (!ExtraSettingsPreferences.isFirstRunSetupCompleted(this)) {
 			Log.i("GODOT", "First-run setup is incomplete; redirecting GodotApp launch to GameSettingsActivity.");
 			Intent settingsIntent = new Intent(this, GameSettingsActivity.class);
@@ -147,6 +153,7 @@ public class GodotApp extends GodotActivity {
 			return;
 		}
 		try {
+			updateNativeLoadingState(15, R.string.native_loading_verifying);
 			preparation.verifyPreparedFiles();
 		} catch (IOException changed) {
 			Log.w(TAG, "Prepared artifacts changed; returning to background preparation.", changed);
@@ -157,7 +164,9 @@ public class GodotApp extends GodotActivity {
 			// Never roll back an interrupted install on the UI thread. A clean lease is held
 			// through native creation so an installer cannot slip in after the final check.
 			boolean started = new ModInstallStore(getFilesDir(), launch.modsRoot()).withCleanRoot(() -> {
+				updateNativeLoadingState(22, R.string.native_loading_configuring);
 				configureGameBeforeGodot(launch.steamId());
+				updateNativeLoadingState(62, R.string.native_loading_engine);
 				super.onCreate(savedInstanceState);
 			});
 			if (!started) {
@@ -187,6 +196,7 @@ public class GodotApp extends GodotActivity {
 	}
 
 	private void configureGameBeforeGodot(String steamId) {
+		updateNativeLoadingState(25, R.string.native_loading_configuring);
 		AndroidRuntimeEnvironment.configure(this, TAG);
 		if (steamId != null) {
 			bionicSteam = new BionicSteam(this);
@@ -197,6 +207,7 @@ public class GodotApp extends GodotActivity {
 		logGodotAppLaunchSnapshot("onCreate_after_logcat_start");
 		GlesShaderCache.Mode cacheMode = RendererPreference.getShaderCacheMode(this);
 		String renderer = RendererPreference.getSelectedRenderer(this);
+		updateNativeLoadingState(40, R.string.native_loading_renderer);
 		try {
 			GlesShaderCache.apply(getFilesDir(), renderer, cacheMode);
 			Log.i(TAG, "GLES shader cache policy: renderer=" + renderer + " requested=" + cacheMode.value);
@@ -207,6 +218,7 @@ public class GodotApp extends GodotActivity {
 		StartupHealthTracker.markGameLaunchStarted(this);
 		applyConfiguredScreenOrientation();
 		EdgeToEdge.enable(this);
+		updateNativeLoadingState(50, R.string.native_loading_audio);
 		boolean audioCompatibilityMode = false;
 		try {
 			audioCompatibilityMode = new ExtraSettingsRepository(this).loadSettingsJson()
@@ -244,6 +256,51 @@ public class GodotApp extends GodotActivity {
 				.add(org.godotengine.godot.R.id.godot_fragment_container, dormant)
 				.setMaxLifecycle(dormant, Lifecycle.State.INITIALIZED)
 				.commitNow();
+			return;
+		}
+		attachNativeLoadingScreen();
+		updateNativeLoadingState(68, R.string.native_loading_surface);
+	}
+
+	private void attachNativeLoadingScreen() {
+		if (nativeLoadingScreen != null || nativeLoadingScreenDismissed) {
+			return;
+		}
+		View content = findViewById(android.R.id.content);
+		if (!(content instanceof ViewGroup)) {
+			Log.w(TAG, "Unable to attach native loading screen: content root is unavailable.");
+			return;
+		}
+		NativeGameLoadingScreen screen = new NativeGameLoadingScreen(this);
+		nativeLoadingScreen = screen;
+		((ViewGroup) content).addView(screen, new ViewGroup.LayoutParams(
+			ViewGroup.LayoutParams.MATCH_PARENT,
+			ViewGroup.LayoutParams.MATCH_PARENT
+		));
+		screen.update(nativeLoadingProgress, getString(nativeLoadingDescriptionRes));
+	}
+
+	private void updateNativeLoadingState(int progress, int descriptionRes) {
+		int nextProgress = Math.max(nativeLoadingProgress, Math.max(0, Math.min(100, progress)));
+		nativeLoadingProgress = nextProgress;
+		nativeLoadingDescriptionRes = descriptionRes;
+		NativeGameLoadingScreen screen = nativeLoadingScreen;
+		if (screen == null) {
+			return;
+		}
+		runOnUiThread(() -> {
+			if (nativeLoadingScreen == screen) {
+				screen.update(nextProgress, getString(descriptionRes));
+			}
+		});
+	}
+
+	private void dismissNativeLoadingScreen() {
+		NativeGameLoadingScreen screen = nativeLoadingScreen;
+		nativeLoadingScreen = null;
+		nativeLoadingScreenDismissed = true;
+		if (screen != null) {
+			screen.dismiss();
 		}
 	}
 
@@ -1014,6 +1071,7 @@ public class GodotApp extends GodotActivity {
 			performanceRecorder.stop();
 			performanceRecorder = null;
 		}
+		dismissNativeLoadingScreen();
 		disableOrientationEventListener();
 		currentResumed = false;
 		currentWindowFocused = false;
@@ -1025,8 +1083,21 @@ public class GodotApp extends GodotActivity {
 	}
 
 	@Override
+	public void onGodotSetupCompleted() {
+		super.onGodotSetupCompleted();
+		updateNativeLoadingState(85, R.string.native_loading_game);
+	}
+
+	@Override
 	public void onGodotMainLoopStarted() {
 		super.onGodotMainLoopStarted();
+		updateNativeLoadingState(100, R.string.native_loading_ready);
+		runOnUiThread(() -> {
+			NativeGameLoadingScreen screen = nativeLoadingScreen;
+			if (screen != null) {
+				screen.post(this::dismissNativeLoadingScreen);
+			}
+		});
 		StartupHealthTracker.markGameLaunchFinished(this);
 		applyConfiguredScreenOrientation();
 		runOnUiThread(updateWindowAppearance);

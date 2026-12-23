@@ -42,6 +42,7 @@
 
 - **主页/设置/MOD/版本**：
   - `WelcomeSetupPage`：首次向导。
+  - `AboutPage`：“贡献者”首次展开才请求两个 GitHub 仓库，分页结果按账号 ID 与不区分大小写的登录名去重，排除 `Bot` 和 `[bot]` 后缀；收起不重复加载或被回调重新展开，离开页面取消请求。回归：`AboutPageTest`。
   - `GamePage` / `SettingsPage` / `ModsPage` / `GameVersionManagerPage`：主页/设置/MOD/版本与兼容包管理。
   - `GamePage`：MD3 深色仪表盘（顶部 Steam chip、渐变 hero 启动卡/空状态卡、MOD/存档状态卡、4 列维护/高级工具，其中高级工具入口打开“启动配置”而非全局兼容包）。
   - `SettingsPage`：顶部“画面 / 操作 / 存档 / 系统”分段切换，下拉改为 BottomSheet 单选；首次/默认推荐图形设置为 OpenGL ES、`msaa=0`、`vsync=off`、`android_screen_rotation_mode=user_landscape`（`android_flip_screen_180` 仅兼容同步）；新建配置在支持高刷（> 60 Hz）的设备默认 `fps_limit=120`，否则 `60`。系统分区默认开启 `android_low_level_optimization_enabled` 及其四个细项（`gles`/`combat_code`/`vfx`/`learning`），并提供默认关闭的独立「降低战斗渲染分辨率」开关与比例选择（`android_combat_render_scale_enabled=false`、`android_combat_render_scale_percent=80`）、默认关闭的设备偏好「性能记录」（`sts2_extra_settings.android_performance_recording_enabled`，不写入存档）。

@@ -1,0 +1,113 @@
+package com.godot.game;
+
+import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+
+/** A small Activity-owned loading surface shown while the Godot host starts. */
+final class NativeGameLoadingScreen extends FrameLayout {
+	private final TextView description;
+	private final ProgressBar progressBar;
+	private int currentProgress;
+
+	NativeGameLoadingScreen(Context context) {
+		super(context);
+		setBackgroundColor(Color.BLACK);
+		setClickable(true);
+		setFocusable(true);
+		setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+		setOnTouchListener((view, event) -> true);
+
+		LinearLayout content = new LinearLayout(context);
+		content.setOrientation(LinearLayout.VERTICAL);
+		content.setGravity(Gravity.CENTER_HORIZONTAL);
+
+		TextView title = new TextView(context);
+		title.setText(R.string.native_loading_title);
+		title.setTextColor(Color.WHITE);
+		title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+		title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+		title.setGravity(Gravity.CENTER);
+		content.addView(title, new LinearLayout.LayoutParams(
+			ViewGroup.LayoutParams.MATCH_PARENT,
+			ViewGroup.LayoutParams.WRAP_CONTENT
+		));
+
+		description = new TextView(context);
+		description.setText(R.string.native_loading_starting);
+		description.setTextColor(Color.WHITE);
+		description.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+		description.setGravity(Gravity.CENTER);
+		LinearLayout.LayoutParams descriptionParams = new LinearLayout.LayoutParams(
+			ViewGroup.LayoutParams.MATCH_PARENT,
+			ViewGroup.LayoutParams.WRAP_CONTENT
+		);
+		descriptionParams.topMargin = dp(8);
+		content.addView(description, descriptionParams);
+
+		progressBar = new ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal);
+		progressBar.setMax(100);
+		progressBar.setIndeterminate(false);
+		ColorStateList white = ColorStateList.valueOf(Color.WHITE);
+		progressBar.setProgressTintList(white);
+		progressBar.setProgressBackgroundTintList(ColorStateList.valueOf(Color.argb(80, 255, 255, 255)));
+		LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(dp(280), ViewGroup.LayoutParams.WRAP_CONTENT);
+		progressParams.topMargin = dp(24);
+		content.addView(progressBar, progressParams);
+
+		FrameLayout.LayoutParams contentParams = new FrameLayout.LayoutParams(
+			ViewGroup.LayoutParams.MATCH_PARENT,
+			ViewGroup.LayoutParams.WRAP_CONTENT,
+			Gravity.CENTER
+		);
+		int horizontalMargin = dp(32);
+		contentParams.leftMargin = horizontalMargin;
+		contentParams.rightMargin = horizontalMargin;
+		addView(content, contentParams);
+	}
+
+	void update(int value, CharSequence status) {
+		if (Looper.myLooper() != Looper.getMainLooper()) {
+			post(() -> update(value, status));
+			return;
+		}
+		int normalized = Math.max(0, Math.min(100, value));
+		if (normalized < currentProgress) {
+			normalized = currentProgress;
+		}
+		if (normalized != currentProgress) {
+			currentProgress = normalized;
+			progressBar.setProgress(normalized);
+		}
+		if (status != null && !TextUtils.equals(description.getText(), status)) {
+			description.setText(status);
+		}
+	}
+
+	void dismiss() {
+		if (Looper.myLooper() != Looper.getMainLooper()) {
+			post(this::dismiss);
+			return;
+		}
+		ViewParent parent = getParent();
+		if (parent instanceof ViewGroup) {
+			((ViewGroup) parent).removeView(this);
+		}
+	}
+
+	private int dp(float value) {
+		return Math.round(value * getResources().getDisplayMetrics().density);
+	}
+}
