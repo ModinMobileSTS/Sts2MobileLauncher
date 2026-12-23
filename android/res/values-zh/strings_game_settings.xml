@@ -398,6 +398,8 @@
     <string name="mobile_two_finger_inspect_hint">默认开启。开启后，屏幕上放下第二根手指会触发卡牌查看 / 右键预览行为。如果你的设备上它会导致触控异常，可以关闭。</string>
     <string name="volume_up_soft_keyboard_switch">按音量上键打开软键盘</string>
     <string name="volume_up_soft_keyboard_hint">默认关闭。开启后，在游戏内按下音量上键会调出系统软键盘，方便操作控制台或使用键盘快捷键。</string>
+    <string name="block_automatic_keyboard_switch">阻止键盘自动弹出</string>
+    <string name="block_automatic_keyboard_hint">默认关闭。开启后，游戏请求文本输入时不会自动显示键盘；仍可通过音量上键、快捷面板或键盘悬浮按钮手动打开。</string>
     <string name="builtin_full_keyboard_switch">使用内置全键盘</string>
     <string name="builtin_full_keyboard_hint">默认关闭。开启后，游戏内的软键盘换成内置的完整 PC 键盘布局，按键按物理键盘路径发送，支持 Ctrl/Alt/Shift/Win 组合键、功能键和方向键，适合配合 PC 向 MOD 使用。游戏忽略的按键不会有其他影响。</string>
     <string name="builtin_keyboard_tab_builtin">全键盘</string>

@@ -408,6 +408,8 @@
     <string name="mobile_two_finger_inspect_hint">Enabled by default. When on, placing a second finger on screen triggers card inspect / alternate preview behavior. Turn this off if it causes touch issues on your device.</string>
     <string name="volume_up_soft_keyboard_switch">Use volume up to open soft keyboard</string>
     <string name="volume_up_soft_keyboard_hint">Disabled by default. When enabled, pressing the volume up key in-game opens the system soft keyboard so you can use the console or keyboard shortcuts more easily.</string>
+    <string name="block_automatic_keyboard_switch">Block automatic keyboard</string>
+    <string name="block_automatic_keyboard_hint">Off by default. When enabled, text-input requests from the game do not open a keyboard automatically. You can still open it with the volume-up key, quick panel, or floating keyboard button.</string>
     <string name="builtin_full_keyboard_switch">Use built-in full keyboard</string>
     <string name="builtin_full_keyboard_hint">Off by default. When enabled, the on-screen keyboard is an in-app full PC layout that sends real hardware key events, including Ctrl/Alt/Shift/Win combinations, function keys and arrow keys. Best paired with PC-oriented mods. If the game ignores a key, nothing else changes.</string>
     <string name="builtin_keyboard_tab_builtin">Full keyboard</string>

@@ -24,6 +24,7 @@
 - 修饰键单击 = 锁存一次（发完下一键自动解除），长按 = 锁定，Caps Lock 独立切换大小写；`LOCKED` 与开启的 Caps Lock 使用比 `OFF`/`LATCHED` 更深的背景；面板隐藏/`onPause` 必须清空所有锁存状态。
 - 与系统键盘共用键盘上方居中分段切换器（`BuiltinKeyboardView.KeyboardTabs`，系统键盘显示时常驻 IME 上方），任一时刻只显示一种；切回系统键盘经 `GodotKeyboardBridge.showSystemKeyboard()` 走原 `GodotIO.showKeyboard()` 路径，不改其 `GodotEditText` 代理与 `maxLength`/选区语义。返回键优先关闭内置键盘并切回系统键盘。
 - 音量上键与快捷面板的软键盘入口统一经 `GodotKeyboardBridge` 复用 Godot AAR 已创建并绑定 `GodotTextInputWrapper` 的透明 `GodotEditText`；**禁止**对渲染 `SurfaceView`、普通焦点 View 或 DecorView 直接调 `InputMethodManager.showSoftInput()`。只有 resumed + focused + Godot input ready 时才消费音量上键。软键盘发出的 F1–F12 非文本 `KeyEvent` 由 `GodotEditText` 窄监听器直交 `GodotInputHandler`，不伪装字符串、不新建 `TextEdit`/`EditText`。
+- `android_block_automatic_keyboard`（默认关闭）只抑制 Godot 主动请求时的自动键盘显示，同时保留音量上键、快捷面板和键盘悬浮按钮的显式打开路径；不得在 `GodotKeyboardBridge` 或 `BuiltinKeyboardController.showKeyboard()` 中全局拦截，否则会破坏手动入口。
 - 回归：`BuiltinKeyboardStateTest`、`BuiltinKeyboardViewTest`、`BuiltinKeyboardSettingsTest`、`BuiltinKeyboardControllerTest`（含实际键帽像素亮度比较）。
 
 ### 2.2 键盘悬浮入口（`android_floating_keyboard_enabled`）

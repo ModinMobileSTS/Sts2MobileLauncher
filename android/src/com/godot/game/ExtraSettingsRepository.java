@@ -78,6 +78,7 @@ public final class ExtraSettingsRepository {
 	public static final String KEY_BUILTIN_FULL_KEYBOARD = "android_builtin_full_keyboard";
 	public static final String KEY_FLOATING_KEYBOARD_ENABLED = "android_floating_keyboard_enabled";
 	public static final String KEY_VOLUME_UP_SOFT_KEYBOARD = "android_volume_up_soft_keyboard";
+	public static final String KEY_BLOCK_AUTOMATIC_KEYBOARD = "android_block_automatic_keyboard";
 	public static final String KEY_DEV_TOOLS_ENABLED = "android_dev_tools_enabled";
 	public static final String KEY_DEV_INSPECTOR_WRITABLE = "android_dev_inspector_writable";
 	public static final String LOG_LEVEL_OFF = "off";
@@ -242,7 +243,8 @@ public final class ExtraSettingsRepository {
 		settings.put(KEY_LOG_LEVEL, getStoredLogLevel());
 		settings.put(KEY_PERFORMANCE_OVERLAY_MODE, ExtraSettingsPreferences.getPerformanceOverlayMode(context));
 		settings.put(KEY_DISPLAY_REFRESH_RATE_MODE, getStoredDisplayRefreshRateMode());
-		settings.put("android_volume_up_soft_keyboard", false);
+		settings.put(KEY_VOLUME_UP_SOFT_KEYBOARD, false);
+		settings.put(KEY_BLOCK_AUTOMATIC_KEYBOARD, false);
 		settings.put("android_flip_screen_180", false);
 		settings.put(KEY_SCREEN_ROTATION_MODE, SCREEN_ROTATION_USER_LANDSCAPE);
 		settings.put("lan_use_custom_player_id", false);
@@ -314,7 +316,8 @@ public final class ExtraSettingsRepository {
 		changed |= normalizeExistingLogLevel(settings);
 		changed |= syncExistingPerformanceOverlaySetting(settings);
 		changed |= syncExistingDisplayRefreshRateSetting(settings);
-		changed |= putIfMissing(settings, "android_volume_up_soft_keyboard", false);
+		changed |= putIfMissing(settings, KEY_VOLUME_UP_SOFT_KEYBOARD, false);
+		changed |= putIfMissing(settings, KEY_BLOCK_AUTOMATIC_KEYBOARD, false);
 		changed |= putIfMissing(settings, "android_flip_screen_180", false);
 		changed |= ensureScreenRotationMode(settings);
 		changed |= putIfMissing(settings, "lan_use_custom_player_id", false);
@@ -353,6 +356,19 @@ public final class ExtraSettingsRepository {
 
 	public static boolean isBuiltinKeyboardEnabled(android.content.Context context) {
 		return new ExtraSettingsRepository(context).isBuiltinFullKeyboardEnabled();
+	}
+
+	/** Blocks only Godot-triggered automatic keyboard display; explicit launcher entries remain available. */
+	public boolean isAutomaticKeyboardBlocked() {
+		try {
+			return loadSettingsJson().optBoolean(KEY_BLOCK_AUTOMATIC_KEYBOARD, false);
+		} catch (Exception exception) {
+			return false;
+		}
+	}
+
+	public static boolean isAutomaticKeyboardBlocked(android.content.Context context) {
+		return new ExtraSettingsRepository(context).isAutomaticKeyboardBlocked();
 	}
 
 	public boolean isDevToolsEnabled() {

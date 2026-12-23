@@ -78,7 +78,7 @@ import java.util.Set;
 public class GodotApp extends GodotActivity {
 	private static final String TAG = "Sts2Re";
 	private static final String SETTINGS_FILE_NAME = "settings.save";
-	private static final String SOFT_KEYBOARD_SHORTCUT_SETTING_KEY = "android_volume_up_soft_keyboard";
+	private static final String SOFT_KEYBOARD_SHORTCUT_SETTING_KEY = ExtraSettingsRepository.KEY_VOLUME_UP_SOFT_KEYBOARD;
 	private static final String PCK_FILE_NAME = PayloadManager.PCK_FILE_NAME;
 	private static final int MAX_GODOT_LOG_FILES = 5;
 
@@ -979,6 +979,10 @@ public class GodotApp extends GodotActivity {
 	void onGameKeyboardRequestedFromGodot() {
 		runOnUiThread(() -> {
 			if (!currentResumed || !isGameWindowInteractive()) {
+				return;
+			}
+			if (ExtraSettingsRepository.isAutomaticKeyboardBlocked(this)) {
+				Log.i(TAG, "Automatic keyboard request blocked by user setting.");
 				return;
 			}
 			if (builtinKeyboardController != null && builtinKeyboardController.showKeyboard()) {
