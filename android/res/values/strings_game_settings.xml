@@ -1159,8 +1159,8 @@
     <string name="preload_combat_animation_frames_option">%1$d sample frame(s)</string>
     <string name="preload_combat_hit_effect_warmup_switch">Combat hit effect warmup</string>
     <string name="preload_combat_hit_effect_warmup_hint">In each combat room, briefly render real damage numbers, hit sparks and common attack effects, and prime hit audio at zero volume behind the warmup mask. No damage is dealt.</string>
-    <string name="preload_combat_code_switch">Combat code warmup (Mono only)</string>
-    <string name="preload_combat_code_hint">Mono compiles selected combat code in the background after the main menu loads. This setting has no effect on CoreCLR or shader warmup.</string>
+    <string name="preload_combat_code_switch">Combat code warmup</string>
+    <string name="preload_combat_code_hint">CoreCLR and Mono prepare combat code in the background after the main menu loads. With learning enabled, each runtime prioritizes its own previously missed methods on the next launch.</string>
     <string name="preload_shader_mode_title">Shader warmup</string>
     <string name="preload_shader_mode_off">Off</string>
     <string name="preload_shader_mode_load_resources">Load known shader resources</string>

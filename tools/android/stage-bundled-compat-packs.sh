@@ -143,6 +143,7 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/AsyncSavePatches.cs" \
     "STS2AndroidPortCompat/Patches/ChineseGlyphWarmup.cs" \
     "STS2AndroidPortCompat/Patches/CombatJitPlan.cs" \
+    "STS2AndroidPortCompat/Patches/CoreClrJitLearning.cs" \
     "STS2AndroidPortCompat/Patches/FirstRunCodeWarmup.cs" \
     "STS2AndroidPortCompat/Patches/GlesProgramWarmup.cs" \
     "STS2AndroidPortCompat/Patches/GlesShaderProfile.cs" \

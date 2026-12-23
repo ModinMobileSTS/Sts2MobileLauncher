@@ -1149,8 +1149,8 @@
     <string name="preload_combat_animation_frames_option">%1$d 个采样帧</string>
     <string name="preload_combat_hit_effect_warmup_switch">战斗命中特效预热</string>
     <string name="preload_combat_hit_effect_warmup_hint">每个战斗房间内，在预热遮罩后短暂渲染真实伤害数字、命中火花和常见攻击特效，并以 0 音量预热受击音效；不会造成伤害。</string>
-    <string name="preload_combat_code_switch">战斗代码预热（仅限 Mono）</string>
-    <string name="preload_combat_code_hint">进入主菜单后，Mono 会在后台编译筛选出的战斗代码。此设置在 CoreCLR 下不生效，也不影响着色器预热。</string>
+    <string name="preload_combat_code_switch">战斗代码预热</string>
+    <string name="preload_combat_code_hint">进入主菜单后，CoreCLR 和 Mono 都会在后台准备战斗代码。开启学习后，下次启动会优先准备当前运行时曾漏掉的方法。</string>
     <string name="preload_shader_mode_title">Shader 预热</string>
     <string name="preload_shader_mode_off">关闭</string>
     <string name="preload_shader_mode_load_resources">加载已知 Shader 资源</string>
