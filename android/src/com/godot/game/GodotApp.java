@@ -1126,6 +1126,11 @@ public class GodotApp extends GodotActivity {
 		}
 	}
 
+	static boolean isNativeLoadingScreenAttached() {
+		GodotApp activity = currentInstance;
+		return activity != null && activity.nativeLoadingScreen != null;
+	}
+
 	public static boolean isGameWindowInteractive() {
 		return currentResumed && currentWindowFocused;
 	}

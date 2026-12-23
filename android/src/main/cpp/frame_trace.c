@@ -15,7 +15,7 @@ typedef struct {
 
 typedef struct {
     Label label;
-    int64_t total_ns, count, slowest_ns;
+    int64_t total_ns, count, slowest_ns, slowest_start_ns, slowest_wall_ns;
 } Phase;
 
 typedef struct {
@@ -27,6 +27,13 @@ typedef struct {
     uint64_t epoch, sequence;
     bool open;
     Label context;
+    int64_t context_ns;
+    // Last labels delivered to the render thread's reusable JNI arrays. Changes
+    // survive abandoned frames until the next finish; draw data itself never does.
+    bool context_dirty, location_dirty;
+    Label location[3]; // room, screen, action (detail buffers)
+    int draws, mask, progress, mask_flags, floor, round, game_flags, act;
+    int64_t process_frame, draw_ns;
     int size, depth, dropped;
     Phase phases[MAX_PHASES];
     Scope stack[MAX_DEPTH + 1]; // extra slot excludes overflow from its parent's time
@@ -47,7 +54,12 @@ static void stop_epoch(uint64_t epoch) {
 
 static void begin_frame(uint64_t epoch) {
     if (epoch != atomic_load(&active_epoch)) return;
-    if (trace.epoch != epoch) trace.context.phase_length = 0;
+    if (trace.epoch != epoch) {
+        trace.context.phase_length = trace.context.detail_length = 0;
+        trace.context_ns = 0;
+        trace.context_dirty = trace.location_dirty = true;
+    }
+    trace.draws = 0;
     trace.epoch = epoch;
     trace.open = true;
     // Also discards an abandoned draw that never reached EGL swap.
@@ -76,19 +88,50 @@ int sts2_trace_active_v1(void) {
     return epoch && trace.open && trace.epoch == epoch;
 }
 
-void sts2_trace_context_v1(const uint16_t *phase, int length, const uint16_t *detail, int detail_length) {
-    if (!sts2_trace_active_v1()) return;
-    Label *context = &trace.context;
-    context->phase_length = length <= PHASE_LENGTH ? length : 0;
-    if (!context->phase_length) return;
-    memcpy(context->phase, phase, length * sizeof(*phase));
-    set_detail(context, detail, detail_length);
-}
-
 static int64_t now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_BOOTTIME, &ts); // SystemClock.elapsedRealtimeNanos
     return (int64_t) ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+void sts2_trace_context_v1(const uint16_t *phase, int length, const uint16_t *detail, int detail_length) {
+    if (!sts2_trace_active_v1()) return;
+    trace.context_dirty = true;
+    trace.context_ns = now_ns();
+    Label *context = &trace.context;
+    context->phase_length = length <= PHASE_LENGTH ? length : 0;
+    if (!context->phase_length) {
+        context->detail_length = 0;
+        return;
+    }
+    memcpy(context->phase, phase, length * sizeof(*phase));
+    set_detail(context, detail, detail_length);
+}
+
+static void update_location(Label *label, const uint16_t *text, int length) {
+    if (label->detail_length == length && (!length || !memcmp(label->detail, text, length * sizeof(*text)))) return;
+    set_detail(label, text, length);
+    trace.location_dirty = true;
+}
+
+// Optional managed ABI, independent of the engine/Mono scope ABI.
+void sts2_trace_draw_v1(int64_t process_frame, int mask, int progress, int mask_flags,
+        int floor, int round, int game_flags, int act, const uint16_t *room, int room_length,
+        const uint16_t *screen, int screen_length, const uint16_t *action, int action_length) {
+    if (!sts2_trace_active_v1()) return;
+    trace.draws++;
+    trace.draw_ns = now_ns();
+    trace.process_frame = process_frame;
+    trace.mask = mask;
+    trace.progress = progress;
+    trace.mask_flags = mask_flags;
+    trace.floor = floor;
+    trace.round = round;
+    trace.game_flags = game_flags;
+    trace.act = act;
+    update_location(&trace.location[0], room, room_length);
+    update_location(&trace.location[1], screen, screen_length);
+    update_location(&trace.location[2], action, action_length);
 }
 
 uint64_t sts2_trace_begin_v1(void) {
@@ -186,6 +229,8 @@ __attribute__((visibility("default"))) int sts2_trace_message_v1(uint64_t token,
     phase->total_ns += exclusive;
     if (!phase->count++ || exclusive > phase->slowest_ns) {
         phase->slowest_ns = exclusive;
+        phase->slowest_start_ns = scope->start_ns;
+        phase->slowest_wall_ns = elapsed;
         set_detail(&phase->label, detail, length);
     }
     return 0;
@@ -212,7 +257,10 @@ JNIEXPORT void JNICALL Java_com_godot_game_PerformanceRecorder_nativeBeginFrame(
 }
 
 static bool put_string(JNIEnv *env, jobjectArray labels, int index, const uint16_t *text, int length) {
-    if (!length) return true;
+    if (!length) {
+        (*env)->SetObjectArrayElement(env, labels, index, NULL);
+        return !(*env)->ExceptionCheck(env);
+    }
     jstring value = (*env)->NewString(env, text, length);
     if (!value) return false;
     (*env)->SetObjectArrayElement(env, labels, index, value);
@@ -221,27 +269,49 @@ static bool put_string(JNIEnv *env, jobjectArray labels, int index, const uint16
 }
 
 JNIEXPORT jint JNICALL Java_com_godot_game_PerformanceRecorder_nativeFinishFrame(
-        JNIEnv *env, jclass cls, jlong epoch, jobjectArray labels, jlongArray values) {
+        JNIEnv *env, jclass cls, jlong epoch, jobjectArray names, jlongArray draw,
+        jobjectArray labels, jlongArray values) {
     const Trace *frame = finish_frame(epoch);
-    if (!frame || !labels) return 0; // normal frames never cross the bridge with a payload
-    // PerformanceRecorder.Evidence: context pair, then one label pair and
-    // one (exclusive ns, count, slowest ns) triple per phase.
-    jlong metrics[1 + 3 * MAX_PHASES];
+    if (!frame || !draw) return 0;
+    // FrameState: reuse the same arrays even on slow frames. No Java string
+    // construction on steady-state draws. A missing pre-draw is not a clear frame.
+    jlong state[] = { frame->draws, frame->mask, frame->progress, frame->mask_flags,
+        frame->floor, frame->round, frame->game_flags, frame->act, frame->context_ns, frame->process_frame, frame->draw_ns };
+    (*env)->SetLongArrayRegion(env, draw, 0, sizeof(state) / sizeof(state[0]), state);
+    if (frame->context_dirty) {
+        const Label *label = &frame->context;
+        if (!put_string(env, names, 0, label->phase, label->phase_length) ||
+            !put_string(env, names, 1, label->detail, label->detail_length)) return 0;
+        trace.context_dirty = false;
+    }
+    if (frame->draws && frame->location_dirty) {
+        for (int i = 0; i < 3; i++) {
+            const Label *label = &frame->location[i];
+            if (!put_string(env, names, i + 2, label->detail, label->detail_length)) return 0;
+        }
+        trace.location_dirty = false;
+    }
+    if (!labels) return 0;
+    // Evidence: context pair followed by phase/detail pairs. Each phase
+    // has exclusive/count/slowest exclusive, then slowest start and wall time.
+    jlong metrics[1 + 5 * MAX_PHASES];
     metrics[0] = frame->dropped;
     for (int i = 0; i <= frame->size; i++) {
         const Label *label = &frame->context;
         if (i) {
             const Phase *phase = &frame->phases[i - 1];
             label = &phase->label;
-            metrics[3 * i - 2] = phase->total_ns;
-            metrics[3 * i - 1] = phase->count;
-            metrics[3 * i] = phase->slowest_ns;
+            metrics[5 * i - 4] = phase->total_ns;
+            metrics[5 * i - 3] = phase->count;
+            metrics[5 * i - 2] = phase->slowest_ns;
+            metrics[5 * i - 1] = phase->slowest_start_ns;
+            metrics[5 * i] = phase->slowest_wall_ns;
         }
         if (label->phase_length &&
             (!put_string(env, labels, 2 * i, label->phase, label->phase_length) ||
              !put_string(env, labels, 2 * i + 1, label->detail, label->detail_length))) return 0;
     }
-    (*env)->SetLongArrayRegion(env, values, 0, 1 + 3 * frame->size, metrics);
+    (*env)->SetLongArrayRegion(env, values, 0, 1 + 5 * frame->size, metrics);
     return frame->size;
 }
 #endif

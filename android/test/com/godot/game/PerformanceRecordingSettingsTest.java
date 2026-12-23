@@ -95,6 +95,17 @@ public class PerformanceRecordingSettingsTest {
 		stop();
 		List<JSONObject> lines = read(onlyRecording());
 		assertEquals(120, lines.get(0).getInt("fps_limit"));
+		assertEquals(2, lines.get(0).getInt("schema"));
+		long id = 1;
+		for (JSONObject line : lines) {
+			if (!line.has("first_frame_id")) continue;
+			assertEquals(id, line.getLong("first_frame_id"));
+			id += line.getJSONArray("samples").length();
+			JSONObject initial = line.getJSONArray("state_runs").getJSONObject(0);
+			assertEquals(0, initial.getInt("sample_index"));
+			assertEquals("unknown", initial.getString("mask")); // no managed draw probe on host
+		}
+		assertEquals(4, id);
 		assertFalse(lines.toString().contains("never-include-me"));
 		assertFalse(lines.stream().anyMatch(line -> line.has("slow_attribution")));
 		List<JSONArray> rows = samples(lines);
@@ -137,6 +148,11 @@ public class PerformanceRecordingSettingsTest {
 		assertEquals(10_000_000L, item.getLong("render_ns"));
 		assertEquals(2_000_000L, item.getLong("swap_ns"));
 		assertEquals(5_000_000L, item.getLong("inter_frame_wait_ns"));
+		assertEquals(3, item.getLong("frame_id"));
+		assertEquals(12_000_000L, item.getLong("elapsed_ns") - item.getLong("frame_start_ns"));
+		assertEquals(-1, item.getLong("pre_draw_ns"));
+		assertEquals("unknown", item.getJSONObject("previous_state").getString("mask"));
+		assertEquals("unknown", item.getJSONObject("state").getString("mask"));
 	}
 
 	@Test public void slowEvidenceEscapesLabelsAndDoesNotCountContextOrSwapAsMeasuredWork() throws Exception {
@@ -151,9 +167,13 @@ public class PerformanceRecordingSettingsTest {
 		evidence.values[1] = 15_000_000;
 		evidence.values[2] = 2;
 		evidence.values[3] = 11_000_000;
-		evidence.values[4] = 7_000_000;
-		evidence.values[5] = 1;
+		evidence.values[4] = 71_000_000;
+		evidence.values[5] = 14_000_000;
 		evidence.values[6] = 7_000_000;
+		evidence.values[7] = 1;
+		evidence.values[8] = 7_000_000;
+		evidence.values[9] = 85_000_000;
+		evidence.values[10] = 7_000_000;
 		String line = PerformanceRecorder.slowAttribution(100_000_000, 32_000_000, 25_000_000, 3_000_000, 4_000_000, evidence).toString();
 		assertFalse(line.contains("\n"));
 		JSONObject row = new JSONObject(line);
@@ -169,7 +189,54 @@ public class PerformanceRecordingSettingsTest {
 		assertEquals(2, first.getInt("count"));
 		assertEquals(15_000_000, first.getLong("exclusive_ns"));
 		assertEquals(11_000_000, first.getLong("slowest_ns"));
+		assertEquals(71_000_000, first.getLong("slowest_start_ns"));
+		assertEquals(14_000_000, first.getLong("slowest_wall_ns"));
 		assertFalse(phases.getJSONObject(1).has("detail"));
+	}
+
+	@Test public void visiblePlayIsNotInferredFromTheRoomOrWhetherInputIsBlocked() throws Exception {
+		FrameState.Probe p = new FrameState.Probe();
+		p.windowStart = FrameState.FOCUSED;
+		p.data[0] = 1;
+		p.data[1] = 3;
+		p.data[2] = 1000;
+		p.data[3] = 7;
+		p.data[4] = 2;
+		p.data[5] = 1;
+		p.data[6] = 1 | 2 | 4 | 16 | 64; // enemy turn, input disabled
+		p.names[0] = "room";
+		p.names[2] = "SLIMES_WEAK";
+		p.names[3] = "NCombatRoom";
+		FrameState black = p.snapshot(null, FrameState.FOCUSED);
+		assertEquals("unknown", black.visibility(null));
+		assertEquals("covered", black.visibility(black));
+		p.data[1] = 2;
+		p.data[2] = 700;
+		FrameState fading = p.snapshot(black, FrameState.FOCUSED);
+		assertEquals("boundary", fading.visibility(black));
+		assertEquals("transition", fading.visibility(fading));
+		p.data[1] = 1;
+		p.data[2] = 0;
+		p.names[4] = "EnemyAction";
+		FrameState combat = p.snapshot(fading, FrameState.FOCUSED);
+		assertEquals("boundary", combat.visibility(black));
+		assertEquals("boundary", black.visibility(combat));
+		assertEquals("visible", combat.visibility(combat));
+		assertEquals("EnemyAction", combat.json().getString("action"));
+		assertFalse(black.json().has("action"));
+		assertEquals("covered", black.json().getString("mask"));
+		assertEquals("unfocused", p.snapshot(combat, 0).visibility(combat));
+		p.windowStart |= FrameState.SPLASH;
+		FrameState startup = p.snapshot(combat, p.windowStart);
+		assertEquals("startup", startup.visibility(startup));
+		assertEquals("boundary", p.snapshot(startup, FrameState.FOCUSED).visibility(startup));
+		p.windowStart = FrameState.FOCUSED;
+		p.data[0] = 0;
+		assertEquals("unknown", p.snapshot(combat, FrameState.FOCUSED).visibility(combat));
+		FrameState missing = p.snapshot(combat, FrameState.FOCUSED);
+		assertEquals("unknown", missing.visibility(combat));
+		assertFalse(missing.json().has("room"));
+		assertEquals(-1, missing.json().getInt("round"));
 	}
 
 	@Test public void dominantGapRequiresEvidenceOutsideSwapAndMeasuredWork() throws Exception {
@@ -215,6 +282,9 @@ public class PerformanceRecordingSettingsTest {
 		List<JSONObject> slow = attributions(read(onlyRecording()));
 		assertEquals(3, slow.size());
 		assertEquals(-1, slow.get(0).getLong("interval_ns"));
+		assertFalse(slow.get(0).has("previous_state"));
+		assertFalse(slow.get(1).has("previous_state"));
+		assertTrue(slow.get(2).has("previous_state"));
 		assertEquals(26_000_000L, slow.get(0).getLong("duration_ns"));
 		assertEquals("vulkan", slow.get(1).getString("renderer"));
 		assertEquals(-1, slow.get(1).getLong("inter_frame_wait_ns"));

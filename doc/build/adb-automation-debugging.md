@@ -172,11 +172,16 @@ tools/debug/sts2-adb-debug.sh --help
 
 仅当间隔严格超过 16.67 ms 时，`frames.slow_attribution` 才有该帧记录，按 `elapsed_ns` 对应原样本；没有慢帧的批次不写这个字段。没有有效间隔时使用本帧墙钟 `frame_wall_ns` 判定，帧间等待 `inter_frame_wait_ns` 记作 `-1`。`cpu_gap_ns` 为本帧墙钟减去渲染线程 CPU 时间（下限为零），可能包含交换阻塞、锁等待和调度延迟，不代表 GPU 时间。
 
-- 文件头 `frame_trace_available` 表示原生采集器可用；具体游戏阶段还需要匹配的性能兼容包。`context` 是最近的场景标记（如 `combat` 和遭遇类型），不是耗时证据。
+- 文件头 `frame_trace_available` 表示原生采集器可用；具体游戏阶段还需要匹配的性能兼容包。schema 2 另外记录 `selected_compat_target`、`game_version`、底层优化开关和 `mask_flag_bits` / `game_flag_bits` 位定义。`context` 是最近的场景标记（如 `combat` 和遭遇类型），不是耗时证据。
+- 每个 `frames` 批次都有 `first_frame_id` 和 `state_runs`。`state_runs` 用 `sample_index`/`end_sample_index`（以及对应 frame id）无损压缩连续帧状态；因此每个 `samples` 行都能对应到一个遮罩、焦点、启动原生 loading、当前房间/界面/动作、幕、层数、回合和游戏状态位。批次边界会重复状态起点，不能把不同批次的 `sample_index` 直接拼接。
+- `state.mask`：`unknown`（没有可靠的 pre-draw 状态）、`clear`（确认无遮罩）、`transition`（可见的部分淡入淡出或扫掠）、`covered`（已验证覆盖整个 viewport 的黑色 transition）、`startup`（启动器/游戏启动预热遮罩）。`visibility` 是按相邻帧推导的体验口径：`visible`、`transition`、`covered`、`startup`、`boundary`、`unknown`、`unfocused`。长帧用前一帧与当前帧的状态比较；揭幕边界不会被错误归入完全黑屏或完全可见。`InTransition`、`MouseFilter.Stop`、输入禁用不是黑屏证据。
+- `mask_flags` 记录证据位：fade/fight shader、SimpleTransition、gradient sweep、已验证 shader/backdrop 黑屏，以及 Android startup、战斗动画预热、离树渲染预热遮罩。预热黑屏单独标记，不能算游戏过程卡顿。
+- `state.game_flags` 记录 run/combat room/战斗进行中、玩家/敌方回合、战斗暂停、玩家操作禁用、enemy turn、结束玩家回合、ActionExecutor/card action、地图旅行、overlay/capstone、前景战斗和 combat manager 是否绑定当前房间。`room` 使用 encounter/event ModelId（未知时房间类型），`screen` 使用活动界面类型，`action` 使用正在执行的卡牌 ModelId 或动作类型；不会把敌方动画伪造为某个动作。
+- `frame_id` 跨文件段单调递增；`process_frame` 是 Godot process frame counter。slow attribution 还包括 `frame_start_ns`、`pre_draw_ns`、`visibility`、当前 `state` 和 `previous_state`。`previous_state` 是定位“这段间隔实际显示了什么”的关键字段，缺失表示首帧/暂停/换渲染器/无前一状态。
 - `phases` 只统计该渲染线程本帧实际执行的区间。每项 `exclusive_ns` 已扣掉嵌套区间，`count` 是调用次数，`slowest_ns` 和可选 `detail` 是最慢的一次及其资源路径、卡牌类型或阶段。`asset.miss` 是同步缓存未命中，`warmup.load` 是转场补载，`gc.start/step/full` 是显式回收，`scene.attach` 是场景挂载，`game_over.*` 是结算，`godot.draw` 是引擎绘制信号之间扣除嵌套探针后的时间。异步函数按同步执行段计时，不计等待其他帧的时间。
 - 配套自编引擎记录 `engine.message_queue`、`engine.instantiate`、`engine.text_shape`、`engine.particles_update`、`engine.particles_preprocess`、`engine.shader_compile`、`engine.shader_binary`、`engine.texture_upload` 等；`full` 另有 `mono.jit`、`mono.gc_minor`、`mono.gc_major`。只计当前渲染线程发起的工作，不含其他线程发起的暂停或后台编译。图鉴按页面记录，各次续步不包含让帧等待。
 - `measured_ns` 为独占耗时合计；`unattributed_ns` 为剩余渲染时间。`dropped_spans` 表示超出容量或未闭合的计时段，不是丢帧。最多保留 40 类，详情截断到 192 个 UTF-16 单位。后台 JIT、异步读盘和驱动内部等待不能由这些时间直接推断。
-- `dominant` 比较各时间段，取 `measured`、`swap`、`inter_frame_wait`、`cpu_gap` 或 `unknown`。先比较 `phases` 中的独占耗时，再看未覆盖时间；`cpu_gap` 与现有时间段有重叠，不能再次相加。首次开启记录安装探针的开销单列 `trace.install`。不抓调用栈，不记录存档内容。
+- `dominant` 比较各时间段，取 `measured`、`swap`、`inter_frame_wait`、`cpu_gap` 或 `unknown`。先比较 `phases` 中的独占耗时，再看未覆盖时间；`cpu_gap` 与现有时间段有重叠，不能再次相加。首次开启记录安装探针的开销单列 `trace.install`。每个慢阶段还保留 `slowest_start_ns` / `slowest_wall_ns`，可与 `frame_start_ns` 对齐；不抓调用栈，不记录存档内容。
 
 例：按时长列出超过 100 ms 的帧及最耗时的实测阶段：
 

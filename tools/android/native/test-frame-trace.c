@@ -22,6 +22,7 @@ static void *background(void *unused) {
     assert(!sts2_trace_active_v1());
     assert(!sts2_trace_begin_v1());
     sts2_trace_context_v1(TEXT("wrong thread"), NULL, 0);
+    sts2_trace_draw_v1(1, 1, 0, 0, 0, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0);
     return NULL;
 }
 
@@ -53,6 +54,8 @@ static void nesting_and_lifecycle(void) {
     assert(frame->context.phase_length == 4 && frame->context.detail_length == 6);
     const Phase *load = &frame->phases[0];
     assert(load->count == 2 && load->total_ns == 13 && load->slowest_ns == 8);
+    assert(load->slowest_start_ns == 7 && load->slowest_wall_ns == 8);
+    assert(frame->phases[1].slowest_start_ns == 0 && frame->phases[1].slowest_wall_ns == 25);
     assert(load->label.detail_length == 10 && !memcmp(load->label.detail, u"res://slow", 20));
     assert(frame->phases[1].total_ns == 12);
 
@@ -134,6 +137,43 @@ static void slow_messages(void) {
     stop_epoch(epoch);
 }
 
+static void draw_boundaries(void) {
+    uint64_t epoch = start_epoch();
+    begin_frame(epoch);
+    tick = 310;
+    sts2_trace_context_v1(TEXT("room"), TEXT("combat"));
+    tick = 320;
+    sts2_trace_draw_v1(101, 3, 1000, 7, 2, 1, 3, 0, TEXT("SLIMES"), TEXT("NCombatRoom"), NULL, 0);
+    pthread_t worker;
+    assert(!pthread_create(&worker, NULL, background, NULL));
+    assert(!pthread_join(worker, NULL));
+    const Trace *frame = finish_frame(epoch);
+    assert(frame && frame->draws == 1 && frame->mask == 3 && frame->progress == 1000 && frame->mask_flags == 7);
+    assert(frame->process_frame == 101 && frame->draw_ns == 320 && frame->context_ns == 310);
+    assert(frame->floor == 2 && frame->round == 1 && frame->game_flags == 3 && frame->act == 0);
+    assert(frame->location[0].detail_length == 6 && !memcmp(frame->location[0].detail, TEXT("SLIMES") * 2));
+    assert(frame->location_dirty && frame->context_dirty);
+    trace.location_dirty = trace.context_dirty = false; // delivered to the JNI scratch arrays
+    begin_frame(epoch);
+    sts2_trace_draw_v1(102, 2, 400, 7, 2, 1, 3, 0, TEXT("SLIMES"), TEXT("NCombatRoom"), NULL, 0);
+    assert(!trace.location_dirty && !trace.context_dirty);
+    begin_frame(epoch); // no swap, then a Vulkan step without a draw
+    frame = finish_frame(epoch);
+    assert(frame && !frame->draws);
+    begin_frame(epoch);
+    sts2_trace_draw_v1(104, 1, 0, 0, 2, 2, 7, 0, TEXT("SLIMES"), TEXT("NCombatRoom"), TEXT("STRIKE"));
+    assert(trace.location_dirty && trace.location[2].detail_length == 6);
+    sts2_trace_draw_v1(104, 1, 0, 0, 2, 2, 7, 0, TEXT("SLIMES"), TEXT("NCombatRoom"), NULL, 0);
+    frame = finish_frame(epoch);
+    assert(frame && frame->draws == 2 && !frame->location[2].detail_length);
+    stop_epoch(epoch);
+    epoch = start_epoch();
+    begin_frame(epoch);
+    frame = finish_frame(epoch);
+    assert(frame && !frame->draws && !frame->context_ns && frame->context_dirty && frame->location_dirty);
+    stop_epoch(epoch);
+}
+
 static void bounds(void) {
     uint64_t epoch = start_epoch();
     begin_frame(epoch);
@@ -175,6 +215,7 @@ int main(void) {
     nesting_and_lifecycle();
     native_within_managed();
     slow_messages();
+    draw_boundaries();
     bounds();
     return 0;
 }
