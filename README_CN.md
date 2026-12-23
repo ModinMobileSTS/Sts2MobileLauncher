@@ -20,6 +20,8 @@
 
 配合新版兼容包，CoreCLR 和自编 Mono 的「战斗代码预热」都会优先准备首回合、当前牌组和新入手的牌，分别学习实战中漏掉的方法，供下次启动使用。启动及单人战斗黑屏可能略长，换取更少的首次出牌停顿；不模拟出牌。见[预热范围和等待上限](doc/runtime/compat-pack-loading-flow.md#performance-preloading)。
 
+「底层优化」也会利用奖励列表和转场提前准备卡面，单人卡组选牌按帧准备，保留原版确认、取消与重抽。仅在匹配的游戏版本和卡牌界面启用。
+
 搭配本地兼容包和自编运行时，性能记录可区分托管分配、GC 暂停与延迟释放原生资源。扩大新生代也可能延长单次暂停，建议先做[同机 GC 对照](doc/build/adb-automation-debugging.md#gc-trials)。
 
 [真机自动游玩](doc/build/adb-automation-debugging.md#autoplay)支持整局、首战、商店购买、卡牌奖励和删牌、休息点锻造及指定楼层。使用专用双隔离配置，运行 `python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID --scenario tools/debug/scenarios/card-screens.json` 即可记录两类选牌界面的开关和耗时，收尾保留测试 APK。

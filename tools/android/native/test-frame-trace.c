@@ -149,11 +149,15 @@ static void allocation_and_gc_evidence(void) {
     sts2_trace_coreclr_v1(5000000000LL, 22, 31000000, 1);
     assert(trace.counters[4] == 5000000000LL && trace.counters[5] == 22);
     assert(trace.counters[6] == 31000000 && trace.counters[7] == 1);
+    sts2_trace_selection_v1(3456, -1);
+    sts2_trace_selection_v1(-1, 7900);
+    assert(trace.counters[8] == 3456 && trace.counters[9] == 7900);
     sts2_trace_gc_v1(0, 0, 12, "minor", 20, 10);
     begin_frame(epoch); // skipped swap must not leak evidence
     frame = finish_frame(epoch);
     assert(frame->counters[0] < 0 && !frame->gc_count);
     assert(frame->counters[4] == -1);
+    assert(frame->counters[8] == -1 && frame->counters[9] == -1);
     stop_epoch(epoch);
 }
 

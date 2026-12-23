@@ -135,6 +135,10 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/TextLayoutPatches.cs" \
     "STS2AndroidPortCompat/Patches/BestiaryPatches.cs" \
     "STS2AndroidPortCompat/Patches/LibraryGridPatches.cs" \
+    "STS2AndroidPortCompat/Patches/DeckGridPatches.cs" \
+    "STS2AndroidPortCompat/Patches/CardSelectionPreview.cs" \
+    "STS2AndroidPortCompat/Patches/CardSelectionTrace.cs" \
+    "STS2AndroidPortCompat/Patches/RewardDisplayWarmup.cs" \
     "STS2AndroidPortCompat/Patches/CollectionListPatches.cs" \
     "STS2AndroidPortCompat/Patches/OrbReusePatches.cs" \
     "STS2AndroidPortCompat/Patches/HandBatchPatches.cs" \

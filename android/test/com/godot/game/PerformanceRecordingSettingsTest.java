@@ -197,6 +197,34 @@ public class PerformanceRecordingSettingsTest {
 		assertFalse(new JSONObject(rows.append("]}").toString()).has("coreclr_samples"));
 	}
 
+	@Test public void selectionMilestonesCanSpanFramesWithoutLeakingAcrossBatches() throws Exception {
+		PerformanceRecorder.MemoryProbe probe = new PerformanceRecorder.MemoryProbe();
+		PerformanceRecorder.MemoryBatch batch = new PerformanceRecorder.MemoryBatch();
+		probe.metrics[8] = 11_250;
+		probe.metrics[9] = -1;
+		batch.add(0, probe);
+		probe.metrics[1] = -1;
+		batch.add(1, probe);
+		probe.metrics[1] = 3000;
+		probe.metrics[8] = -1;
+		probe.metrics[9] = 358_600;
+		batch.add(2, probe);
+		JSONObject frames = new JSONObject();
+		batch.describeSelection(frames, 440, 3);
+		JSONArray items = frames.getJSONArray("card_selection");
+		assertEquals(2, items.length());
+		assertEquals(11_250, items.getJSONObject(0).getLong("first_visible_us"));
+		assertFalse(items.getJSONObject(0).has("first_interactive_us"));
+		assertEquals(442, items.getJSONObject(1).getLong("frame_id"));
+		assertEquals(358_600, items.getJSONObject(1).getLong("first_interactive_us"));
+		batch.clear();
+		probe.metrics[9] = -1;
+		batch.add(0, probe);
+		frames = new JSONObject();
+		batch.describeSelection(frames, 443, 1);
+		assertFalse(frames.has("card_selection"));
+	}
+
 	@Test public void gcEventsSurviveWithoutManagedDrawsAndDoNotLeakAcrossBatchReuse() throws Exception {
 		PerformanceRecorder.MemoryProbe probe = new PerformanceRecorder.MemoryProbe();
 		PerformanceRecorder.MemoryBatch batch = new PerformanceRecorder.MemoryBatch();
