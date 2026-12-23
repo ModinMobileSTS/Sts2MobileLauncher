@@ -171,6 +171,32 @@ public class PerformanceRecordingSettingsTest {
 		assertEquals(5, samples.getJSONArray(1).getInt(3));
 	}
 
+	@Test public void coreClrCountersStayAlignedAcrossMissingDrawsAndBatchReuse() throws Exception {
+		PerformanceRecorder.MemoryProbe probe = new PerformanceRecorder.MemoryProbe();
+		PerformanceRecorder.MemoryBatch batch = new PerformanceRecorder.MemoryBatch();
+		probe.metrics[1] = 100;
+		probe.metrics[4] = 5_000_000_000L;
+		probe.metrics[5] = 22;
+		probe.metrics[6] = 31_000_000;
+		probe.metrics[7] = 1;
+		batch.add(0, probe);
+		probe.metrics[1] = -1;
+		batch.add(1, probe);
+		StringBuilder rows = new StringBuilder("{\"samples\":[");
+		batch.appendSamples(rows, 2);
+		JSONObject frames = new JSONObject(rows.append("]}").toString());
+		assertEquals(4, frames.getJSONArray("managed_samples").getJSONArray(0).length());
+		assertEquals("[5000000000,22,31000000,1]", frames.getJSONArray("coreclr_samples").getJSONArray(0).toString());
+		assertTrue(frames.getJSONArray("coreclr_samples").isNull(1));
+		batch.clear();
+		probe.metrics[1] = 200;
+		probe.metrics[4] = -1;
+		batch.add(0, probe);
+		rows = new StringBuilder("{\"samples\":[");
+		batch.appendSamples(rows, 1);
+		assertFalse(new JSONObject(rows.append("]}").toString()).has("coreclr_samples"));
+	}
+
 	@Test public void gcEventsSurviveWithoutManagedDrawsAndDoNotLeakAcrossBatchReuse() throws Exception {
 		PerformanceRecorder.MemoryProbe probe = new PerformanceRecorder.MemoryProbe();
 		PerformanceRecorder.MemoryBatch batch = new PerformanceRecorder.MemoryBatch();

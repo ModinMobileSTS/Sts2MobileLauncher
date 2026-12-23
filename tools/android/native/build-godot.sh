@@ -24,7 +24,6 @@ unzip -qo "$archive" '*/libswappy_static.a' -d thirdparty/swappy-frame-pacing
 scons -j"${GODOT_JOBS:-6}" platform=android target=template_release arch=arm64 ndk_platform=android-24 \
     module_mono_enabled=yes optimize=speed scu_build=yes scu_limit=6 debug_symbols=no lto=none progress=no \
     swappy=yes 'ccflags=-mtune=cortex-a76 -fdata-sections' 'linkflags=-Wl,--icf=safe'
-output="$root/out/godot"
 mkdir -p "$output"
 lib=platform/android/java/lib/libs/release/arm64-v8a/libgodot_android.so
 # Keep all exported JNI names; the paired GLThread hook uses RegisterNatives.

@@ -48,6 +48,10 @@
    - `gc-schedule.patch` 仅在无显式堆预算的并发并行 SGen 上复用成功的分配型小回收。保留最低增长额度、强制、溢出与退化分支；仅在恢复世界后发事件。跑 `test-gc-schedule.c`、`test-frame-trace.c`、`PerformanceRecordingSettingsTest`。启动试验不覆盖已有 `MONO_GC_PARAMS`；不能用 `GetTotalAllocatedBytes(true)` 或逐帧 `GetTotalMemory` 做采样。
    - `jit-trace.patch` 仅通过可选 `sts2_trace_jit_v1` 在录制线程上拆分最慢编译；不保留指针、不在编译区格式化托管签名。`jit-learning.patch` 对 CoreLib 异步实例只传当前注册游戏映像的状态机 TypeDef，禁止回放外部 token 或地址。回归 `test-frame-trace.c`、双版本 `FirstRunJitProfile.Tests` 和更新学习补丁的 Release Mono 宿主 `--mono`。
 
+6. **独立 [CoreCLR 实验](../build/building-and-packaging.md#coreclr)**：`coreclr` 只用 ARM64 release、matrix 和配套离线包。`coreclr.patch` 与 `deferred-release.patch` 互斥，`out/coreclr-godot` 独立验配方。必须提取原生库以解析同目录的 JIT，禁止混入 Mono CoreLib、组件或复用旧 MonoMod 后端。保持同签名同包名；覆盖前先持久失效旧缓存，新增 BCL 在同级 `publish/coreclr`，不得写进旧版保护的目录。检查 `CompatLaunchReadinessTest`、`AndroidRuntimeEnvironmentTest`、`PerformanceRecordingSettingsTest`、`test-frame-trace.c` 和 `DOTNET_BIN=/path/to/dotnet11 port-mod/tools/test-coreclr-harmony.sh`。Linux 宿主不能代替 Android ARM64 真机。
+
+   - Android 原生库目录不属于 Godot 的文件存储作用域。CoreCLR/JIT 必须使用本次安装的 `ApplicationInfo.nativeLibraryDir`，通过系统加载器校验，禁止 `FileAccess::exists()` 预判原生库或从可写 publish 目录加载。初始化失败时 `Main::setup2` 必须在资源加载前返回，JNI 不得推进启动帧或清理尚未创建的主循环。
+
 ## 4. APK 打包与本体重导出关键红线
 
 - **导入版 APK**：`tools/package/build_importer_apk.sh` → 依次执行 `sync-runtime-from-references.sh` → `build-port-mod.sh` → `stage-bundled-compat-artifacts.sh`（默认验签内置官方 ZIP + offline bootstrap）→ `assembleMonoRelease` → 签名与证书连续性校验 → 输出 `android/build/outputs/apk/mono/release/sts2-re.apk` 与稳定副本 `dist/sts2-re-importer.apk`。

@@ -24,4 +24,10 @@ if [[ "$OFFLINE_ENABLED" == "1" || "$OFFLINE_ENABLED" == "true" || "$OFFLINE_ENA
   cp -f "$OFFLINE_ROOT"/dist/offline-bootstrap/*.zip "$ASSET_DIR"/
 fi
 
+if [[ ${STS2_NATIVE_MODE:-template} == coreclr ]]; then
+  [[ ${COMPAT_PACK_BUILD_MODE:-} == matrix ]] || { echo 'CoreCLR requires matrix mode' >&2; exit 1; }
+  for id in sts2-android-compat sts2-android-offline-bootstrap; do
+    sts2_require_file "$ASSET_DIR/$id.zip" "CoreCLR $id"
+  done
+fi
 sha256sum "$ASSET_DIR"/*.zip

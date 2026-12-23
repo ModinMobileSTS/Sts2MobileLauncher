@@ -213,6 +213,27 @@ LD_PRELOAD=libgcc_s.so.1 "$DOTNET_BIN" run --project port-mod/tests/CombatHotPat
 
 这些检查覆盖限帧状态、逐帧归因、原版方法筛选、信号回调及回放数据边界，不验证 Android 实际交换时刻、完整卡牌回池或 ARM64 JIT 行为。`FirstRunJitProfile.Tests` 在配套自编 Mono 宿主上追加 `--mono` 可验证首次调用才执行静态初始化、前后台并发编译、学习快照重载及运行期增量。真机另查 `Combat JIT plan`、`Background combat JIT complete`、`jit.select` 和 `Transition warmup`；不要把发现总数当作编译预算。
 
+<a id="coreclr"></a>
+### Android ARM64 CoreCLR 实验包
+
+使用独立的 Godot 4.5.1 源码目录和上述构建依赖，另需 Python 3.11+、可用的 NuGet 和 GitHub 下载。保留 .NET 9 SDK 编译兼容包；游戏和 MOD 仍在导入后动态加载，不裁剪、不修改用户 DLL。首次构建从官方 Android ARM64 runtime pack 提取 .NET 11.0.1、配套基础类库和 Java crypto 绑定，并校验每个外部输入的 SHA-256。
+
+```bash
+export STS2_NATIVE_ROOT="$PWD/.agent/coreclr" STS2_NATIVE_MODE=coreclr COMPAT_PACK_BUILD_MODE=matrix
+mkdir -p "$STS2_NATIVE_ROOT"
+git clone --depth 1 --branch 4.5.1-stable https://github.com/godotengine/godot.git "$STS2_NATIVE_ROOT/godot"
+tools/android/native/build-godot.sh "$STS2_NATIVE_ROOT"
+tools/package/build_importer_apk.sh
+```
+
+安装前退出游戏、备份存档，保留原同签名同版本 APK。直接覆盖安装，**不要清数据或卸载**。首次启动会重建托管缓存，不重新导入 PCK。内置标准包使用与实验运行时配套的相同 target；第三方自定义兼容包不保证支持。若进游戏失败，保留启动日志，覆盖装回原 APK。实验包使用全局化不变模式，区域格式可能与原版不同。
+
+日志 `Android CoreCLR: GodotSharp initialized, compat=true` 表示已完成宿主及兼容入口调用，不代表每个 MOD 已通过验证。建议使用相同配置和存档对照首战、选牌、切后台、保存后重进。打开「性能记录」时，`coreclr_samples` 与 `samples` 按行对齐：渲染线程累计 JIT 纳秒、累计编译方法数、进程累计 GC 暂停纳秒、Gen2 次数。只对连续有效样本取差，不把采样区间的累计差当作原生独占阶段；缺行不代表零耗时。Mono 专属代码预热、SGen 参数、暂停事件和终结线程优化不适用。
+
+CoreCLR 会校验程序集的 CPU 类型。对仅含 IL、标记为 x64 的 `sts2.dll` 和 `Steamworks.NET.dll`，只在启动缓存副本中适配 ARM64 标记，不更改导入本体或 MOD；覆盖装回 Mono 时自动重建原始副本。
+
+若启动即退出，请导出实例的 `godot.log` 和启动器 `sts2.log`。按 `nativeLibraryDir`、`libclrjit.so`、`coreclr_initialize rc=`、`GodotSharp initialized` 查找最后成功的阶段。原生库加载失败不需要重新导入游戏，也不需要额外授予文件管理权限。
+
 ### 4.1 实验性 Mono 内存总量修复（默认关闭）
 
 部分 MOD（例如 Combat Solver）使用 `GC.GetGCMemoryInfo()` 计算内存条。当前 Ekyso 定制 Mono 9.0.7.0 的 `mono_determine_physical_ram_size()` 最终以空闲页计算总量，可能把启动时空闲内存误报为 GC 可用总量。匹配该定制运行库的完整源码/构建配置尚未获得，因此这里不是源码重建，而是经明确授权的最小二进制实验修复。

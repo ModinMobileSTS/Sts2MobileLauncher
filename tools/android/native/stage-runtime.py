@@ -134,6 +134,9 @@ def stage(out, mode):
         'Godot-third-party.txt': root / 'godot/COPYRIGHT.txt',
         'Swappy.txt': root / 'godot/thirdparty/swappy-frame-pacing/LICENSE',
     }
+    if mode == 'coreclr':
+        import coreclr_runtime
+        coreclr_runtime.stage(root, ANDROID, notices)
     if mode == 'full':
         check_build(out / 'mono', MONO, ['mono.patch', 'vm-trace.patch', 'prejit.patch', 'gc-schedule.patch',
                                         'jit-trace.patch', 'jit-learning.patch', 'apply-series.sh', 'build-mono.sh'])
@@ -141,7 +144,7 @@ def stage(out, mode):
         notices['Mono-third-party.txt'] = root / 'runtime/THIRD-PARTY-NOTICES.TXT'
     with tempfile.TemporaryDirectory(dir=release) as tmp:
         work = Path(tmp)
-        stage_aar(aar, 'release', out / 'godot' / ENGINE, work / aar.name, notices)
+        stage_aar(aar, 'release', engine / ENGINE, work / aar.name, notices)
         if mode == 'full':
             for lib in MONO:
                 shutil.copyfile(out / 'mono' / lib, work / lib)
@@ -155,7 +158,7 @@ def stage(out, mode):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('out', type=Path, nargs='?')
-    parser.add_argument('mode', choices=('template', 'godot', 'full'))
+    parser.add_argument('mode', choices=('template', 'godot', 'full', 'coreclr'))
     args = parser.parse_args()
     if args.mode != 'template' and args.out is None:
         parser.error('custom runtime requires an output directory')

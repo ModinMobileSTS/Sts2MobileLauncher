@@ -832,7 +832,7 @@ public final class LaunchProfileManager {
 		return false;
 	}
 
-	private String legacyBundledCompatTargetId(String packId) {
+	String legacyBundledCompatTargetId(String packId) {
 		String normalized = sanitizeOptionalId(packId);
 		if (!normalized.startsWith(LEGACY_BUNDLED_COMPAT_PREFIX + "v")) {
 			return "";
