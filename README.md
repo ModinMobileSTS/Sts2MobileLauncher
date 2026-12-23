@@ -317,6 +317,8 @@ tools/debug/sts2-adb-debug.sh launch --mode perf --preload aggressive --logcat-d
 ```
 See [`doc/build/adb-automation-debugging.md`](doc/build/adb-automation-debugging.md) for targeted MOD/compat/preload scenarios.
 
+For [unattended gameplay profiling](doc/build/adb-automation-debugging.md#autoplay), use a dedicated, already initialized **isolated save + isolated MOD** profile on an authorized physical phone without a secure lock. `python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID --goal first-fight` verifies one fight and retrieves the frame records and logs. Omit `--goal first-fight` for a full run. It installs the existing importer only when its hash changes, and builds the ordinary test MOD separately. `python3 tools/debug/autoplay.py pull -s SERIAL` only reads existing records and logs.
+
 ---
 
 ## More Documentation

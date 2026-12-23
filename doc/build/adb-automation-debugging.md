@@ -242,6 +242,52 @@ adb shell run-as com.megacrit.sts2re rm -f files/automation/gc-nursery-mib
 
 本版 SGen 的 `simple-par` 需新生代至少 16 MiB 才能用并行小回收。比较可见战斗每分钟暂停次数、最长单次暂停、帧间隔 P99 和峰值 RSS，同时检查加载遮罩时长，不按次数单独选档。允许设置调试属性的设备还可分别用 `adb shell setprop debug.sts2.gc_early 0` 关闭提前标记，或 `adb shell setprop debug.sts2.defer_release 0` 关闭延迟释放；改为 `1` 并重启进程恢复。旧引擎或旧包缺失字段不代表没有 GC。
 
+<a id="autoplay"></a>
+## 真机无人值守自动游玩
+
+`tools/debug/autoplay.py` 面向**专用测试机**，默认一局，死亡和胜利均是正常结算。主机需要 Linux、Python 3.10+、ADB、Android Build Tools 35、.NET 9 和[本地配置](local-configuration.md)。使用已有 `dist/sts2-re-importer.apk` 或 `--apk 路径`，不调用 APK 构建。检测包名、可调试性和本体资源，按实际 APK SHA-256 跳过相同安装；不同则覆盖安装，不降级、不卸载。首次单独编译普通 MOD `Sts2AutoPlay`，编译参考为本地 `STS2_ORIGINAL_V1150_REFERENCE_DIR`，后续按源码及引用内容复用；`python3 tools/debug/autoplay.py build-mod` 可提前准备，不连接设备。MOD 不打包进 APK 或兼容包，不修改原版 DLL。
+
+**首次准备**：使用已授权且不设安全锁屏的 ARM64 真机（Android 主用户），保持电脑运行、ADB 连接、电量和存储充足。先导入本体，绑定匹配的 full 兼容包，创建**存档和 MOD 均隔离**的专用配置；手动完成首次向导、游戏声明及必要 MOD 确认，退出游戏，不留未结束对局。关闭 Steam 原版联机及 Steam/WebDAV 自动云同步，不在测试中操作手机或并发运行其他调试任务。`adb devices -l` 查序列号，`tools/debug/sts2-adb-debug.sh -s SERIAL status` 的 `profiles[].id` 是配置 ID，不是显示名。导入版 APK 不包含本体，不能把一台从未初始化的手机直接当作测试机。
+
+```bash
+# 仅远程 ADB 需要：改成自己的转发端口。传输中断后重跑同一命令会校验并续传同一 APK。
+# export ADB_SERVER_SOCKET=tcp:127.0.0.1:15037
+
+# 已完成游戏声明，但只有日常配置时：基于当前选中的本体和兼容包新建双隔离配置。
+# 每次 init 新建一个，保留输出的配置 ID 供后续复用；只沿用语言与已确认的声明，不复制存档或 MOD。
+python3 tools/debug/autoplay.py init -s SERIAL
+
+# 一次快速验证：进入战斗、正常出牌、战后奖励与推进。默认不加载额外用户 MOD。
+python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID --goal first-fight
+
+# 单局跑到自然结算，指定已安装 MOD、渲染器和启动器配置。
+python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID \
+  --character ironclad --seed 1 --mods-only BaseLib,MyMod \
+  --renderer opengl_es3 --display-refresh-rate-mode high --performance-overlay-mode off \
+  --set fps_limit=120 --set vsync=off --set android_low_level_optimization_enabled=true
+
+# 使用测试配置当前启用的 MOD，排除一个，连续跑五局，每局间熄屏两分钟。
+python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID \
+  --mods current --mods-disable MyMod --seed random --runs 5 --cooldown 120
+
+# 按 JSON 场景执行，可用命令行覆盖同名选项。
+python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID --scenario tools/debug/scenarios/overnight.json
+
+# 只读取设备最近的录制和日志，不安装、不启动、不改变前台或电源状态。
+python3 tools/debug/autoplay.py pull -s SERIAL --profile PROFILE_ID
+```
+
+- **基线与先古**：`init` 新建的是空进度。原版首局可能使用固定房间顺序、跳过先古或只开放铁甲战士。每轮恢复同一份进度，循环本身不会解锁。如果要测先古决策、其他角色或正常地图，请先在该隔离配置的 **MOD 存档**准备好对应解锁进度并结束当前对局，再运行脚本。驱动按实际出现的房间操作，不强制解锁。
+- **MOD**：`--mods none|current|all` 分别为不启用其他 MOD、沿用配置当前开关、启用全部。`--mods-only ID,ID` 从空集合指定白名单，`--mods-enable` / `--mods-disable` 增减；只接受已安装 ID，缺失、重复、冲突或实际启用集合不符则中止。请自行包含依赖。自动游玩 MOD 始终启用，**不是纯无 MOD 基准**；其它 MOD 可访问共享配置和应用数据，只使用信任的 MOD。
+- **配置**：`--graphics-preset`、`--display-preset`、`--operation-preset`、`--preload`、`--aspect-ratio`、`--log-level` 等沿用本页自动化语义。显式 `--preload` 会关闭底层优化模式。`--settings-json '{"fps_limit":60}'` 或 `--settings-json @patch.json` 覆盖预设，再由可重复的 `--set 键=值` 覆盖同名键。`--scenario` 示例见 `tools/debug/scenarios/first-fight.json` 和 `overnight.json`；用下划线键，`settings` 为对象，MOD ID 列表可用数组，不从场景文件选择设备或配置 ID。
+- **游戏行为**：按指定角色或 `--character random`、固定种子或 `--seed random` 开标准单人局。选先古选项、路线、奖励和后续房间；战斗按手牌顺序尝试首张可用牌，遵守费用、目标和回合。不保证胜利、同种子跨版本一致或支持任意 MOD 新界面。未知 API、卡住、超时或游戏进程消失不算正常结算。首次使用新版本先跑首战；`first-fight` 必须完成首战目标，提前死亡不算通过。此工具不是触控响应测试。
+- **采集**：`--record standard` 自动开启内置记录，逐段拉取，结束时先 HOME 等 `session_end: paused`，再停止应用。旧 APK 不支持自动开关时，按提示在设置中先打开记录。`light` 关闭内置记录，采集实际呈现时间、RSS 和温度，需要 ROM 提供可识别的 SurfaceFlinger BLAST 图层与历史。`deep` 另开独立 Perfetto（最多 256 MiB，限时，需设备支持），长局可能只有前段系统 trace。使用旧调试脚本时 `--performance-recording true|false` 是独立设备开关，`--mode perf` 只开启详细日志和面板。
+- **循环**：`--runs N` 和 `--duration 8h` 二选一，后者到时不再开新局，当前局正常收尾。`--cache repeat` 默认复用缓存；`cold` 临时移开应用级 Godot `shader_cache` 后恢复，不清驱动、JIT 或学习缓存。屏幕唤醒后只解除非安全锁屏；结算后关闭应用、还原屏幕超时并熄屏。默认每局最多 45 分钟，启动、心跳、进度超时分别为 300、30、60 秒；电量低于 15% 停止，电池温度达到 42°C 停局降温，连续失败 3 次停止。`--help` 列出调节参数。
+
+**结果**：每批存到 `.agent/debug/autoplay/<批次>/`（可用 `--out` 改上级目录）。先看 `summary.csv` / `summary.json`，再看 `run-0001/` 的 `launcher.json`（生效的配置和 MOD）、`result.json`（结局与错误）、`actions.jsonl`、`state.json`、`stats.json`、`performance/` 及本局更新的 `android-launch.log`、`godot.log`、`sts2.log` 和游戏 PID 的 logcat 尾段。失败时仅在游戏仍位于前台时截图。日志开关关闭时可能没有应用日志。记录不完整仍保存可用数据，退出码非零。`pull` 获取设备尚保留的最近录制，`--profile` 指定的是日志目录，不是录制筛选；若旧段已轮转清除，请使用主机原始批次目录。日志和截图可能包含私人信息，不提交或直接公开。
+
+**恢复**：每轮都用测试账号的工作副本，未完成对局、符号链接、已有同名探针目录或遗留事务均不自动覆盖。正常退出恢复账号目录、原选中配置、调试 token 和启动器偏好；不回滚 APK 更新、兼容包自动迁移和第三方 MOD 生成的共享文件。强杀主机进程或断线无法自动收尾时，先重新连接同一手机，**不要先进入应用或更改存档**，可先 `pull` 导出，再执行 `python3 tools/debug/autoplay.py recover -s SERIAL --profile PROFILE_ID` 恢复本次测试前的原件。不要手动删除 `files/automation/autoplay-active`。
+
 <a id="gameplay-benchmark"></a>
 ## 两层实战基准（独立测试包）
 

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>Sts2AutoPlay</AssemblyName>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <GameReferenceDir Condition="'$(GameReferenceDir)' == ''">$(STS2_ORIGINAL_V1150_REFERENCE_DIR)</GameReferenceDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="check/**/*.cs" />
+    <Reference Include="GodotSharp" HintPath="$(GameReferenceDir)/GodotSharp.dll" Private="false" />
+    <Reference Include="sts2" HintPath="$(GameReferenceDir)/sts2.dll" Private="false" />
+    <None Update="Sts2AutoPlay.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

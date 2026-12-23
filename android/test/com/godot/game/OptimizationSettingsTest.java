@@ -22,6 +22,7 @@ import static com.godot.game.ExtraSettingsRepository.KEY_OPTIMIZATION_LEARNING_E
 import static com.godot.game.ExtraSettingsRepository.KEY_OPTIMIZATION_VFX_ENABLED;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
@@ -96,11 +97,7 @@ public class OptimizationSettingsTest {
 
 	@Test
 	public void resettingDetailsPreservesModeLegacyAndOtherProfiles() throws Exception {
-		LaunchProfileManager profiles = new LaunchProfileManager(context);
-		File game = profiles.getPayloadGameDir("optimization-fixture");
-		FileBrowserSupport.writeTextFile(new File(game, PayloadManager.MANIFEST_FILE_NAME), "{\"identity\":{\"release_info\":{\"version\":\"fixture\"}}}");
-		FileBrowserSupport.writeTextFile(new File(game, PayloadManager.PCK_FILE_NAME), "GDPCfixture");
-		FileBrowserSupport.writeTextFile(new File(game, PayloadManager.STS2_DLL_PATH), "fixture");
+		LaunchProfileManager profiles = fixtureProfiles();
 		LaunchProfileManager.LaunchProfile first = createProfile(profiles, "First");
 		repository.saveSetting(root -> root.put(KEY_OPTIMIZATION_VFX_ENABLED, false));
 		LaunchProfileManager.LaunchProfile second = createProfile(profiles, "Second");
@@ -144,6 +141,93 @@ public class OptimizationSettingsTest {
 		assertTrue(overridden.getBoolean(KEY_LOW_LEVEL_OPTIMIZATION_ENABLED));
 		assertFalse(overridden.getBoolean(KEY_OPTIMIZATION_VFX_ENABLED));
 		assertEquals("full", overridden.getString("preload_vfx_mode"));
+	}
+
+	@Test
+	public void frameRecordingIsDeviceOnlyAndNotImpliedByPerfOrOverlay() throws Exception {
+		configure(new Intent().putExtra("mode", "perf"));
+		assertFalse(ExtraSettingsPreferences.isPerformanceRecordingEnabled(context));
+		configure(new Intent().putExtra("performance_recording", "true").putExtra("performance_overlay_mode", "off"));
+		assertTrue(ExtraSettingsPreferences.isPerformanceRecordingEnabled(context));
+		assertFalse(persistedSettings().has("android_performance_recording_enabled"));
+		configure(new Intent().putExtra("performance_recording", "false"));
+		assertFalse(ExtraSettingsPreferences.isPerformanceRecordingEnabled(context));
+	}
+
+	@Test
+	public void unattendedSettingsRejectAnotherProfileOrSharedModsBeforeAnyWrite() throws Exception {
+		LaunchProfileManager profiles = fixtureProfiles();
+		LaunchProfileManager.LaunchProfile sharedMods = createProfile(profiles, "shared mods");
+		Intent request = new Intent().putExtra("performance_recording", "true").putExtra("preload", "off");
+		for (String expected : new String[]{sharedMods.id, "another"}) {
+			request.putExtra("require_isolated_profile", expected);
+			assertThrows(RuntimeException.class, () -> configure(request));
+			assertFalse(ExtraSettingsPreferences.isPerformanceRecordingEnabled(context));
+			assertTrue(repository.loadSettingsJson().getBoolean(KEY_LOW_LEVEL_OPTIMIZATION_ENABLED));
+		}
+	}
+
+	@Test
+	public void unattendedOverridesApplyOnlyToTheSelectedTestSave() throws Exception {
+		LaunchProfileManager profiles = fixtureProfiles();
+		LaunchProfileManager.LaunchProfile original = createProfile(profiles, "original");
+		repository.saveSetting(root -> root.put("fps_limit", 60));
+		LaunchProfileManager.LaunchProfile bench = profiles.createProfile("optimization-fixture", "bench",
+			LaunchProfileManager.SAVE_MODE_ISOLATED, LaunchProfileManager.MODS_MODE_ISOLATED, true);
+		for (String id : new String[]{"Sts2AutoPlay", "Extra"}) {
+			FileBrowserSupport.writeTextFile(new File(repository.getModsRootDir(), id + ".json"), "{\"id\":\"" + id + "\"}");
+		}
+		Intent intent = new Intent().putExtra("require_isolated_profile", bench.id)
+			.putExtra("performance_recording", "true").putExtra("mods_only", "Sts2AutoPlay")
+			.putExtra("settings_json", "{\"fps_limit\":120}");
+		DebugAutomationRunner runner = ReflectionHelpers.callConstructor(DebugAutomationRunner.class,
+			ClassParameter.from(Context.class, context), ClassParameter.from(Intent.class, intent),
+			ClassParameter.from(String.class, "trial"), ClassParameter.from(Runnable.class, null));
+		JSONObject result = ReflectionHelpers.callInstanceMethod(runner, "runScenario");
+		assertTrue(result.getJSONObject("status").getBoolean("performance_recording"));
+		JSONObject settings = persistedSettings();
+		assertEquals(120, settings.getInt("fps_limit"));
+		assertTrue(repository.isModLoadingEnabled(settings));
+		assertFalse(repository.isModDisabled(settings, "Sts2AutoPlay"));
+		assertTrue(repository.isModDisabled(settings, "Extra"));
+		profiles.selectProfile(original.id);
+		assertThrows(RuntimeException.class, () -> configure(intent));
+		assertEquals(60, persistedSettings().getInt("fps_limit"));
+	}
+
+	@Test
+	public void newAutoplayProfileReusesOnlyAcceptedPromptAndLanguageNotRunOrMods() throws Exception {
+		LaunchProfileManager profiles = fixtureProfiles();
+		LaunchProfileManager.LaunchProfile source = createProfile(profiles, "daily");
+		ExtraSettingsPreferences.setFirstRunSetupCompleted(context, true);
+		repository.saveSetting(s -> s.put("seen_ea_disclaimer", false).put("language", "zhs").put("lan_custom_player_id", "daily"));
+		File live = new File(source.dir, "default/1/profile1/saves/current_run.save");
+		FileBrowserSupport.writeTextFile(live, "in progress");
+		DebugAutomationRunner runner = ReflectionHelpers.callConstructor(DebugAutomationRunner.class,
+			ClassParameter.from(Context.class, context), ClassParameter.from(Intent.class, new Intent().putExtra("source_profile_id", source.id)),
+			ClassParameter.from(String.class, "init"), ClassParameter.from(Runnable.class, null));
+		assertThrows(RuntimeException.class, () -> ReflectionHelpers.callInstanceMethod(runner, "createAutoplayProfile"));
+		repository.saveSetting(s -> s.put("seen_ea_disclaimer", true));
+		JSONObject result = ReflectionHelpers.callInstanceMethod(runner, "createAutoplayProfile");
+		LaunchProfileManager.LaunchProfile bench = profiles.readProfile(result.getJSONObject("test_profile").getString("id"));
+		assertEquals(source.id, profiles.getSelectedProfileId());
+		assertEquals(LaunchProfileManager.SAVE_MODE_ISOLATED, bench.saveMode);
+		assertEquals(LaunchProfileManager.MODS_MODE_ISOLATED, bench.modsMode);
+		assertEquals("in progress", FileBrowserSupport.readTextFile(live));
+		assertFalse(new File(bench.dir, "default/1/profile1/saves/current_run.save").exists());
+		JSONObject settings = new JSONObject(FileBrowserSupport.readTextFile(new File(bench.dir, "default/1/settings.save")));
+		assertTrue(settings.getBoolean("seen_ea_disclaimer"));
+		assertEquals("zhs", settings.getString("language"));
+		assertEquals("", settings.optString("lan_custom_player_id"));
+	}
+
+	private LaunchProfileManager fixtureProfiles() throws Exception {
+		LaunchProfileManager profiles = new LaunchProfileManager(context);
+		File game = profiles.getPayloadGameDir("optimization-fixture");
+		FileBrowserSupport.writeTextFile(new File(game, PayloadManager.MANIFEST_FILE_NAME), "{\"identity\":{\"release_info\":{\"version\":\"fixture\"}}}");
+		FileBrowserSupport.writeTextFile(new File(game, PayloadManager.PCK_FILE_NAME), "GDPCfixture");
+		FileBrowserSupport.writeTextFile(new File(game, PayloadManager.STS2_DLL_PATH), "fixture");
+		return profiles;
 	}
 
 	private void configure(Intent intent) {

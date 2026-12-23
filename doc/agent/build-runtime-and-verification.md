@@ -114,6 +114,12 @@ adb shell run-as com.megacrit.sts2re cat files/launcher/selected_instance.json
 
 自动化调试脚本会通过 `run-as` 写 `<files>/automation/token.txt` 并推文件到 `files/automation/inbox/<run_id>/`，结果拉回到 ignored 的 `.agent/debug/runs/<run_id>/`。`--preload` 支持 `aggressive`/`tree_warmup`/`vfx_full_tree`/`animation_full`，需最高明细日志时传 `--settings-json '{"preload_debug_enabled":true}'`。
 
+### 真机无人值守基准
+
+- [整局工具](../build/adb-automation-debugging.md#autoplay) 使用普通 importer、专用双隔离配置和独立普通 MOD；保留 `benchmark-gameplay.sh` 的 `.perf` 双战基准隔离限制。不能以启动 Activity 成功替代局内握手、动作进展、终态和录制完整性。`run` 在选择 profile **之前**应用设置：先单独选中，再带 `require_isolated_profile` 配置和启动。`performance_recording` 只改设备偏好，不是存档字段或 `--mode perf`。
+- 断线/异常恢复必须校验事务归属，保留应用私有目录中的存档原件，不能清除应用数据或解锁安全锁屏。结束时先切后台，等 `paused` 尾标，不把 `rotated` 当整局结束；长局边跑边拉取，不能假定设备上还留有全部分段。实显与 swap/step 必须分开统计。
+- 回归：`python3 -m unittest discover -s tools/debug -p 'test_autoplay*.py'`，`python3 tools/debug/autoplay.py build-mod`，Android `OptimizationSettingsTest`、`PerformanceRecordingSettingsTest`。按需在授权专用真机跑一次 `--goal first-fight`，核对 MOD 集合、首张牌完成、奖励推进、性能尾标、熄屏和恢复，再测整局、连续两局及断线恢复。
+
 ### 重点 Smoke Test（11 项）
 
 1. **首次入口**：首次打开进入欢迎向导/附加设置，而非直接进游戏。
