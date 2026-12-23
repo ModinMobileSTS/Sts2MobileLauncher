@@ -71,6 +71,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	private static final int REQUEST_EXPORT_FULL_DATA_BACKUP = 1004;
 	private static final int REQUEST_IMPORT_FULL_DATA_BACKUP = 1005;
 	private static final int REQUEST_STEAM_PAYLOAD_RESULT = 1008;
+	private static final int REQUEST_IMPORT_BIONIC_STEAM = 1009;
 	private static final long COMPAT_LAUNCH_DIALOG_CHECK_DEBOUNCE_MS = 45_000L;
 	private static final ExecutorService MOD_IMPORT_EXECUTOR = Executors.newSingleThreadExecutor(runnable -> new Thread(runnable, "sts2-mod-import"));
 
@@ -89,8 +90,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	private boolean compatReleaseForceQueued;
 	private Dialog compatReleaseDialog;
 	private Runnable renderCompatReleaseDialog;
-	private AlertDialog compatDownloadDialog;
-	private CancellationSignal compatDownloadCancellation;
+	private DownloadProgress activeDownload;
 	private long compatNavigationGeneration;
 	private long compatForegroundGeneration;
 	private GameBodyVersionManager gameBodyVersionManager;
@@ -116,6 +116,8 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	private List<ExtraSettingsRepository.PreparedModImport> activeModImports = new ArrayList<>();
 	private final List<String> modImportNotices = new ArrayList<>();
 	private AlertDialog modImportDialog;
+	private final ZipPasswordDialog zipPasswords = new ZipPasswordDialog(this);
+	private PayloadImportProgressDialog payloadProgress;
 	private boolean directoriesReady;
 	private int pendingPickerRequest;
 	private Intent pendingPickerResult;
@@ -199,9 +201,13 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	@Override
 	protected void onDestroy() {
 		importDestroyed = true;
+		zipPasswords.dismiss();
+		if (payloadProgress != null) payloadProgress.dismiss();
 		startupHandler.removeCallbacks(continueStartup);
-		if (compatDownloadCancellation != null) compatDownloadCancellation.cancel();
-		if (compatDownloadDialog != null) compatDownloadDialog.dismiss();
+		if (activeDownload != null) {
+			activeDownload.cancellation.cancel();
+			activeDownload.dismiss();
+		}
 		if (compatReleaseDialog != null) compatReleaseDialog.dismiss();
 		if (homePage != null) homePage.setPageActive(false);
 		if (modImportDialog != null) modImportDialog.dismiss();
@@ -454,7 +460,15 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 				}
 				return;
 			}
+			boolean steam = selectedProfile != null && ExtraSettingsPreferences.getBionicSteamId(this, selectedProfile.id) != null;
+			// An in-place upgrade may still be replacing the full family or migrating a test binding.
+			if (steam && !bundledCompatPackBootstrapFinished) {
+				pendingCompatRecommendationLaunch = true;
+				showMessage(getString(R.string.status_checking_compat_recommendation));
+				return;
+			}
 			if (!compatPackManager.isCompatPackEnabled()) {
+				if (steam) throw new BionicSteamMode.Failure(this, R.string.bionic_steam_need_compat);
 				showCompatDisabledLaunchWarning();
 				return;
 			}
@@ -466,10 +480,13 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 					showMessage(getString(R.string.status_checking_compat_recommendation));
 					return;
 				}
+				if (steam) throw new BionicSteamMode.Failure(this, R.string.bionic_steam_need_compat);
 				showMissingCompatPackSheet(payloadStatus, selectedProfile);
 				return;
 			}
-			if (!compatPackManager.isPackCompatibleWithPayload(selectedCompatPack, payloadStatus.manifest)) {
+			if (steam) {
+				BionicSteamMode.requireCompatible(this, compatPackManager, selectedCompatPack, payloadStatus.manifest);
+			} else if (!compatPackManager.isPackCompatibleWithPayload(selectedCompatPack, payloadStatus.manifest)) {
 				showCompatMismatchDialog(payloadStatus, selectedCompatPack);
 				return;
 			}
@@ -538,6 +555,87 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 		intent.setType("*/*");
 		intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "application/zip", "application/octet-stream" });
 		startActivityForResult(intent, REQUEST_IMPORT_COMPAT_PACK);
+	}
+
+	@Override
+	public void requestImportBionicSteam() {
+		if (busy) return;
+		Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+			.addCategory(Intent.CATEGORY_OPENABLE)
+			.putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+			.setType("*/*");
+		startActivityForResult(intent, REQUEST_IMPORT_BIONIC_STEAM);
+	}
+
+	@Override
+	public void requestBionicSteamConsent(String profileId) {
+		prepareBionicSteam(profileId, false);
+	}
+
+	private void prepareBionicSteam(String profileId, boolean download) {
+		if (busy || !resumed || isFinishing() || isDestroyed()) return;
+		busy = true;
+		long foreground = compatForegroundGeneration;
+		long navigation = compatNavigationGeneration;
+		DownloadProgress progress = download ? new DownloadProgress(getString(R.string.bionic_steam_downloading),
+			BionicSteamRuntime.ARCHIVE_BYTES, R.string.bionic_steam_importing) : null;
+		new Thread(() -> {
+			Runnable next;
+			try {
+				// Check the actual libraries, not a first-run flag. A cancelled or damaged install must be repairable.
+				if (progress == null) {
+					BionicSteamRuntime.verifiedDirectory(this);
+				} else {
+					BionicSteamRuntime.downloadAndInstall(this, progress.cancellation, progress::update);
+					progress.cancellation.throwIfCanceled();
+				}
+				String id = BionicSteamMode.currentSteamId(this);
+				BionicSteamMode.requireProfile(this, profileId);
+				next = () -> showBionicSteamConsent(profileId, id);
+			} catch (BionicSteamMode.Failure error) {
+				if (error.reason == R.string.bionic_steam_need_runtime || error.reason == R.string.bionic_steam_download_failed) {
+					next = () -> showBionicSteamDownload(profileId, error.reason == R.string.bionic_steam_download_failed);
+				} else {
+					next = () -> showBionicSteamError(error, download);
+				}
+			} catch (OperationCanceledException cancelled) {
+				next = null;
+			}
+			Runnable followUp = next;
+			runOnUiThreadIfActive(() -> {
+				busy = false;
+				if (progress != null) progress.dismiss();
+				if (!resumed || foreground != compatForegroundGeneration || navigation != compatNavigationGeneration) return;
+				if (followUp == null || (progress != null && progress.cancellation.isCanceled())) {
+					showMessage(getString(R.string.steam_download_cancelled));
+				} else {
+					followUp.run();
+				}
+			});
+		}, "sts2-steam-consent").start();
+	}
+
+	private void showBionicSteamDownload(String profileId, boolean retry) {
+		new MaterialAlertDialogBuilder(this)
+			.setTitle(R.string.bionic_steam_download_title)
+			.setMessage(retry ? getString(R.string.bionic_steam_download_failed)
+				: getString(R.string.bionic_steam_download_prompt, Formatter.formatFileSize(this, BionicSteamRuntime.ARCHIVE_BYTES)))
+			.setNegativeButton(android.R.string.cancel, null)
+			.setPositiveButton(retry ? R.string.mod_install_retry : R.string.compat_online_download,
+				(dialog, which) -> prepareBionicSteam(profileId, true))
+			.show();
+	}
+
+	private void showBionicSteamConsent(String profileId, String id) {
+		new MaterialAlertDialogBuilder(this)
+			.setTitle(R.string.bionic_steam_title)
+			.setMessage(getString(R.string.bionic_steam_consent, id))
+			.setNegativeButton(android.R.string.cancel, null)
+			.setPositiveButton(R.string.bionic_steam_authorize, (dialog, which) -> runAsyncOperation(null, () -> {
+				BionicSteamMode.authorize(this, profileId, id);
+				return getString(R.string.bionic_steam_enabled);
+			}))
+			.show();
 	}
 
 	@Override
@@ -1064,15 +1162,21 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 		} else if (requestCode == REQUEST_IMPORT_SAVE && data.getData() != null) {
 			Uri uri = data.getData();
 			runAsyncOperation(getString(R.string.status_busy_import_save), () -> {
-				repository.importSaveZip(uri);
+				repository.importSaveZip(uri, zipPasswords);
 				return getString(R.string.status_import_save_done);
 			});
 		} else if (requestCode == REQUEST_IMPORT_GAME_PAYLOAD && data.getData() != null) {
 			runPayloadImportOperation(data.getData(), false);
+		} else if (requestCode == REQUEST_IMPORT_BIONIC_STEAM && data.getData() != null) {
+			Uri uri = data.getData();
+			runAsyncOperation(getString(R.string.bionic_steam_importing), () -> {
+				BionicSteamRuntime.install(this, uri);
+				return getString(R.string.bionic_steam_imported);
+			});
 		} else if (requestCode == REQUEST_IMPORT_COMPAT_PACK && data.getData() != null) {
 			Uri uri = data.getData();
 			runAsyncOperation(getString(R.string.status_busy_import_compat_pack), () -> {
-				CompatPackManager.CompatPack pack = compatPackManager.importCompatPack(uri);
+				CompatPackManager.CompatPack pack = compatPackManager.importCompatPack(uri, zipPasswords);
 				return getString(R.string.status_import_compat_pack_done, pack.displayName);
 			});
 		} else if (requestCode == REQUEST_EXPORT_FULL_DATA_BACKUP && data.getData() != null) {
@@ -1084,7 +1188,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 		} else if (requestCode == REQUEST_IMPORT_FULL_DATA_BACKUP && data.getData() != null) {
 			Uri uri = data.getData();
 			runAsyncOperation(getString(R.string.status_busy_import_full_data_backup), () -> {
-				repository.importFullDataBackupZip(uri);
+				repository.importFullDataBackupZip(uri, zipPasswords);
 				return getString(R.string.status_import_full_data_backup_done);
 			});
 		} else if (requestCode == REQUEST_IMPORT_MOD) {
@@ -1105,7 +1209,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 			try {
 				for (Uri uri : uris) {
 					if (importDestroyed) break;
-					preparedImports.add(repository.prepareModImport(uri));
+					preparedImports.add(repository.prepareModImport(uri, zipPasswords));
 				}
 				runOnUiThread(() -> {
 					if (isModImportUiUnavailable()) {
@@ -1333,25 +1437,29 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 				worker.interrupt();
 			}
 		});
+		payloadProgress = progressDialog;
 		progressDialog.show();
 
 		Thread worker = new Thread(() -> {
 			try {
+				PayloadManager.ProgressListener progress = (percent, stage) -> runOnUiThreadIfActive(() -> progressDialog.setProgress(percent));
 				PayloadManager.Status status = bundled
-					? payloadManager.extractBundledPayload((percent, stage) -> runOnUiThread(() -> progressDialog.setProgress(percent)), control)
-					: payloadManager.importPayloadZip(uri, (percent, stage) -> runOnUiThread(() -> progressDialog.setProgress(percent)), control);
-				runOnUiThread(() -> {
+					? payloadManager.extractBundledPayload(progress, control)
+					: payloadManager.importPayloadZip(uri, progress, control, zipPasswords);
+				runOnUiThreadIfActive(() -> {
 					busy = false;
 					progressDialog.dismiss();
+					payloadProgress = null;
 					refreshCurrentScreen();
 					if (!bundled) maybeCheckCompatAfterPayloadImport();
 					showMessage(getString(R.string.status_import_game_payload_done, status.shortVersionLabel()));
 				});
 			} catch (Exception exception) {
-				runOnUiThread(() -> {
+				runOnUiThreadIfActive(() -> {
 					busy = false;
 					progressDialog.dismiss();
-					if (control.isCancelled() || Thread.currentThread().isInterrupted() || isImportCancelledException(exception)) {
+					payloadProgress = null;
+					if (control.isCancelled() || exception instanceof ZipImport.Cancelled || isImportCancelledException(exception)) {
 						showMessage(getString(R.string.status_import_game_payload_cancelled));
 					} else {
 						showError(exception);
@@ -2101,63 +2209,86 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 		}
 	}
 
+	private final class DownloadProgress {
+		final CancellationSignal cancellation = new CancellationSignal();
+		private final AlertDialog dialog;
+		private final TextView label;
+		private final ProgressBar progress;
+		private final long total;
+		private final String totalSize;
+		private final int installing;
+		private int lastPercent = -1;
+
+		DownloadProgress(String title, long total, int installing) {
+			GameSettingsActivity owner = GameSettingsActivity.this;
+			this.total = total;
+			this.totalSize = Formatter.formatFileSize(owner, total);
+			this.installing = installing;
+			LinearLayout content = ExtraSettingsUi.vertical(owner);
+			label = ExtraSettingsUi.body(owner, getString(R.string.compat_online_download_progress, Formatter.formatFileSize(owner, 0), totalSize));
+			progress = new ProgressBar(owner, null, android.R.attr.progressBarStyleHorizontal);
+			progress.setMax(100);
+			progress.setIndeterminate(true);
+			content.addView(progress, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+			ExtraSettingsUi.addSmallSpacing(content, label);
+			dialog = ExtraSettingsUi.scrollableDialog(owner, content)
+				.setTitle(title)
+				.setCancelable(false)
+				.setNegativeButton(android.R.string.cancel, null)
+				.create();
+			activeDownload = this;
+			dialog.show();
+			dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
+				label.setText(R.string.compat_online_cancelling);
+				v.setEnabled(false);
+				cancellation.cancel();
+			});
+		}
+
+		void update(long downloaded) {
+			if (total <= 0) return;
+			int percent = (int) Math.min(100, downloaded * 100L / total);
+			if (percent == lastPercent) return;
+			lastPercent = percent;
+			runOnUiThreadIfActive(() -> {
+				if (activeDownload != this || cancellation.isCanceled()) return;
+				progress.setIndeterminate(percent == 100);
+				progress.setProgress(percent);
+				label.setText(percent == 100 ? getString(installing)
+					: getString(R.string.compat_online_download_progress, Formatter.formatFileSize(GameSettingsActivity.this, downloaded), totalSize));
+			});
+		}
+
+		void dismiss() {
+			activeDownload = null;
+			dialog.dismiss();
+		}
+	}
+
 	private void installCompatRelease(CompatPackRelease release, Dialog launchDialog, CompatLaunchSelection selection, CompatPackReleaseTarget target) {
 		if (busy || !resumed || isFinishing() || isDestroyed()) return;
 		if (selection != null && !isCurrentCompatLaunchDownload(release, target, launchDialog, selection)) return;
 		busy = true;
 		long foreground = compatForegroundGeneration;
-		CancellationSignal cancellation = new CancellationSignal();
-		compatDownloadCancellation = cancellation;
-		LinearLayout content = ExtraSettingsUi.vertical(this);
-		TextView label = ExtraSettingsUi.body(this, "");
-		ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-		progress.setMax(100);
-		progress.setIndeterminate(true);
-		content.addView(progress, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-		ExtraSettingsUi.addSmallSpacing(content, label);
-		label.setText(getString(R.string.compat_online_download_progress, Formatter.formatFileSize(this, 0), Formatter.formatFileSize(this, release.zipSizeBytes)));
-		AlertDialog dialog = ExtraSettingsUi.scrollableDialog(this, content)
-			.setTitle(getString(R.string.compat_online_download_title, release.compatVersion))
-			.setCancelable(false)
-			.setNegativeButton(android.R.string.cancel, null)
-			.create();
-		compatDownloadDialog = dialog;
-		dialog.show();
-		dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
-			label.setText(R.string.compat_online_cancelling);
-			v.setEnabled(false);
-			cancellation.cancel();
-		});
+		DownloadProgress progress = new DownloadProgress(getString(R.string.compat_online_download_title, release.compatVersion),
+			release.zipSizeBytes, R.string.compat_online_installing);
 		new Thread(() -> {
 			try {
-				int[] lastPercent = {-1};
-				compatReleaseRepository.downloadAndInstallRelease(release, (downloaded, total) -> {
-					if (total <= 0) return;
-					int percent = (int) Math.min(100, downloaded * 100L / total);
-					if (percent == lastPercent[0]) return;
-					lastPercent[0] = percent;
-					runOnUiThreadIfActive(() -> {
-						if (compatDownloadDialog != dialog || cancellation.isCanceled()) return;
-						progress.setIndeterminate(percent == 100);
-						progress.setProgress(percent);
-						label.setText(percent == 100 ? getString(R.string.compat_online_installing)
-							: getString(R.string.compat_online_download_progress, Formatter.formatFileSize(this, downloaded), Formatter.formatFileSize(this, total)));
-					});
-				}, cancellation);
-				runOnUiThreadIfActive(() -> finishCompatDownload(dialog, release, launchDialog, selection, target, foreground, cancellation.isCanceled(), null));
+				compatReleaseRepository.downloadAndInstallRelease(release, (downloaded, total) -> progress.update(downloaded), progress.cancellation);
+				runOnUiThreadIfActive(() -> finishCompatDownload(progress, release, launchDialog, selection, target, foreground, null));
 			} catch (Exception exception) {
-				boolean cancelled = cancellation.isCanceled() || exception instanceof OperationCanceledException;
-				if (!cancelled) Log.w(TAG, "Official compatibility pack installation failed.", exception);
-				runOnUiThreadIfActive(() -> finishCompatDownload(dialog, release, launchDialog, selection, target, foreground, cancelled || cancellation.isCanceled(), exception));
+				if (!progress.cancellation.isCanceled() && !(exception instanceof OperationCanceledException)) {
+					Log.w(TAG, "Official compatibility pack installation failed.", exception);
+				}
+				runOnUiThreadIfActive(() -> finishCompatDownload(progress, release, launchDialog, selection, target, foreground, exception));
 			}
 		}, "sts2-compat-release-install").start();
 	}
 
-	private void finishCompatDownload(AlertDialog progress, CompatPackRelease release, Dialog launchDialog, CompatLaunchSelection selection,
-			CompatPackReleaseTarget target, long foreground, boolean cancelled, Exception failure) {
-		if (compatDownloadDialog != progress) return;
-		compatDownloadCancellation = null;
-		compatDownloadDialog = null;
+	private void finishCompatDownload(DownloadProgress progress, CompatPackRelease release, Dialog launchDialog, CompatLaunchSelection selection,
+			CompatPackReleaseTarget target, long foreground, Exception failure) {
+		if (activeDownload != progress) return;
+		boolean cancelled = progress.cancellation.isCanceled() || failure instanceof OperationCanceledException;
 		busy = false;
 		progress.dismiss();
 		if (!resumed || foreground != compatForegroundGeneration) {
@@ -2792,6 +2923,15 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	}
 
 	@Override
+	public void openPerformanceRecords() {
+		try {
+			startActivity(FileBrowserActivity.createIntent(this, PerformanceRecorder.recordsDirectory(this)));
+		} catch (Exception exception) {
+			showError(exception);
+		}
+	}
+
+	@Override
 	public void openUrl(String url) {
 		try {
 			Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
@@ -2970,8 +3110,36 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 		showSnackbar(message, Snackbar.LENGTH_SHORT);
 	}
 
+	private void showBionicSteamError(BionicSteamMode.Failure failure, boolean justInstalled) {
+		if (isFinishing() || isDestroyed()) return;
+		MaterialAlertDialogBuilder prompt = new MaterialAlertDialogBuilder(this)
+			.setTitle(R.string.bionic_steam_title)
+			.setMessage(justInstalled ? getString(R.string.bionic_steam_imported) + "\n\n" + failure.getMessage() : failure.getMessage())
+			.setPositiveButton(android.R.string.ok, null);
+		if (failure.reason == R.string.bionic_steam_need_login) {
+			prompt.setNeutralButton(R.string.steam_cloud_open_center, (dialog, which) -> openSteamAccount());
+		}
+		String profileId = launchProfileManager.getSelectedProfileId();
+		if (ExtraSettingsPreferences.getBionicSteamId(this, profileId) != null) {
+			prompt.setNegativeButton(R.string.bionic_steam_local, (dialog, which) -> {
+				ExtraSettingsPreferences.setBionicSteamId(this, profileId, null);
+				refreshCurrentScreen();
+				showMessage(getString(R.string.bionic_steam_local_saved));
+			});
+		}
+		prompt.show();
+	}
+
 	@Override
 	public void showError(Exception exception) {
+		if (exception instanceof BionicSteamMode.Failure failure) {
+			showBionicSteamError(failure, false);
+			return;
+		}
+		if (exception instanceof ZipImport.Cancelled) {
+			if (!importDestroyed) showMessage(getString(R.string.zip_import_cancelled));
+			return;
+		}
 		if (exception instanceof ModInstallStore.BusyException) {
 			showMessage(getString(R.string.mod_install_busy));
 			return;

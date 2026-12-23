@@ -24,11 +24,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -45,6 +48,7 @@ class OkHttpSteamCmSession(
     private val client: OkHttpClient = newDefaultOkHttpClient(),
     private val machineName: String = DEFAULT_MACHINE_NAME,
     private val machineId: ByteArray = defaultSteamMachineId(),
+    private val connectBudgetMs: Long? = null,
 ) : SteamCmSession {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pendingRequests = ConcurrentHashMap<Long, PendingRequest<out MessageLite>>()
@@ -56,6 +60,8 @@ class OkHttpSteamCmSession(
 
     @Volatile
     private var currentServer: CmServer? = null
+
+    private val transportLock = Any()
 
     @Volatile
     private var heartbeatJob: Job? = null
@@ -136,14 +142,31 @@ class OkHttpSteamCmSession(
         }
         require(servers.isNotEmpty()) { "No Steam CM servers available" }
 
-        var lastError: Throwable? = null
-        for (server in rotateServers(servers)) {
+        var lastError: Exception? = null
+        val routes = SteamNetworkRoutes.current.cm
+        val started = System.nanoTime()
+        // Some mobile networks drop 270xx entirely. Keep known-good endpoints first, then
+        // give a standard HTTPS port a chance within the short Workshop handshake budget.
+        val candidates = if (connectBudgetMs == null) servers else servers.sortedBy { !it.endpoint.endsWith(":443") }
+        val orderedServers = routes.order(candidates, CmServer::endpoint)
+        for (server in rotateServers(orderedServers)) {
+            currentCoroutineContext().ensureActive()
+            // Workshop lookups have an interactive budget across all candidates, not per host.
+            // Login, Cloud and depot sessions keep their own original timeout policy.
+            val remaining = connectBudgetMs?.let { it - (System.nanoTime() - started) / 1_000_000L }
+            if (remaining != null && remaining <= 0) break
+            val timeout = remaining?.coerceAtMost(3_500L) ?: REQUEST_TIMEOUT_MS
             try {
-                connectSingleServer(server)
+                if (withTimeoutOrNull(timeout) { connectSingleServer(server) } == null) {
+                    throw java.net.SocketTimeoutException("Steam CM handshake timed out")
+                }
+                routes.reachable(server.endpoint)
                 return
-            } catch (error: Throwable) {
+            } catch (error: Exception) {
+                closeTransport(abort = true)
+                currentCoroutineContext().ensureActive()
                 lastError = error
-                closeTransport()
+                routes.unavailable(server.endpoint)
             }
         }
 
@@ -156,32 +179,37 @@ class OkHttpSteamCmSession(
 
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                this@OkHttpSteamCmSession.webSocket = webSocket
-                this@OkHttpSteamCmSession.currentServer = server
-                sendHello()
-                deferred.complete(Unit)
+                synchronized(transportLock) {
+                    if (this@OkHttpSteamCmSession.webSocket !== webSocket) return
+                    currentServer = server
+                    sendHello()
+                    deferred.complete(Unit)
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
-                handleIncomingPacket(bytes.toByteArray())
+                synchronized(transportLock) {
+                    if (this@OkHttpSteamCmSession.webSocket === webSocket) handleIncomingPacket(bytes.toByteArray())
+                }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                this@OkHttpSteamCmSession.webSocket = null
-                failActiveState(t)
-                deferred.completeExceptionallyIfNeeded(t)
+                synchronized(transportLock) {
+                    // A timed-out socket can finish closing after the next candidate has opened.
+                    if (this@OkHttpSteamCmSession.webSocket !== webSocket) return
+                    this@OkHttpSteamCmSession.webSocket = null
+                    failActiveState(t)
+                    deferred.completeExceptionallyIfNeeded(t)
+                }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                this@OkHttpSteamCmSession.webSocket = null
-                val failure = IOException("Steam websocket closed: $code $reason")
-                failActiveState(failure)
-                deferred.completeExceptionallyIfNeeded(failure)
+                onFailure(webSocket, IOException("Steam websocket closed: $code $reason"), null)
             }
         }
 
-        webSocket = client.newWebSocket(request, listener)
-        withTimeout(REQUEST_TIMEOUT_MS) { deferred.await() }
+        synchronized(transportLock) { webSocket = client.newWebSocket(request, listener) }
+        deferred.await()
     }
 
     private fun sendHello() {
@@ -216,7 +244,14 @@ class OkHttpSteamCmSession(
             pendingLogon.completeExceptionallyIfNeeded(error)
             throw error
         }
-        return withTimeout(REQUEST_TIMEOUT_MS) { pendingLogon.await() }
+        return pendingLogon.awaitResponse()
+    }
+
+    private suspend fun <T : Any> CompletableDeferred<T>.awaitResponse(): T {
+        val budget = connectBudgetMs ?: return withTimeout(REQUEST_TIMEOUT_MS) { await() }
+        // A request deadline is a transport failure; cancellation of the caller still propagates.
+        return withTimeoutOrNull(budget) { await() }
+            ?: throw java.net.SocketTimeoutException("Steam CM response timed out")
     }
 
     private fun handleIncomingPacket(rawPacket: ByteArray) {
@@ -369,7 +404,7 @@ class OkHttpSteamCmSession(
         }
 
         try {
-            withTimeout(REQUEST_TIMEOUT_MS) { response.await() }
+            response.awaitResponse()
         } catch (error: Throwable) {
             pendingRequests.remove(sourceJobId)
             throw error
@@ -406,7 +441,7 @@ class OkHttpSteamCmSession(
             throw SteamProtocolException("Failed to request depot decryption key for depot=$depotId")
         }
 
-        val body = withTimeout(REQUEST_TIMEOUT_MS) { response.await() }
+        val body = response.awaitResponse()
         if (body.eresult != 1) {
             throw SteamProtocolException(
                 "Steam depot key request failed for depot=$depotId app=$appId with EResult=${body.eresult}",
@@ -485,15 +520,15 @@ class OkHttpSteamCmSession(
         closeTransport()
     }
 
-    private fun closeTransport() {
+    private fun closeTransport(abort: Boolean = false) {
+        val socket = synchronized(transportLock) { webSocket.also { webSocket = null } }
         heartbeatJob?.cancel()
         heartbeatJob = null
         _currentSession.value = null
         currentServer = null
         val failure = SteamProtocolException("Steam CM session closed")
         failActiveState(failure)
-        webSocket?.close(1000, "closed")
-        webSocket = null
+        if (abort) socket?.cancel() else socket?.close(1000, "closed")
     }
 
     private fun anonymousSteamId(): Long {
@@ -555,6 +590,7 @@ class OkHttpSteamCmSession(
             try {
                 return block()
             } catch (error: Throwable) {
+                currentCoroutineContext().ensureActive()
                 if (!shouldRetry || !isRecoverableConnectionFailure(error)) {
                     throw error
                 }

@@ -5,6 +5,7 @@ import android.util.Log
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ProtocolException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
@@ -13,17 +14,24 @@ import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.EventListener
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.Response
+import top.apricityx.workshop.workshop.SteamContentRequest
 
 internal enum class WorkshopHttpRouteMode {
     DEFAULT,
     ORIGINAL_ONLY,
     DIRECT_ONLY,
+}
+
+internal enum class WorkshopPreferredRoute {
+    COMPATIBILITY,
+    ORIGINAL,
 }
 
 internal object SteamWorkshopDirectAccess {
@@ -62,15 +70,41 @@ internal object SteamWorkshopDirectAccess {
         name = "steam-store",
         logicalHosts = setOf(
             "api.steampowered.com",
-            "store.steampowered.com",
-            "help.steampowered.com",
-            "login.steampowered.com",
-            "checkout.steampowered.com",
         ),
         forwardHost = "steamstore.rmbgame.net",
         ignoreSslCertVerification = true,
     )
     private val ROUTES = listOf(COMMUNITY_ROUTE, STORE_ROUTE)
+    private val warmedRoutes = ConcurrentHashMap.newKeySet<String>()
+    private val preferredRoutes = ConcurrentHashMap<String, WorkshopPreferredRoute>()
+
+    internal fun routeNames(): List<String> = ROUTES.map(RouteProfile::name)
+
+    internal fun routeProbeHost(routeName: String): String? =
+        ROUTES.firstOrNull { it.name == routeName }?.primaryLogicalHost
+
+    internal fun preferredRoute(routeName: String): WorkshopPreferredRoute? =
+        preferredRoutes[routeName].takeIf { routeName in warmedRoutes }
+
+    internal fun markWarmupResult(routeName: String, route: WorkshopPreferredRoute) {
+        warmedRoutes += routeName
+        preferredRoutes[routeName] = route
+    }
+
+    internal fun resetWarmup() {
+        warmedRoutes.clear()
+        preferredRoutes.clear()
+    }
+
+    private fun rememberRouteSuccess(routeName: String, route: WorkshopPreferredRoute) {
+        if (routeName in warmedRoutes) preferredRoutes[routeName] = route
+    }
+
+    private fun rememberRouteFailure(routeName: String, route: WorkshopPreferredRoute) {
+        if (routeName in warmedRoutes) preferredRoutes[routeName] =
+            if (route == WorkshopPreferredRoute.COMPATIBILITY) WorkshopPreferredRoute.ORIGINAL
+            else WorkshopPreferredRoute.COMPATIBILITY
+    }
 
     fun buildClient(
         context: Context,
@@ -88,7 +122,9 @@ internal object SteamWorkshopDirectAccess {
             .followSslRedirects(false)
             .hostnameVerifier(hostnameVerifier)
             .protocols(listOf(Protocol.HTTP_1_1))
-            .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
+            // Forwarded Steam hosts share the same logical route. Keep a small idle pool so
+            // browsing, details and prerequisite checks do not pay a new TLS handshake each time.
+            .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
             .build()
         return baseClient.newBuilder()
             .eventListenerFactory { call ->
@@ -127,7 +163,10 @@ internal object SteamWorkshopDirectAccess {
     ) : Interceptor {
         override fun intercept(chain: Interceptor.Chain): Response {
             val request = chain.request()
-            if (mode == WorkshopHttpRouteMode.ORIGINAL_ONLY || !supports(request.url.host)) {
+            if (request.tag(SteamContentRequest::class.java) != null || request.header("Authorization") != null ||
+                request.header("Cookie") != null) return chain.proceed(request)
+            val routeName = routeForLogicalHost(request.url.host)?.name
+            if (mode == WorkshopHttpRouteMode.ORIGINAL_ONLY || routeName == null) {
                 return chain.proceed(request)
             }
             if (mode == WorkshopHttpRouteMode.DEFAULT && !SteamWorkshopPreferences.isDirectAccessEnabled(context)) {
@@ -135,23 +174,45 @@ internal object SteamWorkshopDirectAccess {
             }
             val parentCall = chain.call()
             val callState = parentCall.tag(DirectAccessCallState::class.java) { DirectAccessCallState() }
-            return try {
-                executeDirectAccessRequest(request, directClient, parentCall, callState)
-            } catch (error: InterruptedException) {
-                Thread.currentThread().interrupt()
-                callState.cancel()
-                throw InterruptedIOException("Workshop direct-access request interrupted").apply { initCause(error) }
-            } catch (error: IOException) {
-                if (Thread.currentThread().isInterrupted) {
-                    callState.cancel()
-                    throw error
+            val order = when (mode) {
+                WorkshopHttpRouteMode.DIRECT_ONLY -> listOf(WorkshopPreferredRoute.COMPATIBILITY)
+                WorkshopHttpRouteMode.ORIGINAL_ONLY -> listOf(WorkshopPreferredRoute.ORIGINAL)
+                WorkshopHttpRouteMode.DEFAULT -> when (preferredRoute(routeName)) {
+                    WorkshopPreferredRoute.ORIGINAL -> listOf(WorkshopPreferredRoute.ORIGINAL, WorkshopPreferredRoute.COMPATIBILITY)
+                    else -> listOf(WorkshopPreferredRoute.COMPATIBILITY, WorkshopPreferredRoute.ORIGINAL)
                 }
-                if (parentCall.isCanceled() || mode == WorkshopHttpRouteMode.DIRECT_ONLY) {
-                    throw error
-                }
-                Log.w(TAG, "Workshop direct-access route failed; falling back to original Steam host: ${error.message}", error)
-                chain.proceed(request)
             }
+            var lastError: IOException? = null
+            for (choice in order) {
+                try {
+                    val response = if (choice == WorkshopPreferredRoute.COMPATIBILITY) {
+                        executeDirectAccessRequest(request, directClient, parentCall, callState)
+                    } else {
+                        chain.proceed(request)
+                    }
+                    if (choice != order.last() && (response.code == 408 || response.code in 502..504)) {
+                        response.close()
+                        rememberRouteFailure(routeName, choice)
+                        continue
+                    }
+                    if (mode == WorkshopHttpRouteMode.DEFAULT && response.isSuccessful) rememberRouteSuccess(routeName, choice)
+                    return response
+                } catch (error: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    callState.cancel()
+                    throw InterruptedIOException("Workshop direct-access request interrupted").apply { initCause(error) }
+                } catch (error: IOException) {
+                    if (Thread.currentThread().isInterrupted) {
+                        callState.cancel()
+                        throw error
+                    }
+                    if (parentCall.isCanceled()) throw error
+                    if (mode == WorkshopHttpRouteMode.DEFAULT) rememberRouteFailure(routeName, choice)
+                    lastError = error
+                    Log.w(TAG, "Workshop $routeName ${choice.name.lowercase()} route failed: ${error.javaClass.simpleName}")
+                }
+            }
+            throw lastError ?: IOException("Workshop route request failed")
         }
     }
 
@@ -208,7 +269,6 @@ internal object SteamWorkshopDirectAccess {
         val networkUrl = logicalUrl.newBuilder()
             .host(route.forwardHost)
             .build()
-        Log.i(TAG, "Workshop direct-access ${route.name}: ${logicalUrl.host}${logicalUrl.encodedPath} -> ${route.forwardHost}${networkUrl.encodedPath}")
         return logicalRequest.newBuilder()
             .url(networkUrl)
             .header("Host", logicalUrl.host)
@@ -266,8 +326,17 @@ internal object SteamWorkshopDirectAccess {
             .build()
     }
 
-    private fun supports(host: String): Boolean =
-        routeForLogicalHost(host) != null
+    // Image decoding can fail after HTTP success. Try each permitted path at most once,
+    // rather than nesting original/direct retries around DEFAULT's own fallback.
+    fun imageRoutes(context: Context, url: String): List<WorkshopHttpRouteMode> {
+        val route = url.toHttpUrlOrNull()?.let { routeForLogicalHost(it.host) }
+        if (route == null || !SteamWorkshopPreferences.isDirectAccessEnabled(context)) {
+            return listOf(WorkshopHttpRouteMode.ORIGINAL_ONLY)
+        }
+        return if (preferredRoute(route.name) == WorkshopPreferredRoute.ORIGINAL) {
+            listOf(WorkshopHttpRouteMode.ORIGINAL_ONLY, WorkshopHttpRouteMode.DIRECT_ONLY)
+        } else listOf(WorkshopHttpRouteMode.DIRECT_ONLY, WorkshopHttpRouteMode.ORIGINAL_ONLY)
+    }
 
     private fun routeForLogicalHost(host: String): RouteProfile? {
         val normalized = host.lowercase()

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
-    android:versionCode="116"
-    android:versionName="v0.1.14"
+    android:versionCode="117"
+    android:versionName="v0.1.15"
     android:installLocation="auto" >
 
     <supports-screens
@@ -187,7 +187,7 @@
         <activity
             android:name=".TextEditorActivity"
             android:label="@string/text_editor_title"
-            android:theme="@style/Theme.Sts2Crash"
+            android:theme="@style/Theme.Sts2Tools"
             android:exported="false"
             android:screenOrientation="unspecified"
             android:windowSoftInputMode="adjustResize"
@@ -199,6 +199,12 @@
             android:exported="true"
             android:noHistory="true"
             android:excludeFromRecents="true" />
+
+        <service
+            android:name=".WorkshopDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:stopWithTask="false" />
 
         <service
             android:name=".steam.auth.SteamAuthForegroundService"

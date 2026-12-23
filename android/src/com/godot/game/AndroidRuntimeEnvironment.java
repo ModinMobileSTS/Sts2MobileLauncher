@@ -41,6 +41,16 @@ public final class AndroidRuntimeEnvironment {
 			return configuredPath;
 		}
 
+		// SGen reads this only when the native runtime starts. Do not override
+		// an explicit collector policy or grow the nursery to hide pauses.
+		if (Runtime.getRuntime().availableProcessors() >= 4) {
+			try {
+				android.system.Os.setenv("MONO_GC_PARAMS", "major=marksweep-conc-par,minor=simple-par", false);
+			} catch (android.system.ErrnoException error) {
+				Log.w(logTag, "Using the default Mono collector", error);
+			}
+		}
+
 		if (!homeConfigured) {
 			try {
 				prepareWritableDirectory(new File(root, ".config"), logTag);

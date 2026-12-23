@@ -18,10 +18,13 @@
 | --- | --- | --- | --- |
 | SlayTheAmethystModded | <https://github.com/ModinMobileSTS/SlayTheAmethystModded> | Steam 登录、SteamPipe 下载、Steam Cloud 相关实现与设计参考；`android/steam-protocol/`、`android/steam-content/` 的协议/下载代码从该项目思路与源码改编。默认关闭的鼠标悬浮按钮参考其圆形、拖动、闲置淡出及左右键指示设计；本仓库三态输入逻辑和 Canvas 图标独立实现，未复制该按钮源码或图标资源。 | 顶层许可未检测到标准 SPDX；上游包含 `NOTICE` 与第三方许可证摘要。保留署名，发布前确认改编源码授权。 |
 | WorkshopAndroidDownloader | <https://github.com/Apricityx/WorkshopAndroidDownloader> | Android Steam Workshop 浏览、下载、UGC manifest/chunk 下载与已下载条目更新记录流程参考；本仓库新增的 Workshop 页面、`SteamPublishedFileClient` 与 `android/steam-content/.../workshop/` 相关实现参考/裁剪自该项目。 | 顶层许可未检测到标准 SPDX。保留署名，发布前确认改编源码授权。 |
+| SteamTracking/Protobufs | [Steam PublishedFile 消息](https://github.com/SteamTracking/Protobufs/blob/master/steam/steammessages_publishedfile.steamclient.proto) | 工坊依赖数量、子项 ID 和 GetDetails 协议字段参考。 | [The Unlicense](https://github.com/SteamTracking/Protobufs/blob/master/LICENSE)。 |
 | 尖塔补给站 / Spire Supply Station（apricityx） | <https://workshop.apricityx.top> | 默认关闭的第三方匿名 Workshop 下载源；原生 HTTP 客户端参考公开下载协议获取 descriptor / CDN token，再复用已有下载器。不打包站点页面、油猴脚本或浏览器扩展。 | API 可公开访问不等于授予站点代码再分发许可或第三方接入授权。正式发布前应与维护者确认调用许可及频率限制；遵守站点用户协议、Steam 条款和 MOD 作者许可，保留署名，不绕过限流或内容下架。 |
 | StS2-Launcher_Mod_Manager | <https://github.com/iunius612/StS2-Launcher_Mod_Manager> | Android launcher/runtime、Godot/Mono publish 目录、兼容补丁加载顺序与构建脚本的参考来源；`.env` 可指向本地准备的 runtime/template 产物。 | MIT License。运行时二进制产物不提交到本仓库，随本地配置同步/构建。 |
 | sts2-android-compat | <https://github.com/ModinMobileSTS/sts2-android-compat> | `port-mod/` submodule：Android 兼容补丁源码，按游戏版本分支构建 `STS2Mobile.dll` 与 `port_compat.pck`。 | 独立仓库；以其自身许可证/提交历史为准。 |
 | godot-debug-menu | <https://github.com/godot-extended-libraries/godot-debug-menu> | `port-mod/overlay/addons/debug_menu/` 打包该 Godot 4.x debug menu add-on，作为设置页可选的游戏内性能 overlay，显示 FPS、帧时间、CPU/GPU frame graph 和硬件/渲染器信息。 | MIT License；保留上游 `LICENSE.md`。 |
+
+原版 Steam 联机：Android ARM64 客户端引导、全局/游戏管道和接口布局参考 [steamclient-android](https://github.com/mvscottdev/steamclient-android)（[MIT](https://github.com/mvscottdev/steamclient-android/blob/main/LICENSE)，通知随 APK 置于 `assets/steamclient-android-LICENSE.txt`）。组件归档格式参考 [GameNative](https://github.com/utkarshdalal/GameNative)，接口核对参考 [Steamworks SDK 接口声明](https://github.com/Facepunch/Facepunch.Steamworks/tree/605054339ad88fd09eeb7e0a82ca0eb78737b334/Generator/steam_sdk) 和 [Valve GameNetworkingSockets](https://github.com/ValveSoftware/GameNetworkingSockets)。未引入其 SDK 头文件、桌面客户端、旧式 P2P 实现或游戏资源。Android Steam 客户端五个库不随 APK 分发，用户可确认从第三方 `downloads.gamenative.app` 下载或从本机导入。它们及游戏所带 Steamworks.NET 不适用本项目 MIT 授权；须遵守 Valve、游戏及相关组件的许可和服务条款。下载地址或哈希不构成再分发授权。
 
 ## 直接资源、模板与本地同步产物
 
@@ -29,10 +32,12 @@
 | --- | --- | --- |
 | Godot Engine Vulkan pool recovery patch | [`tools/android/godot-patches/0001-vulkan-descriptor-pool-retry.patch`](tools/android/godot-patches/0001-vulkan-descriptor-pool-retry.patch)：基于 [Godot 4.5.1-stable](https://github.com/godotengine/godot/tree/4.5.1-stable/drivers/vulkan) 的原生源码差异，仅提供匹配源码的有限换池恢复；不包含完整引擎或运行库。 | MIT；保留上游源码头与随附 [Godot 许可](tools/android/godot-patches/LICENSE.godot.txt)。 |
 | Godot Engine Android template | `android/` Gradle template 结构、`GodotApp.java` 等；构建时同步 Godot Android AAR / GodotSharp / Mono publish runtime 到 gitignored 路径。 | MIT。保留 Godot 文件头；完整 runtime 不入库。 |
+| 性能分支可选原生构建 | `tools/android/native/` 维护对 [Godot 4.5.1](https://github.com/godotengine/godot/tree/4.5.1-stable) 和 [.NET 9.0.7 Mono](https://github.com/dotnet/runtime/tree/v9.0.7) 的补丁，链接 [Godot Swappy](https://github.com/godotengine/godot-swappy/releases/tag/from-source-2025-01-31)。 | Godot / Mono：MIT，Swappy：Apache-2.0。自编 APK 的 `assets/native-licenses/` 带对应源码树的授权、第三方声明；不提交完整源码树或库。原有 BCL、模板及插件的许可仍独立适用。 |
 | Godot.NET.Sdk 4.5.1（仅原生回归） | `port-mod/tests/FramePreparation.Tests` 验证真实 ResourceLoader/节点生命周期；`port-mod/tests/BaseLibExtendedSave.Tests` 验证真实 BaseLib 扩展存档跨进程写入/读回；`port-mod/tests/SpineWarmup.Tests` 验证独立 Spine 预览的真实渲染与生命周期；均配合官方桌面 .NET 引擎，不改变发布 APK 的依赖。 | MIT；<https://github.com/godotengine/godot>。测试引擎下载与生成产物仅保留在 ignored 路径，不提交。 |
 | Spine Runtimes / spine-godot 4.2 | 独立 Spine 预览按公开原生 API 构造；`port-mod/tests/SpineWarmup.Tests` 另行使用官方 Godot 4.5.1 Linux GDExtension 与手写 skeleton/atlas、运行时生成纹理做真实渲染回归，不复制商业角色数据，也不新增 APK 依赖。 | [Spine Runtimes License Agreement](https://esotericsoftware.com/spine-runtimes-license)（2025-04-05）；[上游源码及许可](https://github.com/EsotericSoftware/spine-runtimes/tree/4.2)。不是 MIT：集成/分发须符合 Spine Editor License §2，或按 Runtime License 的另一条款由每名产品用户持有 Editor license，并随分发保留许可及版权；不能将可公开下载视为已获再分发授权。本次不提交原生库；已有 APK runtime 的 Spine 组件仍须按实际来源单独审计。 |
 | Material Symbols Rounded | `android/res/font/material_symbols_rounded.ttf` 作为离线生成输入；`tools/android/generate-material-symbol-vectors.py` 从字体导出 `android/res/drawable/ic_ms_*.xml` 官方轮廓 vector，Java 侧 `MaterialSymbols` 运行时加载这些 vector 统一启动器 MD3 图标。 | Google Fonts / Material Symbols，Apache-2.0；生成的 vector 资源仍按该来源审计。 |
 | FMOD Android engine + Godot plugin | 来自 [Utopia-rise/fmod-gdextension 6.1.0-4.5.0](https://github.com/utopia-rise/fmod-gdextension/releases/tag/6.1.0-4.5.0) 的 `addons.zip`。构建时同步 FMOD 2.03.06 core/Studio、Godot 原生桥和插件 AAR 到 Git 忽略的 `android/libs/`，并校验原生三件套的 SHA-256；见 [FMOD Android 构建输入](doc/build/building-and-packaging.md#44-fmod-android-构建输入)。 | FMOD 自身许可及 Godot 插件上游许可分别适用；本仓库不提交 AAR/原生库，正式分发前仍须确认再分发授权。 |
+| 可选 [16 KiB FMOD 桥](doc/build/building-and-packaging.md#fmod-16k) | [fmod-gdextension](https://github.com/utopia-rise/fmod-gdextension/tree/fda1f89a08c0048ed313b333f90b7a7258ce2e61) 与 [godot-cpp](https://github.com/godotengine/godot-cpp/tree/e83fd0904c13356ed1d4c3d09f8bb9132bdc6b77)，编译时仅从 [FMOD 官方集成仓库](https://github.com/fmod/fmod-for-unreal/tree/716995c9b06c664871de311141af8658661ee9b8/FMODStudio/Source/FMODStudio/Public/FMOD) 取 2.03.06 公共头文件，不链接 Unreal。 | 三个仓库的 MIT 声明随 APK 分发；头文件保留 Firelight Technologies 版权，FMOD 商业运行库许可独立适用。 |
 | .NET / Godot Mono runtime 与 crypto native jar | 通过 `.env` / `tools/android/sync-runtime-from-references.sh` 同步到 `android/assets/dotnet_bcl/` 等 gitignored 路径。 | .NET / Godot / 上游组件各自许可证；发布包前审计实际打入 APK 的文件。 |
 | Android compatibility pack zips | 构建时生成到 `android/assets/compat_packs/*.zip`，APK 打包阶段作为 assets 安装源。 | 生成产物不再由 git 跟踪；从 `port-mod` 分支源码重新构建。 |
 
@@ -46,6 +51,7 @@
 | --- | --- | --- |
 | AndroidX Fragment / RecyclerView / DocumentFile / Core SplashScreen / Security Crypto | Android UI、文件访问、加密 SharedPreferences。 | Apache-2.0 |
 | Material Components for Android | Material 3 UI 组件。 | Apache-2.0 |
+| [Sora Editor](https://github.com/Rosemoe/sora-editor/tree/0.23.7) (`io.github.rosemoe:editor:0.23.7`) | 仅引入未修改的 Android 编辑器核心，提供行号、文本编辑、缩放、撤销重做、查找替换与增量高亮接口。 | © Rosemoe，LGPL-2.1-or-later。APK 内“文件详情 → Sora Editor”提供[许可全文与源代码入口](android/res/raw/sora_license.txt)。[对应版本源代码](https://repo.maven.apache.org/maven2/io/github/rosemoe/editor/0.23.7/editor-0.23.7-sources.jar)；分发时保留许可、提供对应库源码和用修改版库重新链接应用所需的材料，不限制为调试库修改所作的逆向工程。 |
 | [Markwon](https://github.com/noties/Markwon) 4.6.2（core、ext-tables） / [commonmark-java](https://github.com/commonmark/commonmark-java) 0.13.0 | 日志助手的原生 Markdown 文本与表格渲染。 | [Apache-2.0](https://github.com/noties/Markwon/blob/v4.6.2/LICENSE) / [BSD-2-Clause](https://github.com/commonmark/commonmark-java/blob/commonmark-parent-0.13.0/LICENSE.txt) |
 | CustomActivityOnCrash (`cat.ereza:customactivityoncrash`) | 崩溃页入口。 | Apache-2.0 |
 | OkHttp / Okio / MockWebServer | Steam CM WebSocket、HTTP/CDN 请求、NexusMods 请求，以及不打入 APK 的 Steam CDN 重定向回归测试。 | Apache-2.0 |
@@ -58,9 +64,10 @@
 | Bouncy Castle (`bcprov-jdk18on`) | JavaSteam 加密及启动器官方兼容包 Ed25519 验签。 | Bouncy Castle License / MIT-style |
 | SLF4J NOP | 日志 facade no-op backend。 | MIT |
 | XZ for Java | Steam VZip/LZMA chunk 解压。 | Public Domain / 0BSD-style upstream notice |
-| zstd Android Prefab (`com.fpliu.ndk.pkg.prefab.android.21:zstd`) | Steam VZstd depot chunk JNI/native 解压。 | zstd upstream BSD-3-Clause / package metadata |
+| zstd Android Prefab (`com.fpliu.ndk.pkg.prefab.android.21:zstd`) | Steam VZstd depot chunk JNI 静态链接 1.5.2。 | [BSD-3-Clause](https://github.com/facebook/zstd/blob/v1.5.2/LICENSE)；APK 附 `assets/native-licenses/zstd.txt`。 |
 | MTDataFilesProvider (`com.github.L-JINBIN:MTDataFilesProvider`) | debug/dev/release 文件访问 provider 依赖。 | 上游未检测到标准 license；发布前应单独确认。 |
-| libarchive-android `1.1.6` / libarchive | `ArchiveExtractor` 的非 ZIP 本体/MOD 归档读取；ZIP 仍走 Java 标准库路径。 | Android wrapper 以 Apache-2.0 发布；AAR 内置 libarchive 及其压缩组件，分别受 libarchive BSD-2-Clause/组件自带许可与 notices 约束（含 zlib、bzip2、XZ/liblzma、LZ4、zstd、Mbed TLS）；发布前审计实际 AAR 的完整 notices。 |
+| libarchive-android `1.1.6` / libarchive | `ArchiveExtractor` 的非 ZIP 本体/MOD 归档读取。 | Android wrapper 以 Apache-2.0 发布；AAR 内置 libarchive 及其压缩组件，分别受 libarchive BSD-2-Clause/组件自带许可与 notices 约束（含 zlib、bzip2、XZ/liblzma、LZ4、zstd、Mbed TLS）；发布前审计实际 AAR 的完整 notices。 |
+| Zip4j (`net.lingala.zip4j:zip4j:2.12.0`) | 本地 ZIP 导入、加密检测和 ZipCrypto/AES 解密。 | Apache-2.0；<https://github.com/srikanth-lingala/zip4j> |
 
 ## 兼容包构建工具依赖
 

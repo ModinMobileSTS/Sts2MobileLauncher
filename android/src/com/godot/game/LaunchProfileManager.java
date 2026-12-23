@@ -41,7 +41,7 @@ public final class LaunchProfileManager {
 	private static final String PREFS_NAME = "sts2_version_manager";
 	private static final String KEY_SELECTED_LAUNCH_PROFILE_ID = "selected_launch_profile_id";
 	private static final String LEGACY_KEY_SELECTED_GAME_VERSION_ID = "selected_game_version_id";
-	private static final String FLAT_COMPAT_PACK_ID = "sts2-android-compat";
+	private static final String FLAT_COMPAT_PACK_ID = CompatPackReleaseTrust.PACK_ID;
 	private static final String LEGACY_BUNDLED_COMPAT_PREFIX = FLAT_COMPAT_PACK_ID + "-";
 	private static final Object PROFILE_LOCK = new Object();
 
@@ -370,6 +370,7 @@ public final class LaunchProfileManager {
 		} finally {
 			ModManifestCache.invalidatePath(dir);
 		}
+		ExtraSettingsPreferences.setBionicSteamId(context, sanitizeId(profileId), null);
 		if (sanitizeId(profileId).equals(getSelectedProfileId())) {
 			prefs().edit().remove(KEY_SELECTED_LAUNCH_PROFILE_ID).apply();
 			ensureSelectedProfileIfPossible();
@@ -403,7 +404,8 @@ public final class LaunchProfileManager {
 	private int migrateLegacyBundledCompatSelectionsLocked() throws Exception {
 		FileBrowserSupport.ensureDirectory(getProfilesRootDir());
 		CompatPackManager compatManager = new CompatPackManager(context);
-		List<CompatPackManager.CompatPack> installedPacks = compatManager.listInstalledPacks();
+		CompatPackManager.InstalledCatalog catalog = compatManager.installedCatalog();
+		List<CompatPackManager.CompatPack> installedPacks = catalog.packs();
 		if (!hasReadyFlatCompatPack(installedPacks)) {
 			return 0;
 		}
@@ -412,6 +414,10 @@ public final class LaunchProfileManager {
 		String selectedProfileId = getSelectedProfileId();
 		for (LaunchProfile profile : listProfilesWithoutBootstrap()) {
 			String legacyTargetId = legacyBundledCompatTargetId(profile.compatPackId);
+			if (CompatPackManager.LEGACY_STEAM_PACK_ID.equals(profile.compatPackId)
+					&& catalog.mergedSteamTargets().contains(profile.compatTargetId)) {
+				legacyTargetId = profile.compatTargetId;
+			}
 			boolean legacyBundledSelection = !TextUtils.isEmpty(legacyTargetId);
 			boolean flatSelectionMissingTarget = FLAT_COMPAT_PACK_ID.equals(profile.compatPackId) && TextUtils.isEmpty(profile.compatTargetId);
 			if (!legacyBundledSelection && !flatSelectionMissingTarget) {

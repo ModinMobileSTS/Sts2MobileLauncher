@@ -336,9 +336,14 @@ final class DebugAutomationRunner {
 			repository.saveLogLevel(logLevel);
 			putEvent("log_level", ExtraSettingsRepository.normalizeLogLevel(logLevel));
 		}
-		if (hasExtra("performance_overlay")) {
-			repository.savePerformanceOverlayEnabled(booleanExtra("performance_overlay", false));
-			putEvent("performance_overlay", String.valueOf(booleanExtra("performance_overlay", false)));
+		if (hasExtra("performance_overlay_mode")) {
+			String overlayMode = ExtraSettingsRepository.normalizePerformanceOverlayMode(normalizedExtra("performance_overlay_mode", ""));
+			repository.savePerformanceOverlayMode(overlayMode);
+			putEvent("performance_overlay_mode", overlayMode);
+		} else if (hasExtra("performance_overlay")) {
+			boolean enabled = booleanExtra("performance_overlay", false);
+			repository.savePerformanceOverlayMode(ExtraSettingsRepository.legacyPerformanceOverlayMode(enabled));
+			putEvent("performance_overlay", String.valueOf(enabled));
 		}
 		if (hasExtra("display_refresh_rate_mode")) {
 			String displayMode = ExtraSettingsRepository.normalizeDisplayRefreshRateMode(normalizedExtra("display_refresh_rate_mode", ExtraSettingsRepository.DISPLAY_REFRESH_RATE_HIGH));
@@ -390,10 +395,10 @@ final class DebugAutomationRunner {
 			repository.saveSetting(settings -> repository.ensureModSettings(settings).put("mods_enabled", true));
 		} else if ("perf".equals(normalized) || "performance".equals(normalized)) {
 			repository.saveLogLevel(ExtraSettingsRepository.LOG_LEVEL_DEBUG);
-			repository.savePerformanceOverlayEnabled(true);
+			repository.savePerformanceOverlayMode(ExtraSettingsRepository.PERFORMANCE_OVERLAY_FULL);
 		} else if ("preload".equals(normalized)) {
 			repository.saveLogLevel(ExtraSettingsRepository.LOG_LEVEL_DEBUG);
-			repository.savePerformanceOverlayEnabled(true);
+			repository.savePerformanceOverlayMode(ExtraSettingsRepository.PERFORMANCE_OVERLAY_FULL);
 		} else if ("launcher".equals(normalized)) {
 			repository.saveLogLevel(ExtraSettingsRepository.LOG_LEVEL_INFO);
 		}
@@ -403,6 +408,7 @@ final class DebugAutomationRunner {
 	private void applyPreloadProfile(ExtraSettingsRepository repository, String profile) throws Exception {
 		String normalized = profile.trim().toLowerCase(Locale.ROOT).replace('-', '_');
 		repository.saveSetting(settings -> {
+			settings.put(ExtraSettingsRepository.KEY_LOW_LEVEL_OPTIMIZATION_ENABLED, false);
 			if ("off".equals(normalized) || "disabled".equals(normalized)) {
 				settings.put("preload_enabled", false);
 				settings.put("preload_startup_common_enabled", false);
@@ -481,7 +487,7 @@ final class DebugAutomationRunner {
 				settings.put("preload_combat_animation_warmup_mode", "off");
 				settings.put("preload_combat_animation_warmup_frames", 1);
 				settings.put("preload_combat_hit_effect_warmup_enabled", false);
-				settings.put("preload_combat_code_enabled", false);
+				settings.put("preload_combat_code_enabled", true);
 				settings.put("preload_shader_mode", "off");
 				settings.put("preload_runtime_enabled", true);
 				settings.put("preload_protect_warm_cache_enabled", true);
@@ -520,6 +526,12 @@ final class DebugAutomationRunner {
 
 	private void mergeSettingsJson(ExtraSettingsRepository repository, String settingsJson) throws Exception {
 		JSONObject patch = new JSONObject(settingsJson);
+		if (patch.has(ExtraSettingsRepository.LEGACY_KEY_PERFORMANCE_OVERLAY_ENABLED)) {
+			if (!patch.has(ExtraSettingsRepository.KEY_PERFORMANCE_OVERLAY_MODE)) {
+				patch.put(ExtraSettingsRepository.KEY_PERFORMANCE_OVERLAY_MODE, repository.getPerformanceOverlayMode(patch));
+			}
+			patch.remove(ExtraSettingsRepository.LEGACY_KEY_PERFORMANCE_OVERLAY_ENABLED);
+		}
 		repository.saveSetting(settings -> {
 			java.util.Iterator<String> keys = patch.keys();
 			while (keys.hasNext()) {
@@ -530,9 +542,6 @@ final class DebugAutomationRunner {
 		JSONObject merged = repository.loadSettingsJson();
 		if (merged.has(ExtraSettingsRepository.KEY_LOG_LEVEL)) {
 			ExtraSettingsPreferences.setLogLevel(context, ExtraSettingsRepository.normalizeLogLevel(merged.optString(ExtraSettingsRepository.KEY_LOG_LEVEL, ExtraSettingsRepository.LOG_LEVEL_INFO)));
-		}
-		if (merged.has(ExtraSettingsRepository.KEY_PERFORMANCE_OVERLAY_ENABLED)) {
-			ExtraSettingsPreferences.setPerformanceOverlayEnabled(context, merged.optBoolean(ExtraSettingsRepository.KEY_PERFORMANCE_OVERLAY_ENABLED, false));
 		}
 		if (merged.has(ExtraSettingsRepository.KEY_DISPLAY_REFRESH_RATE_MODE)) {
 			ExtraSettingsPreferences.setDisplayRefreshRateMode(context, repository.getDisplayRefreshRateMode(merged));
@@ -915,8 +924,15 @@ final class DebugAutomationRunner {
 		for (String key : new String[] {
 			ExtraSettingsRepository.KEY_ANDROID_COMPAT_PACK_ENABLED,
 			ExtraSettingsRepository.KEY_LOG_LEVEL,
-			ExtraSettingsRepository.KEY_PERFORMANCE_OVERLAY_ENABLED,
+			ExtraSettingsRepository.KEY_PERFORMANCE_OVERLAY_MODE,
 			ExtraSettingsRepository.KEY_DISPLAY_REFRESH_RATE_MODE,
+			ExtraSettingsRepository.KEY_COMBAT_RENDER_SCALE_ENABLED,
+			ExtraSettingsRepository.KEY_COMBAT_RENDER_SCALE_PERCENT,
+			ExtraSettingsRepository.KEY_LOW_LEVEL_OPTIMIZATION_ENABLED,
+			ExtraSettingsRepository.KEY_OPTIMIZATION_GLES_ENABLED,
+			ExtraSettingsRepository.KEY_OPTIMIZATION_COMBAT_CODE_ENABLED,
+			ExtraSettingsRepository.KEY_OPTIMIZATION_VFX_ENABLED,
+			ExtraSettingsRepository.KEY_OPTIMIZATION_LEARNING_ENABLED,
 			"preload_enabled",
 			"preload_render_warmup_enabled",
 			"preload_startup_common_enabled",

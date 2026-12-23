@@ -32,6 +32,10 @@ PCK_HEADER_SIZE = struct.calcsize(PCK_HEADER_FORMAT)
 PCK_ALIGNMENT = 16
 ZIP_COMPRESSION_LEVEL = 9
 SPINE_IMPORTED_SUFFIXES = (".spatlas", ".spskel")
+SPINE_REMAP_SUFFIXES = {".atlas": ".spatlas", ".skel": ".spskel"}
+UID_CACHE = ".godot/uid_cache.bin"
+UID_FIELDS = re.compile(r'\b(uid|path)\s*=\s*"([^"\r\n]+)"')
+UID_TARGET_SUFFIXES = (".tres", *SPINE_REMAP_SUFFIXES, *SPINE_IMPORTED_SUFFIXES)
 SENTRY_AUTOLOAD_BINARY_REPLACEMENTS = (
     (b"autoload/SentryInit", b"disabled/SentryInit"),
     (b"autoload/SentryBootstrap", b"disabled/SentryBootstrap"),
@@ -300,18 +304,148 @@ def should_exclude_pck_entry(path: str) -> bool:
     return False
 
 
-def rewrite_filtered_pck(src: Path, dest: Path, extra_files: Sequence[tuple[str, Path]] | None = None) -> dict:
+def resource_key(path: str) -> str:
+    if not path.startswith("res://"):
+        raise BuildError(f"Expected a project resource path: {path!r}")
+    key = path[6:]
+    if any(c in key for c in ("\\", ":", "\0")) or any(p in ("", ".", "..") for p in key.split("/")):
+        raise BuildError(f"Unsafe project resource path: {path!r}")
+    return key
+
+
+def uid_number(text: str) -> int:
+    # Godot 4.5 ResourceUID::text_to_id uses radix 34, not base 36.
+    if not re.fullmatch(r"uid://[a-z0-9]{1,13}", text):
+        raise BuildError(f"Invalid resource UID: {text!r}")
+    value = 0
+    for c in text[6:]:
+        value = value * 34 + (ord(c) - ord("a") if c.isalpha() else 25 + int(c))
+    return value & 0x7FFFFFFFFFFFFFFF
+
+
+def read_uid_cache(data: bytes) -> dict[int, str]:
+    if len(data) < 4:
+        raise BuildError("Truncated uid_cache.bin header")
+    count = struct.unpack_from("<I", data)[0]
+    pos = 4
+    cache: dict[int, str] = {}
+    for _ in range(count):
+        if pos + 12 > len(data):
+            raise BuildError("Truncated uid_cache.bin entry")
+        uid, length = struct.unpack_from("<QI", data, pos)
+        pos += 12
+        if uid > 0x7FFFFFFFFFFFFFFF or not 0 < length <= min(len(data) - pos, 128 * 1024):
+            raise BuildError("Invalid uid_cache.bin record")
+        try:
+            path = data[pos:pos + length].decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise BuildError("Invalid uid_cache.bin path encoding") from exc
+        # Godot appends updates; the last record for a UID wins.
+        cache[uid] = resource_key(path)
+        pos += length
+    if pos != len(data):
+        raise BuildError("Unexpected trailing data in uid_cache.bin")
+    return cache
+
+
+def remap_fields(text: str) -> dict[str, str]:
+    section = re.search(r"(?ms)^\[remap\]\s*(.*?)(?=^\[|\Z)", text)
+    return dict(UID_FIELDS.findall(section[1])) if section else {}
+
+
+def prepare_uid_cache(src: Path, files: dict[str, PckEntry | Path], targets: dict[str, set[str]]) -> tuple[bytes, int]:
+    # Work from the final file set: the exporter may omit an import, regenerate
+    # its UID, or convert a .tres into a .remap plus a binary resource.
+    with src.open("rb") as fp:
+        def read_metadata(key: str) -> bytes:
+            entry = files[key]
+            if isinstance(entry, Path):
+                return entry.read_bytes()
+            if entry.flags or entry.size > 64 * 1024 * 1024:
+                raise BuildError(f"Unsupported PCK metadata entry: {key}")
+            fp.seek(entry.offset)
+            return fp.read(entry.size)
+
+        data = read_metadata(UID_CACHE) if UID_CACHE in files else b"\0" * 4
+        cache = read_uid_cache(data)
+        remaps: dict[str, str] = {}
+        for key in files:
+            if not key.endswith((".atlas.import", ".skel.import", ".tres.remap")):
+                continue
+            logical = key.rsplit(".", 1)[0]
+            fields = remap_fields(read_metadata(key).decode("utf-8-sig"))
+            target = resource_key(fields.get("path", ""))
+            artifact = files.get(target)
+            if artifact is None or (artifact.stat().st_size if isinstance(artifact, Path) else artifact.size) == 0:
+                raise BuildError(f"Missing PCK remap target for {key}: {target}")
+            if key.endswith(".import"):
+                suffix = SPINE_REMAP_SUFFIXES[Path(logical).suffix]
+                if not target.endswith(suffix):
+                    raise BuildError(f"Invalid Spine remap target for {key}: {target}")
+                if "uid" in fields:
+                    targets.setdefault(logical, set()).add(fields["uid"])
+                if not targets.get(logical) and logical not in cache.values():
+                    raise BuildError(f"No UID for Spine import: {key}")
+            remaps[logical] = target
+
+    # .atlas/.skel imports own the UID, not the hidden .spatlas/.spskel
+    # files. A direct artifact reference can also carry a distinct UID.
+    additions = bytearray()
+    count = 0
+    for key in sorted(targets, key=lambda k: (k.endswith(SPINE_IMPORTED_SUFFIXES), k)):
+        if key.endswith(tuple(SPINE_REMAP_SUFFIXES)) and key not in remaps:
+            raise BuildError(f"Missing Spine import in PCK: {key}.import")
+        if key not in files and key not in remaps:
+            if key.endswith(UID_TARGET_SUFFIXES):
+                raise BuildError(f"Missing referenced resource in PCK: {key}")
+            # Other formats can be handled by export plugins (e.g. C# scripts).
+            if key + ".import" not in files and key + ".remap" not in files:
+                continue
+        for text in sorted(targets[key]):
+            uid = uid_number(text)
+            previous = cache.get(uid)
+            if previous is not None:
+                if previous != key and remaps.get(previous) != key and remaps.get(key) != previous:
+                    raise BuildError(f"Conflicting UID {text}: {previous} vs {key}")
+                continue
+            path = ("res://" + key).encode("utf-8")
+            additions.extend(struct.pack("<QI", uid, len(path)))
+            additions.extend(path)
+            cache[uid] = key
+            count += 1
+    original_count = struct.unpack_from("<I", data)[0]
+    return struct.pack("<I", original_count + count) + data[4:] + additions, count
+
+
+def rewrite_filtered_pck(src: Path, dest: Path, extra_files: Sequence[tuple[str, Path]] | None = None,
+                         uid_targets: dict[str, set[str]] | None = None) -> dict:
     info = read_pck(src)
     included = [entry for entry in info.entries if not should_exclude_pck_entry(entry.path)]
     excluded = len(info.entries) - len(included)
-    existing_paths = {entry.path for entry in included}
-    extra_entries = [(path, file_path) for path, file_path in (extra_files or []) if path not in existing_paths]
+    files: dict[str, PckEntry | Path] = {pck_path_key(entry.path): entry for entry in included}
+    if len(files) != len(included):
+        raise BuildError("Duplicate logical resource path in PCK")
+    extra_entries = []
+    for path, file_path in extra_files or ():
+        key = pck_path_key(path)
+        if key not in files:
+            files[key] = file_path
+            extra_entries.append((path, file_path))
+    uid_data = None
+    uid_count = 0
+    if uid_targets is not None:
+        uid_data, uid_count = prepare_uid_cache(src, files, uid_targets)
+        included = [entry for entry in included if pck_path_key(entry.path) != UID_CACHE]
     file_base = align(PCK_HEADER_SIZE)
     dest.parent.mkdir(parents=True, exist_ok=True)
     new_entries: list[tuple[str, int, int, bytes, int]] = []
     current = file_base
     with src.open("rb") as src_fp, dest.open("wb") as out:
         out.write(b"\0" * file_base)
+        if uid_data is not None:
+            out.write(uid_data)
+            new_entries.append((UID_CACHE, 0, len(uid_data), hashlib.md5(uid_data).digest(), 0))
+            current += len(uid_data)
         for entry in included:
             aligned = align(current)
             if aligned > current:
@@ -378,6 +512,7 @@ def rewrite_filtered_pck(src: Path, dest: Path, extra_files: Sequence[tuple[str,
         "input_files": len(info.entries),
         "output_files": len(new_entries),
         "excluded_files": excluded,
+        "uid_mappings_added": uid_count,
         "extra_files": len(extra_entries),
         "extra_bytes": sum(file_path.stat().st_size for _, file_path in extra_entries),
     }
@@ -545,10 +680,12 @@ def copy_spine_imported_artifacts(source_dir: Path, project_dir: Path) -> dict:
 
 def collect_spine_pck_extra_files(source_dir: Path, project_dir: Path) -> list[tuple[str, Path]]:
     extras: dict[str, Path] = {}
-    for import_file in list(project_dir.rglob("*.atlas.import")) + list(project_dir.rglob("*.skel.import")):
-        if ".godot" in import_file.parts:
-            continue
-        extras[import_file.relative_to(project_dir).as_posix()] = import_file
+    for base in (source_dir, project_dir):
+        for pattern in ("*.atlas.import", "*.skel.import"):
+            for import_file in base.rglob(pattern):
+                relative = import_file.relative_to(base)
+                if ".godot" not in relative.parts:
+                    extras[relative.as_posix()] = import_file
 
     source_imported = source_dir / ".godot/imported"
     if source_imported.is_dir():
@@ -597,24 +734,66 @@ def copy_reference_native_support(port_reference: Path | None, project_dir: Path
     return copied
 
 
-def synthesize_missing_uid_sidecars(project_dir: Path) -> int:
-    ext_resource_re = re.compile(r'uid="(uid://[^"]+)"[^\n]*path="res://([^"]+)"')
+def synthesize_missing_uid_sidecars(project_dir: Path, targets: dict[str, set[str]] | None = None) -> int:
+    # Keep the original references before Godot scans or rewrites the project.
+    # Text resources and importers use embedded UIDs and can ignore .uid files.
+    if targets is None:
+        targets = {}
+    declared: dict[str, str] = {}
+    references: set[str] = set()
+    for pattern in ("*.tscn", "*.tres", "*.atlas.import", "*.skel.import"):
+        for file in project_dir.rglob(pattern):
+            relative = file.relative_to(project_dir)
+            if ".godot" in relative.parts:
+                continue
+            key = relative.as_posix()
+            if key.endswith(".import"):
+                key = key[:-7]
+                fields = remap_fields(file.read_text(encoding="utf-8-sig"))
+                if "uid" in fields:
+                    declared[key] = fields["uid"]
+                continue
+            with file.open(encoding="utf-8-sig", errors="replace") as fp:
+                for line in fp:
+                    line = line.lstrip()
+                    if not line or line.startswith(";"):
+                        continue
+                    if line.startswith(("[gd_resource ", "[gd_scene ")):
+                        fields = dict(UID_FIELDS.findall(line))
+                        if "uid" in fields:
+                            declared[key] = fields["uid"]
+                    elif line.startswith("[ext_resource "):
+                        fields = dict(UID_FIELDS.findall(line))
+                        if "uid" in fields and fields.get("path", "").startswith("res://"):
+                            target = resource_key(fields["path"])
+                            targets.setdefault(target, set()).add(fields["uid"])
+                            references.add(target)
+                    elif line.startswith("["):
+                        break
+    for key, uid in declared.items():
+        targets.setdefault(key, set()).add(uid)
+
+    root = project_dir.resolve()
     created = 0
-    resource_files = list(project_dir.rglob("*.tscn")) + list(project_dir.rglob("*.tres"))
-    for resource_file in resource_files:
-        text = resource_file.read_text(encoding="utf-8", errors="replace")
-        for match in ext_resource_re.finditer(text):
-            uid, relative_path = match.groups()
-            if relative_path.startswith("uid://") or "://" in relative_path:
-                continue
-            resource_path = project_dir / relative_path
-            if not resource_path.is_file():
-                continue
-            uid_path = resource_path.with_name(resource_path.name + ".uid")
-            if uid_path.exists():
-                continue
-            uid_path.write_text(uid + "\n", encoding="utf-8")
-            created += 1
+    for key in sorted(references):
+        resource = project_dir / key
+        if not resource.is_file():
+            continue
+        if not resource.resolve().is_relative_to(root):
+            raise BuildError(f"Resource escapes temporary project: {key}")
+        sidecar = resource.with_name(resource.name + ".uid")
+        if sidecar.is_symlink():
+            raise BuildError(f"Unsafe UID sidecar: {sidecar}")
+        if sidecar.exists():
+            targets[key].add(sidecar.read_text(encoding="utf-8-sig").strip())
+            continue
+        if key not in declared and len(targets[key]) != 1:
+            raise BuildError(f"Ambiguous sidecar UID for {key}")
+        uid = declared[key] if key in declared else next(iter(targets[key]))
+        uid_number(uid)
+        with sidecar.open("x", encoding="utf-8") as fp:
+            fp.write(uid + "\n")
+        created += 1
     return created
 
 
@@ -647,7 +826,7 @@ def patch_project_binary(project_dir: Path) -> bool:
     return True
 
 
-def patch_project_files(project_dir: Path) -> dict:
+def patch_project_files(project_dir: Path, uid_targets: dict[str, set[str]] | None = None) -> dict:
     result = {
         "font_imports_patched": 0,
         "uid_sidecars_created": 0,
@@ -658,7 +837,7 @@ def patch_project_files(project_dir: Path) -> dict:
         "sentry_gdextension_removed": False,
         "csproj_patched": False,
     }
-    result["uid_sidecars_created"] = synthesize_missing_uid_sidecars(project_dir)
+    result["uid_sidecars_created"] = synthesize_missing_uid_sidecars(project_dir, uid_targets)
     result["dotnet_solution_staged"] = stage_dotnet_solution_for_export(project_dir)
     for import_file in (project_dir / "fonts").rglob("*.import"):
         text = import_file.read_text(encoding="utf-8", errors="replace")
@@ -798,10 +977,6 @@ def run_logged(command: Sequence[str], cwd: Path, env: dict[str, str], log_path:
 
 
 def export_android_pck(project_dir: Path, godot_bin: Path, env: dict[str, str], logs_dir: Path) -> Path:
-    imported_dir = project_dir / ".godot/imported"
-    if imported_dir.exists():
-        shutil.rmtree(imported_dir)
-    imported_dir.mkdir(parents=True, exist_ok=True)
     run_logged([str(godot_bin), "--headless", "--path", str(project_dir), "--import", "--quit"], project_dir, env, logs_dir / "godot-import.log")
     raw_pck = project_dir / "build/android-body/SlayTheSpire2.raw.pck"
     raw_pck.parent.mkdir(parents=True, exist_ok=True)
@@ -953,10 +1128,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     native_copied = copy_reference_native_support(port_reference, project_dir)
     if native_copied:
         log("Copied reference GDExtension helper dirs: " + ", ".join(native_copied))
+    # Clear stale imports before (not after) staging the Spine artifacts.
+    imported_dir = project_dir / ".godot/imported"
+    if imported_dir.exists():
+        shutil.rmtree(imported_dir)
+    imported_dir.mkdir(parents=True, exist_ok=True)
     spine_imports = copy_spine_imported_artifacts(source_dir, project_dir)
     if spine_imports["files"]:
         log(f"Copied Spine imported artifacts: files={spine_imports['files']} bytes={spine_imports['bytes']}")
-    patch_info = patch_project_files(project_dir)
+    uid_targets: dict[str, set[str]] = {}
+    patch_info = patch_project_files(project_dir, uid_targets)
     write_export_preset(project_dir)
     log(f"Patch info: {json.dumps(patch_info, ensure_ascii=False)}")
 
@@ -964,7 +1145,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     raw_pck = export_android_pck(project_dir, godot_bin, env, logs_dir)
     filtered_pck = build_root / "SlayTheSpire2.pck"
     spine_pck_extras = collect_spine_pck_extra_files(source_dir, project_dir)
-    filter_info = rewrite_filtered_pck(raw_pck, filtered_pck, extra_files=spine_pck_extras)
+    filter_info = rewrite_filtered_pck(raw_pck, filtered_pck, extra_files=spine_pck_extras, uid_targets=uid_targets)
+    log(f"Restored UID cache mappings: {filter_info['uid_mappings_added']}")
     optimized_stats = pck_stats(filtered_pck)
     validate_optimized_stats(optimized_stats)
     keep_data_basenames = load_keep_data_basenames(pc_zip)

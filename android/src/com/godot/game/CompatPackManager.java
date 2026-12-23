@@ -26,6 +26,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.Enumeration;
 import java.util.HashSet;
@@ -49,6 +50,7 @@ public final class CompatPackManager {
 	public static final String PACK_KIND_OFFLINE_BOOTSTRAP = "offline-bootstrap";
 	public static final String MATCH_MODE_OFFLINE_WILDCARD = "offline-wildcard";
 	static final int MAX_MANIFEST_SCHEMA = 2;
+	static final String LEGACY_STEAM_PACK_ID = CompatPackReleaseTrust.PACK_ID + "-bionic";
 
 	private static final String PREFS_NAME = "sts2_version_manager";
 	private static final String KEY_SELECTED_COMPAT_PACK_ID = "selected_compat_pack_id";
@@ -75,23 +77,50 @@ public final class CompatPackManager {
 	}
 
 	public List<CompatPack> listInstalledPacks() {
+		return installedCatalog().packs();
+	}
+
+	record InstalledCatalog(List<CompatPack> packs, Set<String> mergedSteamTargets) {}
+
+	InstalledCatalog installedCatalog() {
 		List<CompatPack> packs = new ArrayList<>();
+		List<CompatPack> testBundle = null;
 		synchronized (PACK_STORAGE_LOCK) {
 			File[] children = getCompatPacksRootDir().listFiles(File::isDirectory);
-			if (children == null) {
-				return packs;
-			}
+			if (children == null) return new InstalledCatalog(packs, Collections.emptySet());
 			for (File child : children) {
 				try {
-					packs.addAll(readPacks(child));
+					List<CompatPack> family = readPacks(child);
+					if (LEGACY_STEAM_PACK_ID.equals(child.getName()) && !family.isEmpty()) {
+						JSONObject source = family.get(0).manifest.optJSONObject("installed_source");
+						if (source != null && "bundled_asset".equals(source.optString("kind"))) {
+							testBundle = family;
+							continue;
+						}
+					}
+					packs.addAll(family);
 				} catch (Exception ignored) {
 				}
+			}
+		}
+		// Discovery and profile migration must agree. Keep the original files for rollback,
+		// and never hide an imported pack or a target the main family cannot replace.
+		Set<String> merged = Collections.emptySet();
+		if (testBundle != null) {
+			merged = new HashSet<>();
+			for (CompatPack pack : packs) {
+				if (CompatPackReleaseTrust.PACK_ID.equals(pack.packId) && pack.supportsSteamMultiplayer()) {
+					merged.add(pack.targetId);
+				}
+			}
+			for (CompatPack pack : testBundle) {
+				if (!merged.contains(pack.targetId)) packs.add(pack);
 			}
 		}
 		packs.sort(Comparator
 			.comparing((CompatPack pack) -> pack.displayName, String.CASE_INSENSITIVE_ORDER)
 			.thenComparing(pack -> pack.targetLabel(), String.CASE_INSENSITIVE_ORDER));
-		return packs;
+		return new InstalledCatalog(packs, merged);
 	}
 
 	public CompatPack getSelectedPack() {
@@ -486,7 +515,7 @@ public final class CompatPackManager {
 					try (InputStream input = bundledAssets == null ? context.getAssets().open(COMPAT_ASSET_DIR + "/" + name) : bundledAssets.open(name)) {
 						copyStreamToFile(input, tempZip);
 					}
-					InstallResult result = installFromZipFile(tempZip, "bundled_asset", name, policy);
+					InstallResult result = installFromZipFile(tempZip, "bundled_asset", name, policy, null);
 					if (result.changed) {
 						installed++;
 					}
@@ -523,6 +552,10 @@ public final class CompatPackManager {
 	}
 
 	public CompatPack importCompatPack(Uri uri) throws Exception {
+		return importCompatPack(uri, null);
+	}
+
+	CompatPack importCompatPack(Uri uri, ZipImport.PasswordPrompt passwords) throws Exception {
 		String displayName = queryDisplayName(uri);
 		if (TextUtils.isEmpty(displayName)) {
 			displayName = "compat-pack.zip";
@@ -537,8 +570,8 @@ public final class CompatPackManager {
 				}
 				copyStreamToFile(inputStream, tempZip);
 			}
-			CompatPack installed = installFromZipFile(tempZip, "saf_zip", displayName, InstallPolicy.DEFAULT).pack;
-			new LaunchProfileManager(context).refreshAutomaticOfflineCompatSelection();
+			CompatPack installed = installFromZipFile(tempZip, "saf_zip", displayName, InstallPolicy.DEFAULT, passwords).pack;
+			refreshCompatSelections(true);
 			return installed;
 		} finally {
 			FileBrowserSupport.deleteRecursively(tempZip);
@@ -595,12 +628,13 @@ public final class CompatPackManager {
 				releaseMetadata.minLauncherVersionName, releaseMetadata.manifestSchema);
 		}
 		CompatPack installed = installFromZipFile(zipFile, "github_release", displayName,
-			new InstallPolicy(false, releaseMetadata, cancellation)).pack;
+			new InstallPolicy(false, releaseMetadata, cancellation), null).pack;
 		refreshCompatSelections(true);
 		return installed;
 	}
 
-	private InstallResult installFromZipFile(File zipFile, String sourceKind, String sourceName, InstallPolicy policy) throws Exception {
+	private InstallResult installFromZipFile(File zipFile, String sourceKind, String sourceName, InstallPolicy policy,
+			ZipImport.PasswordPrompt passwords) throws Exception {
 		CompatPackRelease release = policy.release;
 		CancellationSignal cancellation = policy.cancellation;
 		throwIfCancelled(cancellation);
@@ -615,7 +649,7 @@ public final class CompatPackManager {
 		File stagingRoot = new File(importRoot, "compat-staging-" + UUID.randomUUID());
 		FileBrowserSupport.ensureDirectory(stagingRoot);
 		try {
-			extractZipSafely(zipFile, stagingRoot, policy);
+			extractZipSafely(zipFile, stagingRoot, policy, sourceName, passwords);
 			File packRoot = release == null ? locatePackRoot(stagingRoot) : locateReleasePackRoot(stagingRoot, release.packId);
 			JSONObject manifest = new JSONObject(readTextFile(new File(packRoot, MANIFEST_FILE_NAME)));
 			String packId = sanitizeId(manifest.optString("pack_id", packRoot.getName()));
@@ -1151,9 +1185,12 @@ public final class CompatPackManager {
 		return root;
 	}
 
-	private void extractZipSafely(File zipFile, File targetRoot, InstallPolicy policy) throws IOException {
+	private void extractZipSafely(File zipFile, File targetRoot, InstallPolicy policy, String sourceName,
+			ZipImport.PasswordPrompt passwords) throws IOException {
 		boolean remote = policy.release != null;
 		Set<String> seen = new HashSet<>();
+		if (!remote && ZipImport.extractIfEncrypted(zipFile, sourceName, passwords,
+				(name, directory) -> resolveZipEntry(targetRoot, seen, false, name, directory), null, null)) return;
 		long total = 0;
 		byte[] buffer = new byte[64 * 1024];
 		try (ZipFile archive = new ZipFile(zipFile)) {
@@ -1164,22 +1201,8 @@ public final class CompatPackManager {
 			while (entries.hasMoreElements()) {
 				throwIfCancelled(policy.cancellation);
 				ZipEntry entry = entries.nextElement();
-				String name = remote ? entry.getName() : normalizeEntryName(entry.getName());
-				if (!remote && (name.isEmpty() || name.startsWith("__MACOSX/") || name.contains(":"))) {
-					continue;
-				}
-				if (entry.isDirectory() && name.endsWith("/")) {
-					name = name.substring(0, name.length() - 1);
-				}
-				File out = resolvePackPath(targetRoot, name);
-				if (!seen.add(name)) {
-					throw new IOException("Duplicate compatibility pack archive entry: " + name);
-				}
-				if (entry.isDirectory()) {
-					FileBrowserSupport.ensureDirectory(out);
-					continue;
-				}
-				FileBrowserSupport.ensureDirectory(out.getParentFile());
+				File out = resolveZipEntry(targetRoot, seen, remote, entry.getName(), entry.isDirectory());
+				if (out == null) continue;
 				boolean metadata = MANIFEST_FILE_NAME.equals(out.getName()) || CHECKSUM_FILE_NAME.equals(out.getName());
 				try (InputStream input = archive.getInputStream(entry); OutputStream output = new BufferedOutputStream(new FileOutputStream(out))) {
 					long entrySize = 0;
@@ -1196,6 +1219,20 @@ public final class CompatPackManager {
 				}
 			}
 		}
+	}
+
+	private File resolveZipEntry(File root, Set<String> seen, boolean remote, String rawName, boolean directory) throws IOException {
+		String name = remote ? rawName : normalizeEntryName(rawName);
+		if (!remote && (name.isEmpty() || name.startsWith("__MACOSX/") || name.contains(":"))) return null;
+		if (directory && name.endsWith("/")) name = name.substring(0, name.length() - 1);
+		File out = resolvePackPath(root, name);
+		if (!seen.add(name)) throw new IOException("Duplicate compatibility pack archive entry: " + name);
+		if (directory) {
+			FileBrowserSupport.ensureDirectory(out);
+			return null;
+		}
+		FileBrowserSupport.ensureDirectory(out.getParentFile());
+		return out;
 	}
 
 	private static File resolvePackPath(File root, String name) throws IOException {
@@ -1568,6 +1605,12 @@ public final class CompatPackManager {
 			this.overlayPckFile = overlayPckFile;
 			this.manifest = manifest;
 			this.ready = ready;
+		}
+
+		boolean supportsSteamMultiplayer() {
+			return ready && !targetId.isEmpty() && manifest.optInt("schema", 0) == 2
+				&& !PACK_KIND_OFFLINE_BOOTSTRAP.equals(packKind) && !MATCH_MODE_OFFLINE_WILDCARD.equals(matchMode)
+				&& Integer.valueOf(1).equals(manifest.opt("bionic_steam_api"));
 		}
 
 		public boolean isOfflineWildcard() {

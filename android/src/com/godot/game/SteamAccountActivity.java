@@ -21,6 +21,7 @@ import android.os.Looper;
 import android.text.Html;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.format.Formatter;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -35,6 +36,7 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.lifecycle.MutableLiveData;
 
 import com.godot.game.steam.auth.SteamAuthForegroundService;
 import com.godot.game.steam.auth.SteamAuthStore;
@@ -95,7 +97,8 @@ public class SteamAccountActivity extends AppCompatActivity {
 	private TextView cloudPathView;
 	private TextView cloudModeValueView;
 	private MaterialSwitch settingsSaveSwitch;
-	private View downloadSetupBlock;
+	private LinearLayout downloadSetupBlock;
+	private LinearLayout resumeDownloads;
 	private SteamDownloadProgressPanel downloadProgressPanel;
 	private MaterialCardView branchPublicCard;
 	private MaterialCardView branchBetaCard;
@@ -131,10 +134,9 @@ public class SteamAccountActivity extends AppCompatActivity {
 	private View radioBeta;
 	private View radioCustom;
 	private boolean busy;
-	private boolean downloadingPayload;
 	private int selectedTab = TAB_DOWNLOAD;
 	private int selectedBranch = BRANCH_PUBLIC;
-	private PayloadManager.ImportControl activeDownloadControl;
+	private PayloadDownload activeDownload;
 	private SteamOperationProgressDialog operationDialog;
 	private SteamAuthForegroundService.LocalBinder steamAuthBinder;
 	private boolean steamAuthServiceBound;
@@ -213,6 +215,11 @@ public class SteamAccountActivity extends AppCompatActivity {
 	@Override
 	protected void onStart() {
 		super.onStart();
+		if (PayloadDownload.running != null && activeDownload != PayloadDownload.running) {
+			observePayloadDownload(PayloadDownload.running);
+		} else if (activeDownload == null) {
+			refreshResumeDownloads();
+		}
 		// The foreground service may have completed while this Activity was stopped and unbound.
 		// Refresh persisted account/error state before attaching to any still-active transaction.
 		refreshStatusOnly();
@@ -457,26 +464,27 @@ public class SteamAccountActivity extends AppCompatActivity {
 			accountPage.setVisibility(tab == TAB_ACCOUNT ? View.VISIBLE : View.GONE);
 		}
 		refreshStatusOnly();
-		updateDownloadUiVisibility();
 	}
 
 	private void populateDownloadTab(LinearLayout root) {
-		ExtraSettingsUi.addCardSpacing(root, buildBranchSection());
-		ExtraSettingsUi.addCardSpacing(root, buildPayloadConcurrentChunksCard());
-
 		downloadSetupBlock = ExtraSettingsUi.vertical(this);
+		root.addView(downloadSetupBlock);
+		resumeDownloads = ExtraSettingsUi.vertical(this);
+		downloadSetupBlock.addView(resumeDownloads);
+		ExtraSettingsUi.addCardSpacing(downloadSetupBlock, buildBranchSection());
+		ExtraSettingsUi.addCardSpacing(downloadSetupBlock, buildPayloadConcurrentChunksCard());
 		MaterialCardView setupCard = ExtraSettingsUi.card(this);
 		LinearLayout setupContent = ExtraSettingsUi.cardContent(this, setupCard);
 		downloadButton = ExtraSettingsUi.filledButton(this, R.string.steam_payload_download_button, R.drawable.ic_download_24);
-		downloadButton.setOnClickListener(v -> startPayloadDownload());
+		downloadButton.setOnClickListener(v -> startPayloadDownload(resolvePayloadSelection()));
 		setupContent.addView(downloadButton);
-		((LinearLayout) downloadSetupBlock).addView(setupCard);
-		ExtraSettingsUi.addCardSpacing(root, downloadSetupBlock);
+		ExtraSettingsUi.addSmallSpacing(setupContent, ExtraSettingsUi.caption(this, getString(R.string.steam_payload_resume_hint)));
+		ExtraSettingsUi.addCardSpacing(downloadSetupBlock, setupCard);
 
 		downloadProgressPanel = new SteamDownloadProgressPanel(this);
 		downloadProgressPanel.setCancelListener(v -> {
-			if (activeDownloadControl != null) {
-				activeDownloadControl.cancel();
+			if (activeDownload != null) {
+				activeDownload.control.cancel();
 				downloadProgressPanel.setCancelEnabled(false);
 			}
 		});
@@ -511,7 +519,7 @@ public class SteamAccountActivity extends AppCompatActivity {
 		updatePayloadConcurrentChunksValue();
 
 		View.OnClickListener openSelector = v -> {
-			if (busy || downloadingPayload) {
+			if (busy) {
 				showMessage(getString(R.string.steam_payload_concurrent_chunks_busy));
 				return;
 			}
@@ -535,7 +543,7 @@ public class SteamAccountActivity extends AppCompatActivity {
 		new MaterialAlertDialogBuilder(this)
 			.setTitle(R.string.steam_payload_concurrent_chunks_title)
 			.setSingleChoiceItems(labels, selected, (dialog, which) -> {
-				if (busy || downloadingPayload) {
+				if (busy) {
 					dialog.dismiss();
 					showMessage(getString(R.string.steam_payload_concurrent_chunks_busy));
 					return;
@@ -1623,6 +1631,7 @@ public class SteamAccountActivity extends AppCompatActivity {
 		if (logoutButton != null) {
 			logoutButton.setEnabled(enabled);
 		}
+		updateDownloadUiVisibility();
 	}
 
 	private void recordPayloadImportResult() {
@@ -1630,83 +1639,107 @@ public class SteamAccountActivity extends AppCompatActivity {
 		setResult(RESULT_OK, new Intent());
 	}
 
-	private void startPayloadDownload() {
-        Sts2SteamPayloadDownloader.Selection selection = resolvePayloadSelection();
-        if (selection == null) return;
-		SteamAuthStore.AuthSnapshot snapshot = SteamAuthStore.readSnapshot(this);
-		if (!snapshot.refreshTokenConfigured) {
+	private String downloadLabel(Sts2SteamPayloadDownloader.Selection selection) {
+		String snapshot = selection.getSnapshotId();
+		String label = snapshot.isEmpty() ? selection.getRequestBranch() : selection.getRequestBranch() + " · Manifest " + snapshot;
+		Sts2SteamPayloadDownloader.Resume resume = selection.getResume();
+		if (resume == null) return label;
+		return label + "\n" + getString(R.string.steam_payload_saved, Formatter.formatShortFileSize(this, resume.getWrittenBytes()),
+			Formatter.formatShortFileSize(this, resume.getTotalBytes()));
+	}
+
+	private void refreshResumeDownloads() {
+		resumeDownloads.removeAllViews();
+		for (Sts2SteamPayloadDownloader.Selection selection : new Sts2SteamPayloadDownloader(this).pendingDownloads()) {
+			MaterialCardView card = ExtraSettingsUi.card(this);
+			LinearLayout content = ExtraSettingsUi.cardContent(this, card);
+			content.addView(ExtraSettingsUi.caption(this, downloadLabel(selection)));
+			MaterialButton resume = ExtraSettingsUi.filledButton(this, R.string.steam_payload_resume, R.drawable.ic_download_24);
+			resume.setOnClickListener(v -> startPayloadDownload(selection));
+			ExtraSettingsUi.addSmallSpacing(content, resume);
+			ExtraSettingsUi.addCardSpacing(resumeDownloads, card);
+		}
+	}
+
+	private void startPayloadDownload(Sts2SteamPayloadDownloader.Selection selection) {
+		if (selection == null || busy || steamAuthActive) return;
+		if (!SteamAuthStore.readSnapshot(this).refreshTokenConfigured) {
 			showMessage(getString(R.string.steam_download_login_required));
 			showLoginDialog();
 			return;
 		}
-        String branch = selection.isManifest() ? "Manifest " + selection.getManifestId() + " · " + selection.getRequestBranch() : selection.getRequestBranch();
-		if (busy || steamAuthActive) {
-			return;
+		if (PayloadDownload.running == null) {
+			PayloadDownload.running = new PayloadDownload(selection);
+			PayloadDownload.running.start(getApplicationContext());
 		}
-        cancelManifestListRequest();
+		observePayloadDownload(PayloadDownload.running);
+	}
+
+	// Keep an in-flight transfer independent of the Activity. Reopening the page observes the
+	// writer that already owns the lock rather than starting a competing download.
+	private static final class PayloadDownload {
+		private static PayloadDownload running; // Main thread only.
+		private final Sts2SteamPayloadDownloader.Selection selection;
+		private final PayloadManager.ImportControl control = new PayloadManager.ImportControl();
+		private final MutableLiveData<Sts2SteamPayloadDownloader.Progress> progress = new MutableLiveData<>();
+		private final MutableLiveData<Result> result = new MutableLiveData<>();
+		private record Result(PayloadManager.Status status, Exception error) {}
+
+		PayloadDownload(Sts2SteamPayloadDownloader.Selection selection) {
+			this.selection = selection;
+		}
+
+		void start(Context app) {
+			Handler main = new Handler(Looper.getMainLooper());
+			new Thread(() -> {
+				try {
+					PayloadManager.Status status = new Sts2SteamPayloadDownloader(app).downloadAndInstall(selection, update -> {
+						progress.postValue(update);
+						return kotlin.Unit.INSTANCE;
+					}, control);
+					main.post(() -> finish(new Result(status, null)));
+				} catch (Exception error) {
+					main.post(() -> finish(new Result(null, error)));
+				}
+			}, "sts2-steam-payload-download").start();
+		}
+
+		private void finish(Result outcome) {
+			running = null;
+			result.setValue(outcome);
+		}
+	}
+
+	private void observePayloadDownload(PayloadDownload download) {
+		cancelManifestListRequest();
 		busy = true;
-		downloadingPayload = true;
-		activeDownloadControl = new PayloadManager.ImportControl();
-		if (downloadProgressPanel != null) {
-			downloadProgressPanel.reset(branch);
-			downloadProgressPanel.setCancelEnabled(true);
-		}
-		updateDownloadUiVisibility();
-		setProgress(0, getString(R.string.steam_status_downloading_payload));
-		final PayloadManager.ImportControl control = activeDownloadControl;
-		new Thread(() -> {
-			try {
-                PayloadManager.Status status = new Sts2SteamPayloadDownloader(getApplicationContext()).downloadAndInstall(selection, progress -> {
-					runOnUiThread(() -> {
-						if (downloadProgressPanel != null) {
-							downloadProgressPanel.update(
-								progress.getPhase(),
-								progress.getPercent(),
-								progress.getMessage(),
-								progress.getDownloadedBytes(),
-								progress.getTotalBytes()
-							);
-						}
-						setProgress(progress.getPercent(), progress.getMessage());
-					});
-					return kotlin.Unit.INSTANCE;
-				}, control);
-				String result = getString(R.string.status_import_game_payload_done, status.shortVersionLabel());
-				runOnUiThread(() -> {
-					if (status.ready && !isDestroyed()) recordPayloadImportResult();
-					busy = false;
-					downloadingPayload = false;
-					activeDownloadControl = null;
-					if (downloadProgressPanel != null) {
-						downloadProgressPanel.stopAnimations();
-					}
-					updateDownloadUiVisibility();
-					setProgress(100, result);
-					refreshStatus();
-					showMessage(result);
-				});
-			} catch (Exception exception) {
-				runOnUiThread(() -> {
-					busy = false;
-					downloadingPayload = false;
-					activeDownloadControl = null;
-					if (downloadProgressPanel != null) {
-						downloadProgressPanel.stopAnimations();
-					}
-					updateDownloadUiVisibility();
-					String message;
-					if (control != null && control.isCancelled()) {
-						message = getString(R.string.steam_download_cancelled);
-					} else {
-						message = formatOperationError(exception);
-					}
-					refreshStatusOnly();
-					showMessage(control != null && control.isCancelled()
-						? message
-						: getString(R.string.error_operation_failed) + ": " + message);
-				});
+		activeDownload = download;
+		downloadProgressPanel.reset(downloadLabel(download.selection));
+		downloadProgressPanel.setCancelEnabled(!download.control.isCancelled());
+		updateAuthActionButtons();
+		download.progress.observe(this, progress -> {
+			if (activeDownload != download) return;
+			downloadProgressPanel.update(progress.getPhase(), progress.getPercent(), progress.getMessage(),
+				progress.getDownloadedBytes(), progress.getTotalBytes());
+		});
+		download.result.observe(this, result -> {
+			download.progress.removeObservers(this);
+			download.result.removeObservers(this);
+			if (activeDownload != download) return;
+			busy = false;
+			activeDownload = null;
+			downloadProgressPanel.stopAnimations();
+			refreshResumeDownloads();
+			refreshStatusOnly();
+			if (result.status() != null) {
+				if (result.status().ready) recordPayloadImportResult();
+				showMessage(getString(R.string.status_import_game_payload_done, result.status().shortVersionLabel()));
+			} else if (download.control.isCancelled()) {
+				showMessage(getString(R.string.steam_download_cancelled));
+			} else {
+				showMessage(getString(R.string.error_operation_failed) + ": " + formatOperationError(result.error()));
 			}
-		}, "sts2-steam-payload-download").start();
+		});
 	}
 
 	private String resolveSelectedBranch() {
@@ -1721,11 +1754,14 @@ public class SteamAccountActivity extends AppCompatActivity {
 	}
 
 	private void updateDownloadUiVisibility() {
+		if (resumeDownloads != null) {
+			setDownloadInputsEnabled(resumeDownloads, !busy && !steamAuthActive);
+		}
 		if (downloadSetupBlock != null) {
-			downloadSetupBlock.setVisibility(downloadingPayload ? View.GONE : View.VISIBLE);
+			downloadSetupBlock.setVisibility(activeDownload != null ? View.GONE : View.VISIBLE);
 		}
 		if (downloadProgressPanel != null) {
-			downloadProgressPanel.getView().setVisibility(downloadingPayload ? View.VISIBLE : View.GONE);
+			downloadProgressPanel.getView().setVisibility(activeDownload != null ? View.VISIBLE : View.GONE);
 		}
 		if (downloadButton != null) {
 			downloadButton.setEnabled(!busy && !steamAuthActive);
@@ -1737,7 +1773,7 @@ public class SteamAccountActivity extends AppCompatActivity {
 		}
 		if (payloadConcurrentChunksCard != null) {
 			// Keep the card clickable while busy so the user receives an explanation.
-			payloadConcurrentChunksCard.setAlpha(busy || downloadingPayload ? 0.72f : 1f);
+			payloadConcurrentChunksCard.setAlpha(busy ? 0.72f : 1f);
 		}
         if (branchCustomDetails != null) {
             setDownloadInputsEnabled(branchCustomDetails, !busy && !steamAuthActive);
@@ -2025,7 +2061,7 @@ public class SteamAccountActivity extends AppCompatActivity {
 	}
 
 	private void showOperationDialog(String message) {
-		if (downloadingPayload) {
+		if (activeDownload != null) {
 			return;
 		}
 		dismissOperationDialog();

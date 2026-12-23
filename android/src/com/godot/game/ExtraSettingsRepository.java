@@ -47,12 +47,31 @@ public final class ExtraSettingsRepository {
 	public static final int SETTINGS_SCHEMA_VERSION = 6;
 	public static final String KEY_ANDROID_COMPAT_PACK_ENABLED = "android_compat_pack_enabled";
 	public static final String KEY_LOG_LEVEL = "log_level";
-	public static final String KEY_PERFORMANCE_OVERLAY_ENABLED = "android_performance_overlay_enabled";
+	public static final String KEY_PERFORMANCE_OVERLAY_MODE = "android_performance_overlay_mode";
+	static final String LEGACY_KEY_PERFORMANCE_OVERLAY_ENABLED = "android_performance_overlay_enabled";
+	public static final String PERFORMANCE_OVERLAY_OFF = "off";
+	public static final String PERFORMANCE_OVERLAY_MINIMAL = "minimal";
+	public static final String PERFORMANCE_OVERLAY_COMPACT = "compact";
+	public static final String PERFORMANCE_OVERLAY_FULL = "full";
 	public static final String KEY_DISPLAY_REFRESH_RATE_MODE = "android_display_refresh_rate_mode";
 	public static final String DISPLAY_REFRESH_RATE_HIGH = "high";
 	public static final String DISPLAY_REFRESH_RATE_60HZ = "60hz";
 	public static final String DISPLAY_REFRESH_RATE_SYSTEM = "system";
 	public static final String KEY_SCREEN_ROTATION_MODE = "android_screen_rotation_mode";
+	public static final String KEY_COMBAT_RENDER_SCALE_ENABLED = "android_combat_render_scale_enabled";
+	public static final String KEY_COMBAT_RENDER_SCALE_PERCENT = "android_combat_render_scale_percent";
+	public static final int DEFAULT_COMBAT_RENDER_SCALE_PERCENT = 80;
+	public static final int MIN_COMBAT_RENDER_SCALE_PERCENT = 50;
+	public static final int MAX_COMBAT_RENDER_SCALE_PERCENT = 100;
+	static final String KEY_LOW_LEVEL_OPTIMIZATION_ENABLED = "android_low_level_optimization_enabled";
+	static final String KEY_OPTIMIZATION_GLES_ENABLED = "android_optimization_gles_enabled";
+	static final String KEY_OPTIMIZATION_COMBAT_CODE_ENABLED = "android_optimization_combat_code_enabled";
+	static final String KEY_OPTIMIZATION_VFX_ENABLED = "android_optimization_vfx_enabled";
+	static final String KEY_OPTIMIZATION_LEARNING_ENABLED = "android_optimization_learning_enabled";
+	private static final String[] OPTIMIZATION_DETAIL_KEYS = {
+		KEY_OPTIMIZATION_GLES_ENABLED, KEY_OPTIMIZATION_COMBAT_CODE_ENABLED,
+		KEY_OPTIMIZATION_VFX_ENABLED, KEY_OPTIMIZATION_LEARNING_ENABLED
+	};
 	public static final String KEY_IN_GAME_OVERLAY_ENABLED = "android_in_game_overlay_enabled";
 	public static final String KEY_FLOATING_MOUSE_ENABLED = "android_floating_mouse_enabled";
 	public static final String KEY_BUILTIN_FULL_KEYBOARD = "android_builtin_full_keyboard";
@@ -175,13 +194,16 @@ public final class ExtraSettingsRepository {
 		settings.put("aspect_ratio", "auto");
 		settings.put("target_display", -1);
 		settings.put("resize_windows", true);
-		settings.put("fps_limit", 60);
+		settings.put("fps_limit", getDefaultFpsLimit());
 		settings.put("msaa", 0);
 		settings.put("shader_compatibility_mode", false);
 		settings.put("vsync", "off");
 		putVector(settings, "window_position", -1, -1);
 		putVector(settings, "window_size", 1920, 1080);
 		putVector(settings, "fullscreen_render_size", 0, 0);
+		settings.put(KEY_COMBAT_RENDER_SCALE_ENABLED, false);
+		settings.put(KEY_COMBAT_RENDER_SCALE_PERCENT, DEFAULT_COMBAT_RENDER_SCALE_PERCENT);
+		ensureOptimizationDefaults(settings);
 		settings.put("preload_enabled", true);
 		settings.put("preload_render_warmup_enabled", false);
 		settings.put("preload_startup_common_enabled", true);
@@ -195,7 +217,7 @@ public final class ExtraSettingsRepository {
 		settings.put("preload_combat_animation_warmup_mode", "off");
 		settings.put("preload_combat_animation_warmup_frames", 1);
 		settings.put("preload_combat_hit_effect_warmup_enabled", false);
-		settings.put("preload_combat_code_enabled", false);
+		settings.put("preload_combat_code_enabled", true);
 		settings.put("preload_shader_mode", "off");
 		settings.put("preload_runtime_enabled", true);
 		settings.put("preload_protect_warm_cache_enabled", true);
@@ -217,7 +239,7 @@ public final class ExtraSettingsRepository {
 		settings.put("lan_compatibility_mod_names", new JSONArray());
 		settings.put("audio_compatibility_mode", false);
 		settings.put(KEY_LOG_LEVEL, getStoredLogLevel());
-		settings.put(KEY_PERFORMANCE_OVERLAY_ENABLED, isStoredPerformanceOverlayEnabled());
+		settings.put(KEY_PERFORMANCE_OVERLAY_MODE, ExtraSettingsPreferences.getPerformanceOverlayMode(context));
 		settings.put(KEY_DISPLAY_REFRESH_RATE_MODE, getStoredDisplayRefreshRateMode());
 		settings.put("android_volume_up_soft_keyboard", false);
 		settings.put("android_flip_screen_180", false);
@@ -247,6 +269,7 @@ public final class ExtraSettingsRepository {
 		changed |= putIfMissing(settings, "schema_version", SETTINGS_SCHEMA_VERSION);
 		changed |= putIfMissing(settings, "aspect_ratio", "auto");
 		changed |= putIfMissing(settings, "shader_compatibility_mode", false);
+		changed |= ensureOptimizationDefaults(settings);
 		changed |= putIfMissing(settings, "preload_enabled", true);
 		changed |= putIfMissing(settings, "preload_render_warmup_enabled", false);
 		changed |= putIfMissing(settings, "preload_startup_common_enabled", true);
@@ -260,7 +283,7 @@ public final class ExtraSettingsRepository {
 		changed |= putIfMissing(settings, "preload_combat_animation_warmup_mode", "off");
 		changed |= putIfMissing(settings, "preload_combat_animation_warmup_frames", 1);
 		changed |= putIfMissing(settings, "preload_combat_hit_effect_warmup_enabled", false);
-		changed |= putIfMissing(settings, "preload_combat_code_enabled", false);
+		changed |= putIfMissing(settings, "preload_combat_code_enabled", true);
 		changed |= putIfMissing(settings, "preload_shader_mode", "off");
 		changed |= putIfMissing(settings, "preload_runtime_enabled", true);
 		changed |= putIfMissing(settings, "preload_protect_warm_cache_enabled", true);
@@ -268,6 +291,9 @@ public final class ExtraSettingsRepository {
 		changed |= putIfMissing(settings, "preload_learned_assets_enabled", true);
 		changed |= putIfMissing(settings, KEY_ANDROID_COMPAT_PACK_ENABLED, true);
 		changed |= putIfMissing(settings, "fullscreen_render_size", vector(0, 0));
+		changed |= putIfMissing(settings, KEY_COMBAT_RENDER_SCALE_ENABLED, false);
+		changed |= putIfMissing(settings, KEY_COMBAT_RENDER_SCALE_PERCENT, DEFAULT_COMBAT_RENDER_SCALE_PERCENT);
+		changed |= normalizeExistingCombatRenderScalePercent(settings);
 		changed |= putIfMissing(settings, "global_scale", 1.0f);
 		changed |= putIfMissing(settings, "ui_font_scale_percent", 100);
 		changed |= putIfMissing(settings, "show_more_hand_card_text", true);
@@ -285,7 +311,6 @@ public final class ExtraSettingsRepository {
 		changed |= putIfMissing(settings, "audio_compatibility_mode", false);
 		changed |= putIfMissing(settings, KEY_LOG_LEVEL, getStoredLogLevel());
 		changed |= normalizeExistingLogLevel(settings);
-		changed |= putIfMissing(settings, KEY_PERFORMANCE_OVERLAY_ENABLED, isStoredPerformanceOverlayEnabled());
 		changed |= syncExistingPerformanceOverlaySetting(settings);
 		changed |= syncExistingDisplayRefreshRateSetting(settings);
 		changed |= putIfMissing(settings, "android_volume_up_soft_keyboard", false);
@@ -432,29 +457,42 @@ public final class ExtraSettingsRepository {
 		saveSetting(settings -> settings.put(KEY_LOG_LEVEL, normalized));
 	}
 
-	public boolean isPerformanceOverlayEnabled(JSONObject settings) {
-		if (settings != null && settings.has(KEY_PERFORMANCE_OVERLAY_ENABLED)) {
-			boolean enabled = settings.optBoolean(KEY_PERFORMANCE_OVERLAY_ENABLED, false);
-			ExtraSettingsPreferences.setPerformanceOverlayEnabled(context, enabled);
-			return enabled;
+	public String getPerformanceOverlayMode(JSONObject settings) {
+		if (settings != null) {
+			if (settings.has(KEY_PERFORMANCE_OVERLAY_MODE)) {
+				return normalizePerformanceOverlayMode(settings.optString(KEY_PERFORMANCE_OVERLAY_MODE, null));
+			}
+			if (settings.has(LEGACY_KEY_PERFORMANCE_OVERLAY_ENABLED)) {
+				return legacyPerformanceOverlayMode(settings.optBoolean(LEGACY_KEY_PERFORMANCE_OVERLAY_ENABLED, false));
+			}
 		}
-		return isStoredPerformanceOverlayEnabled();
+		return ExtraSettingsPreferences.getPerformanceOverlayMode(context);
 	}
 
-	public boolean isPerformanceOverlayEnabledForLaunch() {
-		boolean enabled = isStoredPerformanceOverlayEnabled();
+	public String getPerformanceOverlayModeForLaunch() {
 		try {
-			JSONObject settings = loadSettingsJson();
-			enabled = settings.optBoolean(KEY_PERFORMANCE_OVERLAY_ENABLED, enabled);
+			return getPerformanceOverlayMode(loadSettingsJson());
 		} catch (Exception ignored) {
+			return ExtraSettingsPreferences.getPerformanceOverlayMode(context);
 		}
-		ExtraSettingsPreferences.setPerformanceOverlayEnabled(context, enabled);
-		return enabled;
 	}
 
-	public void savePerformanceOverlayEnabled(boolean enabled) throws Exception {
-		ExtraSettingsPreferences.setPerformanceOverlayEnabled(context, enabled);
-		saveSetting(settings -> settings.put(KEY_PERFORMANCE_OVERLAY_ENABLED, enabled));
+	public void savePerformanceOverlayMode(String value) throws Exception {
+		String mode = normalizePerformanceOverlayMode(value);
+		saveSetting(settings -> settings.put(KEY_PERFORMANCE_OVERLAY_MODE, mode));
+		ExtraSettingsPreferences.setPerformanceOverlayMode(context, mode);
+	}
+
+	public static String normalizePerformanceOverlayMode(String value) {
+		if (PERFORMANCE_OVERLAY_MINIMAL.equals(value) || PERFORMANCE_OVERLAY_COMPACT.equals(value)
+				|| PERFORMANCE_OVERLAY_FULL.equals(value)) {
+			return value;
+		}
+		return PERFORMANCE_OVERLAY_OFF;
+	}
+
+	static String legacyPerformanceOverlayMode(boolean enabled) {
+		return enabled ? PERFORMANCE_OVERLAY_FULL : PERFORMANCE_OVERLAY_OFF;
 	}
 
 	public String getDisplayRefreshRateMode(JSONObject settings) {
@@ -550,22 +588,18 @@ public final class ExtraSettingsRepository {
 		return normalizeLogLevel(ExtraSettingsPreferences.getLogLevel(context, LOG_LEVEL_INFO));
 	}
 
-	private boolean isStoredPerformanceOverlayEnabled() {
-		return ExtraSettingsPreferences.isPerformanceOverlayEnabled(context);
-	}
-
 	private String getStoredDisplayRefreshRateMode() {
 		return normalizeDisplayRefreshRateMode(ExtraSettingsPreferences.getDisplayRefreshRateMode(context));
 	}
 
 	private boolean syncExistingPerformanceOverlaySetting(JSONObject settings) throws JSONException {
-		boolean enabled = settings.optBoolean(KEY_PERFORMANCE_OVERLAY_ENABLED, isStoredPerformanceOverlayEnabled());
-		ExtraSettingsPreferences.setPerformanceOverlayEnabled(context, enabled);
-		if (settings.has(KEY_PERFORMANCE_OVERLAY_ENABLED)) {
-			return false;
+		String mode = getPerformanceOverlayMode(settings);
+		ExtraSettingsPreferences.setPerformanceOverlayMode(context, mode);
+		boolean changed = !mode.equals(settings.opt(KEY_PERFORMANCE_OVERLAY_MODE));
+		if (changed) {
+			settings.put(KEY_PERFORMANCE_OVERLAY_MODE, mode);
 		}
-		settings.put(KEY_PERFORMANCE_OVERLAY_ENABLED, enabled);
-		return true;
+		return settings.remove(LEGACY_KEY_PERFORMANCE_OVERLAY_ENABLED) != null || changed;
 	}
 
 	private boolean syncExistingDisplayRefreshRateSetting(JSONObject settings) throws JSONException {
@@ -604,6 +638,50 @@ public final class ExtraSettingsRepository {
 		applyOperationPreset(OPERATION_PRESET_TOUCH);
 	}
 
+	public int getDefaultFpsLimit() {
+		return HighRefreshRateController.supportsHighRefreshRate(context) ? 120 : 60;
+	}
+
+	public static int normalizeCombatRenderScalePercent(int percent) {
+		return Math.max(MIN_COMBAT_RENDER_SCALE_PERCENT, Math.min(MAX_COMBAT_RENDER_SCALE_PERCENT, percent));
+	}
+
+	public static int getCombatRenderScalePercent(JSONObject settings) {
+		if (settings == null || !settings.has(KEY_COMBAT_RENDER_SCALE_PERCENT)) {
+			return DEFAULT_COMBAT_RENDER_SCALE_PERCENT;
+		}
+		return normalizeCombatRenderScalePercent(settings.optInt(KEY_COMBAT_RENDER_SCALE_PERCENT, DEFAULT_COMBAT_RENDER_SCALE_PERCENT));
+	}
+
+	private static boolean normalizeExistingCombatRenderScalePercent(JSONObject settings) throws JSONException {
+		if (!settings.has(KEY_COMBAT_RENDER_SCALE_PERCENT)) {
+			return false;
+		}
+		int raw = settings.optInt(KEY_COMBAT_RENDER_SCALE_PERCENT, DEFAULT_COMBAT_RENDER_SCALE_PERCENT);
+		int normalized = normalizeCombatRenderScalePercent(raw);
+		if (raw != normalized) {
+			settings.put(KEY_COMBAT_RENDER_SCALE_PERCENT, normalized);
+			return true;
+		}
+		return false;
+	}
+
+	private boolean ensureOptimizationDefaults(JSONObject settings) throws JSONException {
+		boolean changed = putIfMissing(settings, KEY_LOW_LEVEL_OPTIMIZATION_ENABLED, true);
+		for (String key : OPTIMIZATION_DETAIL_KEYS) {
+			changed |= putIfMissing(settings, key, true);
+		}
+		return changed;
+	}
+
+	public void resetOptimizationDefaults() throws Exception {
+		saveSetting(settings -> {
+			for (String key : OPTIMIZATION_DETAIL_KEYS) {
+				settings.put(key, true);
+			}
+		});
+	}
+
 	public void resetPreloadAdvancedDefaults() throws Exception {
 		saveSetting(settings -> {
 			settings.put("preload_render_warmup_enabled", false);
@@ -618,7 +696,7 @@ public final class ExtraSettingsRepository {
 			settings.put("preload_combat_animation_warmup_mode", "off");
 			settings.put("preload_combat_animation_warmup_frames", 1);
 			settings.put("preload_combat_hit_effect_warmup_enabled", false);
-			settings.put("preload_combat_code_enabled", false);
+			settings.put("preload_combat_code_enabled", true);
 			settings.put("preload_shader_mode", "off");
 			settings.put("preload_runtime_enabled", true);
 			settings.put("preload_protect_warm_cache_enabled", true);
@@ -698,11 +776,20 @@ public final class ExtraSettingsRepository {
 		}
 	}
 
-	public void importSaveZip(Uri inputUri) throws Exception {
+	void importSaveZip(Uri inputUri, ZipImport.PasswordPrompt passwords) throws Exception {
 		File saveRoot = getAccountRootDir();
-		deleteRecursively(saveRoot);
-		ensureDirectory(saveRoot);
-		unzipIntoDirectory(inputUri, saveRoot);
+		// Neither temporary directory may be discovered as a global save account.
+		File staging = new File(context.getFilesDir(), ".save-import-" + UUID.randomUUID());
+		File rollback = new File(context.getFilesDir(), ".save-rollback-" + UUID.randomUUID());
+		try {
+			if (!unzipIntoDirectory(inputUri, staging, queryDisplayName(inputUri), passwords)) {
+				throw new IOException(context.getString(R.string.save_zip_empty));
+			}
+			ensureDirectory(saveRoot.getParentFile());
+			LocalSaveSnapshotManager.installRestoredSaves(staging, saveRoot, rollback);
+		} finally {
+			deleteRecursively(staging);
+		}
 	}
 
 	public void exportFullDataBackupZip(Uri outputUri) throws Exception {
@@ -717,11 +804,15 @@ public final class ExtraSettingsRepository {
 	}
 
 	public void importFullDataBackupZip(Uri inputUri) throws Exception {
+		importFullDataBackupZip(inputUri, null);
+	}
+
+	void importFullDataBackupZip(Uri inputUri, ZipImport.PasswordPrompt passwords) throws Exception {
 		File tempRoot = createFullDataRestoreTempRoot();
 		deleteRecursively(tempRoot);
 		ensureDirectory(tempRoot);
 		try {
-			unzipIntoDirectory(inputUri, tempRoot);
+			unzipIntoDirectory(inputUri, tempRoot, queryDisplayName(inputUri), passwords);
 			File restoredDataRoot = new File(tempRoot, "data");
 			if (restoredDataRoot.isDirectory()) {
 				File dataRoot = context.getDataDir();
@@ -775,7 +866,7 @@ public final class ExtraSettingsRepository {
 		}
 	}
 
-	public PreparedModImport prepareModImport(Uri inputUri) throws Exception {
+	PreparedModImport prepareModImport(Uri inputUri, ZipImport.PasswordPrompt passwords) throws Exception {
 		File stagingRoot = createModImportTempRoot();
 		deleteRecursively(stagingRoot);
 		ensureDirectory(stagingRoot);
@@ -786,7 +877,7 @@ public final class ExtraSettingsRepository {
 			boolean shouldUnzip = lowerName.endsWith(".zip") || isZipUri(inputUri);
 			boolean fullPackage = shouldUnzip;
 			if (shouldUnzip) {
-				unzipIntoDirectory(inputUri, stagingRoot);
+				unzipIntoDirectory(inputUri, stagingRoot, displayName, passwords);
 			} else {
 				File archiveSource = new File(stagingRoot.getParentFile(), stagingRoot.getName() + "-source-" + normalizedName);
 				try {
@@ -880,11 +971,13 @@ public final class ExtraSettingsRepository {
 			maintainMods(preparedImport.modsRoot, false);
 			File installRoot = getWorkshopItemInstallDir(rawGroupName, publishedFileId, workshopBranch);
 			String prefix = requireModRelativePath(preparedImport.modsRoot, installRoot);
-			List<ModImportConflict> idConflicts = replaceExistingConflicts ? findCurrentWorkshopImportConflicts(preparedImport, rawGroupName, publishedFileId, workshopBranch) : Collections.emptyList();
+			// Unlike the confirmation dialog, history needs the old manifests inside the item too.
+			List<ModEntry> replaced = replaceExistingConflicts ? conflictEntries(findCurrentImportConflicts(preparedImport))
+				: listInstalledModManifestsUnder(installRoot);
 			transaction = new ModInstallStore(context.getFilesDir(), preparedImport.modsRoot).beginInstall(
 				preparedImport.stagingRoot, prefix,
 				toInstallModules(preparedImport.stagingRoot, preparedImport.incomingEntries, prefix),
-				toInstallModules(preparedImport.modsRoot, conflictEntries(idConflicts), ""), true, false, true);
+				toInstallModules(preparedImport.modsRoot, replaced, ""), true, false, true);
 			JSONObject settings = loadSettingsJson();
 			ensureModSettings(settings).put("mods_enabled", true);
 			saveSettingsJson(settings);
@@ -1770,6 +1863,51 @@ public final class ExtraSettingsRepository {
 		}
 	}
 
+	/** Worker-only metadata snapshot. Old Workshop records identify the source, not the first install. */
+	Map<ModEntry, ModInstallStore.History> loadModHistoryForDisplay(List<ModEntry> entries) throws IOException {
+		if (entries.isEmpty()) return Collections.emptyMap();
+		File root = getModsRootDir();
+		String prefix = root.getAbsolutePath() + File.separator;
+		Map<String, ModInstallStore.History> receipts = new ModInstallStore(context.getFilesDir(), root).readHistory();
+		Map<String, SteamWorkshopLibrary.Entry> legacy = null;
+		Map<ModEntry, ModInstallStore.History> result = new LinkedHashMap<>();
+		for (ModEntry entry : entries) {
+			if (!entry.manifestFile.getAbsolutePath().startsWith(prefix)) continue;
+			ModInstallStore.History history = receipts.get(ModInstallStore.Module.key(entry.modId, entry.relativePath));
+			String path = entry.relativePath;
+			int parent = path.lastIndexOf('/');
+			if (parent > 0 && (history == null || history.workshopId == null)) {
+				if (legacy == null) legacy = workshopRootsForDisplay(root);
+				for (int end = parent; end > 0 && !legacy.isEmpty(); end = path.lastIndexOf('/', end - 1)) {
+					String directory = path.substring(0, end);
+					if (!legacy.containsKey(directory)) continue;
+					SteamWorkshopLibrary.Entry item = legacy.get(directory);
+					if (item != null && (item.importedModIds.isEmpty() || item.importedModIds.contains(entry.modId))) {
+						history = new ModInstallStore.History(0, history == null ? 0 : history.updatedAtMs, item.publishedFileId);
+					}
+					break;
+				}
+			}
+			if (history != null) result.put(entry, history);
+		}
+		return result;
+	}
+
+	private Map<String, SteamWorkshopLibrary.Entry> workshopRootsForDisplay(File root) {
+		SteamWorkshopLibrary library = new SteamWorkshopLibrary(context);
+		SteamWorkshopLibrary.Scope scope = library.getCurrentScope();
+		if (!root.equals(scope.rootDir)) return Collections.emptyMap();
+		Map<String, SteamWorkshopLibrary.Entry> roots = new LinkedHashMap<>();
+		for (SteamWorkshopLibrary.Entry item : library.listEntries()) {
+			if (!scope.key.equals(item.scopeKey) || item.installedRelativePath.isEmpty()) continue;
+			String path = item.installedRelativePath;
+			// Never guess between two different items claiming the same directory.
+			if (!roots.containsKey(path)) roots.put(path, item);
+			else if (roots.get(path) != null && !roots.get(path).publishedFileId.equals(item.publishedFileId)) roots.put(path, null);
+		}
+		return roots;
+	}
+
 	private List<ModEntry> scanInstalledManifests(File root, File directory) {
 		try {
 			return scanManifests(root, directory, ScanMode.INSTALLED);
@@ -2640,13 +2778,11 @@ public final class ExtraSettingsRepository {
 		ArchiveExtractor.extract(sourceFile, targetDirectory, null, null);
 	}
 
-	private void unzipIntoDirectory(Uri uri, File targetDirectory) throws Exception {
+	private boolean unzipIntoDirectory(Uri uri, File targetDirectory, String displayName, ZipImport.PasswordPrompt passwords) throws IOException {
 		ensureDirectory(targetDirectory);
-		try (InputStream rawStream = context.getContentResolver().openInputStream(uri);
-			 BufferedInputStream bufferedInputStream = new BufferedInputStream(requireNonNull(rawStream));
-			 ZipInputStream zipInputStream = new ZipInputStream(bufferedInputStream)) {
-			unzipStreamIntoDirectory(zipInputStream, targetDirectory);
-		}
+		String root = targetDirectory.getCanonicalPath();
+		return ZipImport.extractStream(() -> requireNonNull(context.getContentResolver().openInputStream(uri)),
+			displayName, passwords, targetDirectory, (name, directory) -> resolveZipEntry(targetDirectory, root, name, directory));
 	}
 
 	private void unzipFileIntoDirectory(File sourceFile, File targetDirectory) throws Exception {
@@ -2654,39 +2790,34 @@ public final class ExtraSettingsRepository {
 		try (InputStream rawStream = new FileInputStream(sourceFile);
 			 BufferedInputStream bufferedInputStream = new BufferedInputStream(rawStream);
 			 ZipInputStream zipInputStream = new ZipInputStream(bufferedInputStream)) {
-			unzipStreamIntoDirectory(zipInputStream, targetDirectory);
+			String root = targetDirectory.getCanonicalPath();
+			ZipEntry entry;
+			while ((entry = zipInputStream.getNextEntry()) != null) {
+				File outputFile = resolveZipEntry(targetDirectory, root, entry.getName(), entry.isDirectory());
+				if (outputFile != null) {
+					try (OutputStream outputStream = new BufferedOutputStream(new FileOutputStream(outputFile))) {
+						copyStream(zipInputStream, outputStream);
+					}
+				}
+				zipInputStream.closeEntry();
+			}
 		}
 	}
 
-	private void unzipStreamIntoDirectory(ZipInputStream zipInputStream, File targetDirectory) throws Exception {
-		ZipEntry entry;
-		while ((entry = zipInputStream.getNextEntry()) != null) {
-			String entryName = entry.getName().replace('\\', '/');
-			if (entryName.startsWith("__MACOSX/") || entryName.contains("../")) {
-				zipInputStream.closeEntry();
-				continue;
-			}
-			File outputFile = new File(targetDirectory, entryName);
-			String targetRootPath = targetDirectory.getCanonicalPath();
-			String outputPath = outputFile.getCanonicalPath();
-			if (!outputPath.equals(targetRootPath) && !outputPath.startsWith(targetRootPath + File.separator)) {
-				zipInputStream.closeEntry();
-				throw new IOException("Blocked invalid zip entry: " + entryName);
-			}
-			if (entry.isDirectory()) {
-				ensureDirectory(outputFile);
-				zipInputStream.closeEntry();
-				continue;
-			}
-			File parent = outputFile.getParentFile();
-			if (parent != null) {
-				ensureDirectory(parent);
-			}
-			try (OutputStream outputStream = new BufferedOutputStream(new FileOutputStream(outputFile))) {
-				copyStream(zipInputStream, outputStream);
-			}
-			zipInputStream.closeEntry();
+	private File resolveZipEntry(File targetDirectory, String root, String name, boolean directory) throws IOException {
+		String entryName = name.replace('\\', '/');
+		if (entryName.startsWith("__MACOSX/") || "__MACOSX".equals(entryName) || entryName.contains("../")) return null;
+		File outputFile = new File(targetDirectory, entryName);
+		String outputPath = outputFile.getCanonicalPath();
+		if (!outputPath.equals(root) && !outputPath.startsWith(root + File.separator)) {
+			throw new IOException("Blocked invalid zip entry: " + entryName);
 		}
+		if (directory) {
+			ensureDirectory(outputFile);
+			return null;
+		}
+		ensureDirectory(outputFile.getParentFile());
+		return outputFile;
 	}
 
 	private void copyUriToFile(Uri uri, File destinationFile) throws Exception {
@@ -2839,7 +2970,7 @@ public final class ExtraSettingsRepository {
 			return false;
 		}
 		String name = file.getName();
-		return ".chunks".equals(name) || "metadata.json".equals(name) || "download.log".equals(name);
+		return ".chunks".equals(name) || ".download_identity".equals(name) || "metadata.json".equals(name) || "download.log".equals(name);
 	}
 
 	private void validateRestoredDataRoot(File restoredDataRoot) throws IOException {

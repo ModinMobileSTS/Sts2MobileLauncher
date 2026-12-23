@@ -18,6 +18,7 @@ public class Sts2Application extends Application {
 	public void onCreate() {
 		super.onCreate();
 		AndroidRuntimeEnvironment.configure(this, "Sts2Application");
+		ExtraSettingsPreferences.migrateLegacySteamApproval(this);
 		Sts2LogcatCollector.start(this);
 
 		CaocConfig.Builder.create()

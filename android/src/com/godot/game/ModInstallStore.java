@@ -67,7 +67,23 @@ final class ModInstallStore {
 			this.primaryPaths = Collections.unmodifiableList(new ArrayList<>(paths));
 		}
 
-		String key() { return id + '\u0000' + manifestPath; }
+		String key() { return key(id, manifestPath); }
+
+		static String key(String id, String manifestPath) { return id + '\u0000' + manifestPath; }
+	}
+
+	static final class History {
+		// Zero means no such event was recorded. Never backfill from file or Steam timestamps.
+		final long installedAtMs;
+		final long updatedAtMs;
+		// Empty for a known local install; null for patches over an older, unlabelled receipt.
+		final String workshopId;
+
+		History(long installedAtMs, long updatedAtMs, String workshopId) {
+			this.installedAtMs = installedAtMs;
+			this.updatedAtMs = updatedAtMs;
+			this.workshopId = workshopId;
+		}
 	}
 
 	static final class Review {
@@ -186,6 +202,14 @@ final class ModInstallStore {
 		}
 	}
 
+	/** One worker read for the whole display generation; never publish a pending transaction. */
+	Map<String, History> readHistory() throws IOException {
+		try (Lease ignored = lock()) {
+			if (exists(journal)) return Collections.emptyMap();
+			return readState(index).history;
+		}
+	}
+
 	void recover() throws IOException {
 		recover(null);
 	}
@@ -288,6 +312,13 @@ final class ModInstallStore {
 	private static final class State {
 		final LinkedHashMap<String, Module> modules = new LinkedHashMap<>();
 		final LinkedHashMap<String, Entry> files = new LinkedHashMap<>();
+		final Map<String, History> history = new LinkedHashMap<>();
+
+		boolean ownsManifest(String key) {
+			Module module = modules.get(key);
+			Entry file = module == null ? null : files.get(module.manifestPath);
+			return file != null && file.owners.contains(key);
+		}
 	}
 
 	private static final class Plan {
@@ -317,6 +348,8 @@ final class ModInstallStore {
 		LinkedHashSet<String> legacyPrimary = new LinkedHashSet<>();
 		for (Module module : replaced) {
 			validateModule(module);
+			// Same-item manifests identify upgrades, not extra files to delete or warn about.
+			if (!removal && wholeDirectory && under(module.manifestPath, prefix)) continue;
 			selected.add(module.key());
 			if (!old.modules.containsKey(module.key())) {
 				plan.untracked.add(module.id);
@@ -366,10 +399,12 @@ final class ModInstallStore {
 				if (!safe && !(wholeDirectory && under(name, prefix))) plan.conflicts.add(name);
 			}
 		}
+		Set<String> changedOwners = new LinkedHashSet<>();
 		for (Map.Entry<String, Entry> item : old.files.entrySet()) {
 			String name = item.getKey();
 			Entry entry = item.getValue();
 			if (wholeDirectory && under(name, prefix)) {
+				if (!removal && !plan.incoming.containsKey(name)) changedOwners.addAll(entry.owners);
 				if (removal) {
 					File live = target(name);
 					if (exists(live)) {
@@ -403,6 +438,7 @@ final class ModInstallStore {
 						plan.preserved.add(name);
 						plan.backupModified.add(name);
 					}
+					if (!removal) changedOwners.addAll(entry.owners);
 					plan.delete.add(name);
 					plan.next.files.remove(name);
 				}
@@ -425,16 +461,58 @@ final class ModInstallStore {
 			LinkedHashSet<String> owners = owners(name, incoming);
 			Entry previous = old.files.get(name);
 			Entry updated = fingerprint(item.getValue(), owners);
+			boolean sameBytes = previous != null && previous.length == updated.length && previous.sha256.equals(updated.sha256);
 			if (previous != null && !(wholeDirectory && under(name, prefix)) && (owners.isEmpty()
-				|| (!Collections.disjoint(previous.owners, owners)
-					&& previous.length == updated.length && previous.sha256.equals(updated.sha256)))) {
+				|| (!Collections.disjoint(previous.owners, owners) && sameBytes))) {
 				LinkedHashSet<String> retained = new LinkedHashSet<>(previous.owners);
 				if (!owners.isEmpty()) retained.removeAll(selected);
 				owners.addAll(retained);
 			}
+			if (!sameBytes) changedOwners.addAll(owners);
 			if (!owners.isEmpty()) plan.next.files.put(name, new Entry(updated.length, updated.sha256, owners));
 		}
+		if (!removal) recordHistory(old, plan, incoming, replaced, full, changedOwners);
 		return plan;
+	}
+
+	private void recordHistory(State old, Plan plan, List<Module> incoming, List<Module> replaced,
+		boolean full, Set<String> changedOwners) throws IOException {
+		long now = System.currentTimeMillis();
+		if (incoming.isEmpty()) {
+			// A standalone DLL/PCK patch has no incoming manifest. Only its recorded owners changed.
+			for (String key : changedOwners) {
+				History previous = old.history.get(key);
+				plan.next.history.put(key, new History(previous == null ? 0 : previous.installedAtMs, now,
+					previous == null ? null : previous.workshopId));
+			}
+			return;
+		}
+		// Only the Workshop installer publishes a whole item directory, named by published file ID.
+		String workshopId = plan.directory.substring(plan.directory.lastIndexOf('/') + 1);
+		for (Module module : incoming) {
+			String key = module.key();
+			String previousKey = null;
+			for (Module previous : replaced) {
+				if (!module.id.equals(previous.id)) continue;
+				if (module.manifestPath.equals(previous.manifestPath)) {
+					previousKey = key;
+					break;
+				}
+				// Full replacement can move the manifest. Multiple previous copies have no unique history.
+				if (full) previousKey = previousKey == null ? previous.key() : "";
+			}
+			if (previousKey == null && old.ownsManifest(key) && target(module.manifestPath).isFile()) previousKey = key;
+			History previous = old.history.get(previousKey);
+			if (previousKey == null) {
+				plan.next.history.put(key, new History(now, 0, workshopId));
+			} else {
+				long installed = previous == null ? 0 : previous.installedAtMs;
+				boolean changed = !key.equals(previousKey) || changedOwners.contains(key);
+				long updated = changed ? now : previous == null ? 0 : previous.updatedAtMs;
+				String source = full ? workshopId : previous == null ? null : previous.workshopId;
+				plan.next.history.put(key, new History(installed, updated, source));
+			}
+		}
 	}
 
 	private LinkedHashSet<String> owners(String name, List<Module> modules) {
@@ -661,7 +739,12 @@ final class ModInstallStore {
 				List<String> paths = new ArrayList<>();
 				for (int p = 0; p < primary.length(); p++) paths.add(path(primary.getString(p), false));
 				Module module = new Module(record.getString("id"), record.getString("manifest"), record.getString("version"), paths);
-				if (state.modules.put(module.key(), module) != null) throw new IOException("Duplicate module receipt");
+				String key = module.key();
+				if (state.modules.put(key, module) != null) throw new IOException("Duplicate module receipt");
+				if (record.has("installedAtMs")) {
+					state.history.put(key, new History(record.getLong("installedAtMs"),
+						record.getLong("updatedAtMs"), record.optString("workshopId", null)));
+				}
 			}
 			JSONArray files = object.getJSONArray("files");
 			for (int i = 0; i < files.length(); i++) {
@@ -688,12 +771,21 @@ final class ModInstallStore {
 			object.put("schema", 1);
 			object.put("scope", scope);
 			JSONArray modules = new JSONArray();
-			for (Module module : state.modules.values()) {
+			for (Map.Entry<String, Module> item : state.modules.entrySet()) {
+				Module module = item.getValue();
 				JSONObject record = new JSONObject();
 				record.put("id", module.id);
 				record.put("manifest", module.manifestPath);
 				record.put("version", module.version);
 				record.put("primary", new JSONArray(module.primaryPaths));
+				// A removed module may still own preserved auxiliary files. Its next install is new.
+				String key = item.getKey();
+				History history = state.history.get(key);
+				if (history != null && state.ownsManifest(key)) {
+					record.put("installedAtMs", history.installedAtMs);
+					record.put("updatedAtMs", history.updatedAtMs);
+					record.put("workshopId", history.workshopId);
+				}
 				modules.put(record);
 			}
 			object.put("modules", modules);
@@ -715,6 +807,7 @@ final class ModInstallStore {
 		State result = new State();
 		result.modules.putAll(state.modules);
 		result.files.putAll(state.files);
+		result.history.putAll(state.history);
 		return result;
 	}
 

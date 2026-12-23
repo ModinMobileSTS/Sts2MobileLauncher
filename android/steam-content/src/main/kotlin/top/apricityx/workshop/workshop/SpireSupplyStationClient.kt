@@ -24,9 +24,9 @@ import top.apricityx.workshop.steam.protocol.CdnAuthToken
 import top.apricityx.workshop.steam.protocol.CdnServer
 
 /** Native client for the public download protocol; never receives Steam account credentials. */
-class SpireSupplyStationClient(private val client: OkHttpClient) {
+class SpireSupplyStationClient(private val client: OkHttpClient, metadataClient: OkHttpClient = client) {
     private val apiClient =
-        client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        metadataClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun loadBranchOptions(appId: UInt, publishedFileId: ULong): List<WorkshopVariantCandidate> {
@@ -36,7 +36,18 @@ class SpireSupplyStationClient(private val client: OkHttpClient) {
         } catch (_: kotlinx.serialization.SerializationException) {
             throw IOException("Invalid supply station version list")
         }
-        if (!versions.enabled) return emptyList()
+        if (!versions.enabled) {
+            return DEFAULT_FALLBACK_BRANCHES.map { branch ->
+                WorkshopVariantCandidate(
+                    branch = branch,
+                    manifestId = null,
+                    depotId = null,
+                    title = "",
+                    source = SOURCE,
+                    fallbackReason = "no_branch_specific_snapshot_for_branch=$branch; using_station_default_content",
+                )
+            }
+        }
         return versions.choices.mapNotNull { choice ->
             if (choice.status != "MATCH" || choice.gameBranch.isBlank() || choice.gameBranch == LEGACY_DEFAULT_BRANCH) {
                 return@mapNotNull null
@@ -74,7 +85,7 @@ class SpireSupplyStationClient(private val client: OkHttpClient) {
         private var current = original
         private val refreshLock = Mutex()
         private val tokens = SteamCdnAuthTokenCache()
-        private val transport = SteamCdnTransport(client, followSslRedirects = false)
+        private val transport = SteamCdnTransport.shared(client, followSslRedirects = false)
         private val endpoints = original.endpoints.associateBy { checkedOrigin(it.origin).host }
         val item: ResolvedWorkshopItem
 
@@ -90,7 +101,7 @@ class SpireSupplyStationClient(private val client: OkHttpClient) {
                     source = SOURCE,
                     fallbackReason = if (request.branch == LEGACY_DEFAULT_BRANCH) {
                         "site_default_content; game_branch_not_verified"
-                    } else "",
+                    } else selected?.fallbackReason.orEmpty(),
                 )
             // Persist identity only, never the key, request code, signed URLs or CDN tokens.
             val metadata =
@@ -148,15 +159,17 @@ class SpireSupplyStationClient(private val client: OkHttpClient) {
             log: suspend (String) -> Unit,
         ) {
             val ugc = item as ResolvedWorkshopItem.UgcManifestItem
+            val servers = endpoints.values.map { toServer(it.origin) }
             downloader.downloadAuthorized(
-                request,
-                ugc,
-                endpoints.values.map { toServer(it.origin) },
-                depotKey(original),
-                original.requestCode!!.toULong(),
-                ::fetchBytes,
-                emit,
-                log,
+                request = request,
+                item = ugc,
+                servers = servers,
+                depotKey = depotKey(original),
+                manifestRequestCode = original.requestCode!!.toULong(),
+                serverRanker = transport::rankServers,
+                fetchBytes = ::fetchBytes,
+                emit = emit,
+                log = log,
             )
         }
 
@@ -418,6 +431,7 @@ class SpireSupplyStationClient(private val client: OkHttpClient) {
         const val SOURCE = "spire_supply_station"
         // Installed records made before branch matching retain their original namespace.
         const val LEGACY_DEFAULT_BRANCH = "supply-station-default"
+        private val DEFAULT_FALLBACK_BRANCHES = listOf("public", "public-beta")
         private const val MAX_JSON_BYTES = 1024L * 1024L
     }
 }

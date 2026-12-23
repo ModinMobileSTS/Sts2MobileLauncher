@@ -2,6 +2,7 @@ package com.godot.game;
 
 import android.content.Context;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Before;
 import org.junit.Test;
@@ -16,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -33,11 +35,91 @@ public class ModInstallReplacementTest {
 		for (String name : List.of("sts2_extra_settings", "sts2_version_manager", "sts2_mod_profiles")) {
 			context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit();
 		}
-		for (String name : List.of("mods", "default", "instances", "payloads", "launcher")) {
+		for (String name : List.of("mods", "default", "instances", "payloads", "launcher", "workshop")) {
 			deleteTree(new File(context.getFilesDir(), name));
 		}
 		repository = new ExtraSettingsRepository(context);
 		mods = repository.getModsRootDir();
+	}
+
+	@Test public void chronologySurvivesMovesAndRealUpdatesButNotUninstallOrIdenticalReimports() throws Exception {
+		install("old/A.json", manifest("A", "1"), "old/A.dll", "v1");
+		assertTrue(history("A").installedAtMs > 0);
+		assertEquals(0, history("A").updatedAtMs);
+		// A known historical receipt avoids depending on clock ticks or filesystem timestamp precision.
+		long firstInstall = 1_584_576_000_000L;
+		seedSingleReceipt(firstInstall);
+		install("old/A.json", manifest("A", "1"), "old/A.dll", "v1");
+		assertEquals(firstInstall, history("A").installedAtMs);
+		assertEquals(0, history("A").updatedAtMs);
+		install("new/A.json", manifest("A", "2"), "new/A.dll", "v2");
+		repository = new ExtraSettingsRepository(context);
+		ModInstallStore.History updated = history("A");
+		assertEquals(firstInstall, updated.installedAtMs);
+		assertTrue(updated.updatedAtMs > 0);
+		assertEquals("", updated.workshopId);
+		repository.moveModToGroup(entry("A"), "A new group");
+		repository.setModsEnabled(List.of(entry("A")), false);
+		assertEquals(updated.updatedAtMs, history("A").updatedAtMs);
+		repository.deleteMod(entry("A"));
+		install("new/A.json", manifest("A", "2"), "new/A.dll", "v2");
+		assertNotEquals(firstInstall, history("A").installedAtMs);
+		assertEquals(0, history("A").updatedAtMs);
+	}
+
+	@Test public void legacyReceiptKeepsUnknownFirstInstallThroughUpdates() throws Exception {
+		install("A.json", manifest("A", "1"), "A.dll", "v1");
+		seedSingleReceipt(null);
+		assertNull(history("A"));
+		install("A.json", manifest("A", "2"), "A.dll", "v2");
+		assertEquals(0, history("A").installedAtMs);
+		assertTrue(history("A").updatedAtMs > 0);
+		install("A.json", manifest("A", "3"), "A.dll", "v3");
+		assertEquals(0, history("A").installedAtMs);
+	}
+
+	@Test public void workshopRollbackKeepsPriorDatesAndItemIdentityAcrossChangedWrappers() throws Exception {
+		repository.finalizeWorkshopModImport(workshop("old/A.json", manifest("A", "1"), "old/A.dll", "v1"));
+		long installed = 1_584_576_000_000L;
+		seedSingleReceipt(installed);
+		ExtraSettingsRepository.WorkshopModImportResult attempt = workshop("A.json", manifest("A", "2"), "A.dll", "v2");
+		repository.rollbackWorkshopModImport(attempt);
+		assertEquals(installed, history("A").installedAtMs);
+		assertEquals(0, history("A").updatedAtMs);
+		assertEquals("123456", history("A").workshopId);
+		repository.finalizeWorkshopModImport(repository.commitPreparedWorkshopModImport(
+			prepare("new/A.json", manifest("A", "2"), "new/A.dll", "v2"), "Workshop", "123456", false));
+		assertEquals(installed, history("A").installedAtMs);
+		assertTrue(history("A").updatedAtMs > 0);
+		assertEquals("123456", history("A").workshopId);
+		install("local/A.json", manifest("A", "3"), "local/A.dll", "v3");
+		assertEquals(installed, history("A").installedAtMs);
+		assertEquals("", history("A").workshopId);
+	}
+
+	@Test public void legacyWorkshopLinksRequireAUniqueScopeAndDirectoryNotJustAnImportedId() throws Exception {
+		String root = "My group/public-beta/123456";
+		write(new File(mods, root + "/nested/A.json"), manifest("A", "1"));
+		write(new File(mods, root + "/nested/B.json"), manifest("B", "1"));
+		write(new File(mods, root + "7/A.json"), manifest("A", "2"));
+		write(new File(mods, "local/A.json"), manifest("A", "3"));
+		File library = new File(context.getFilesDir(), "workshop/library/index.json");
+		JSONObject scoped = new JSONObject().put("app_id", "2868840").put("published_file_id", "123456").put("branch_mode", "manual")
+			.put("mods_scope", "global").put("installed_relative_path", root).put("installed_at_ms", 1234L)
+			.put("imported_mod_ids", new JSONArray().put("A"));
+		JSONObject other = new JSONObject(scoped.toString()).put("mods_scope", "profile:another").put("installed_relative_path", "local");
+		write(library, new JSONArray().put(scoped).put(other).toString());
+		List<ExtraSettingsRepository.ModEntry> manifests = repository.listInstalledModManifestsForDisplay();
+		Map<ExtraSettingsRepository.ModEntry, ModInstallStore.History> matched = repository.loadModHistoryForDisplay(manifests);
+		assertEquals(1, matched.size());
+		ExtraSettingsRepository.ModEntry linked = matched.keySet().iterator().next();
+		assertEquals(root + "/nested/A.json", linked.relativePath);
+		assertEquals("123456", matched.get(linked).workshopId);
+		assertEquals(0, matched.get(linked).installedAtMs);
+		assertEquals(0, matched.get(linked).updatedAtMs);
+		JSONObject ambiguous = new JSONObject(scoped.toString()).put("published_file_id", "999888");
+		write(library, new JSONArray().put(scoped).put(ambiguous).toString());
+		assertTrue(repository.loadModHistoryForDisplay(manifests).isEmpty());
 	}
 
 	@Test public void freshRepositoryCleansRecordedAuxiliaryAssetsAndPreviousDirectories() throws Exception {
@@ -202,6 +284,7 @@ public class ModInstallReplacementTest {
 	@Test public void standalonePatchRetainsOwnersForLaterFullCleanup() throws Exception {
 		install("A.json", manifest("A", "1"), "A.dll", "main", "Dependency.dll", "original",
 			"assets/old.bin", "old-asset");
+		long installed = history("A").installedAtMs;
 		File dll = File.createTempFile("standalone-", ".dll", context.getCacheDir());
 		write(dll, "patched-dependency");
 		ExtraSettingsRepository.PreparedModImport patch = repository.prepareDownloadedModImport(dll, "Dependency.dll");
@@ -209,6 +292,8 @@ public class ModInstallReplacementTest {
 		assertFalse(patch.isReplaceTrackedFiles());
 		repository.commitPreparedModImport(patch, true, true);
 		assertBytes("Dependency.dll", "patched-dependency");
+		assertEquals(installed, history("A").installedAtMs);
+		assertTrue(history("A").updatedAtMs > 0);
 		assertBytes("assets/old.bin", "old-asset");
 		assertTrue(new File(mods, "A.json").isFile());
 
@@ -242,6 +327,8 @@ public class ModInstallReplacementTest {
 		repository.commitPreparedModImport(update, true, false);
 		assertFalse(update.getFileNotice().isEmpty());
 		assertFalse(new File(mods, "legacy/A.json").exists());
+		assertEquals(0, history("A").installedAtMs);
+		assertTrue(history("A").updatedAtMs > 0);
 		assertFalse(new File(mods, "legacy/A.dll").exists());
 		assertBytes("legacy/Dependency.dll", "not-inferable");
 		assertBytes("legacy/assets/user.bin", "unknown");
@@ -257,6 +344,8 @@ public class ModInstallReplacementTest {
 
 	@Test public void isolatedAndGlobalReceiptsCannotCrossDeleteAndPreparedScopeCannotChange() throws Exception {
 		install("A.json", manifest("A", "1"), "A.dll", "global", "assets/data.bin", "global-asset");
+		long globalInstall = 1_584_576_000_000L;
+		seedSingleReceipt(globalInstall);
 		File globalMods = mods;
 		ExtraSettingsRepository.PreparedModImport globalPrepared = prepare("A.json", manifest("A", "2"), "A.dll", "wrong-scope");
 		assertEquals("A", repository.listInstalledModManifestsForDisplay().get(0).modId);
@@ -272,6 +361,8 @@ public class ModInstallReplacementTest {
 		assertFalse(new File(mods, "A.dll").exists());
 
 		install("A.json", manifest("A", "1"), "A.dll", "isolated", "assets/data.bin", "isolated-asset");
+		assertNotEquals(globalInstall, history("A").installedAtMs);
+		assertEquals(0, history("A").updatedAtMs);
 		assertEquals(mods, repository.listInstalledModManifestsForDisplay().get(0).directory());
 		repository.deleteMod(entry("A"));
 		assertFalse(new File(mods, "A.dll").exists());
@@ -388,6 +479,28 @@ public class ModInstallReplacementTest {
 		} finally {
 			repository.discardPreparedModImport(incoming);
 		}
+	}
+
+	private ModInstallStore.History history(String id) throws Exception {
+		ExtraSettingsRepository.ModEntry entry = entry(id);
+		return repository.loadModHistoryForDisplay(List.of(entry)).get(entry);
+	}
+
+	private void seedSingleReceipt(Long installedAtMs) throws Exception {
+		File[] scopes = new File(context.getFilesDir(), "launcher/mod-installs").listFiles();
+		assertNotNull(scopes);
+		assertEquals(1, scopes.length);
+		File index = new File(scopes[0], "index.json");
+		JSONObject receipt = new JSONObject(read(index));
+		JSONObject module = receipt.getJSONArray("modules").getJSONObject(0);
+		if (installedAtMs == null) {
+			module.remove("installedAtMs");
+			module.remove("updatedAtMs");
+			module.remove("workshopId");
+		} else {
+			module.put("installedAtMs", installedAtMs);
+		}
+		write(index, receipt.toString());
 	}
 
 	private void install(String... entries) throws Exception {

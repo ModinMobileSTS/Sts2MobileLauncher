@@ -6,6 +6,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Set;
 
 import me.zhanghai.android.libarchive.Archive;
 import me.zhanghai.android.libarchive.ArchiveEntry;
@@ -56,6 +57,12 @@ public final class ArchiveExtractor {
 
 	public static void extract(File source, File targetRoot, ProgressListener progress,
 			Cancellation cancellation) throws IOException {
+		extract(source, targetRoot, progress, cancellation, null);
+	}
+
+	/** When supplied, consume exactly this set of regular file paths, once each. */
+	static void extract(File source, File targetRoot, ProgressListener progress,
+			Cancellation cancellation, Set<String> remaining) throws IOException {
 		if (source == null || !source.isFile()) {
 			throw new IOException("Archive source file is missing.");
 		}
@@ -107,8 +114,18 @@ public final class ArchiveExtractor {
 					entry = Archive.readNextHeader(archive);
 					continue;
 				}
-				File outputFile = resolveEntry(targetRoot, canonicalRoot, entryName, rawName);
 				int filetype = ArchiveEntry.filetype(entry) & ArchiveEntry.AE_IFMT;
+				if (remaining != null) {
+					if (filetype == ArchiveEntry.AE_IFDIR) {
+						Archive.readDataSkip(archive);
+						entry = Archive.readNextHeader(archive);
+						continue;
+					}
+					if (filetype != ArchiveEntry.AE_IFREG || !remaining.remove(rawName)) {
+						throw new UnsupportedArchiveException("Unexpected or duplicate archive entry");
+					}
+				}
+				File outputFile = resolveEntry(targetRoot, canonicalRoot, entryName, rawName);
 				if (filetype == 0) {
 					// Some archive formats omit an explicit file type for regular entries.
 					filetype = ArchiveEntry.AE_IFREG;
@@ -152,6 +169,9 @@ public final class ArchiveExtractor {
 				}
 				reportProgress(archive, sourceLength, extractedBytes, progress);
 				entry = Archive.readNextHeader(archive);
+			}
+			if (remaining != null && !remaining.isEmpty()) {
+				throw new UnsupportedArchiveException("Required archive entries are missing");
 			}
 			if (progress != null) {
 				progress.onProgress(sourceLength, sourceLength);

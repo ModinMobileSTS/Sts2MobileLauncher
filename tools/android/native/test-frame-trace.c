@@ -1,0 +1,180 @@
+// cc -std=gnu17 -Wall -Wextra -Werror -pthread tools/android/native/test-frame-trace.c -o /tmp/test-frame-trace && /tmp/test-frame-trace
+#include <assert.h>
+#include <pthread.h>
+#include <time.h>
+
+static long tick;
+static int read_clock(clockid_t id, struct timespec *ts) {
+    assert(id == CLOCK_BOOTTIME);
+    ts->tv_sec = 0;
+    ts->tv_nsec = tick;
+    return 0;
+}
+
+#define clock_gettime read_clock
+#include "../../../android/src/main/cpp/frame_trace.c"
+#undef clock_gettime
+
+#define TEXT(s) u##s, (int)(sizeof(u##s) / sizeof(uint16_t) - 1)
+
+static void *background(void *unused) {
+    (void)unused;
+    assert(!sts2_trace_active_v1());
+    assert(!sts2_trace_begin_v1());
+    sts2_trace_context_v1(TEXT("wrong thread"), NULL, 0);
+    return NULL;
+}
+
+static void nesting_and_lifecycle(void) {
+    assert(!sts2_trace_active_v1());
+    assert(!sts2_trace_begin_v1());
+    uint64_t first = start_epoch();
+    assert(!sts2_trace_active_v1());
+    begin_frame(first);
+    sts2_trace_context_v1(TEXT("room"), TEXT("combat"));
+    pthread_t thread;
+    assert(!pthread_create(&thread, NULL, background, NULL));
+    assert(!pthread_join(thread, NULL));
+
+    uint64_t outer = sts2_trace_begin_v1();
+    tick = 5;
+    uint64_t inner = sts2_trace_begin_v1();
+    tick = 7;
+    uint64_t recursive = sts2_trace_begin_v1();
+    tick = 15;
+    sts2_trace_end_v1(recursive, TEXT("load"), TEXT("res://slow"));
+    tick = 18;
+    sts2_trace_end_v1(inner, TEXT("load"), TEXT("res://fast"));
+    tick = 25;
+    sts2_trace_end_v1(outer, TEXT("build"), NULL, 0);
+    const Trace *frame = finish_frame(first);
+    assert(!sts2_trace_active_v1());
+    assert(frame && frame->size == 2 && !frame->dropped);
+    assert(frame->context.phase_length == 4 && frame->context.detail_length == 6);
+    const Phase *load = &frame->phases[0];
+    assert(load->count == 2 && load->total_ns == 13 && load->slowest_ns == 8);
+    assert(load->label.detail_length == 10 && !memcmp(load->label.detail, u"res://slow", 20));
+    assert(frame->phases[1].total_ns == 12);
+
+    begin_frame(first);
+    frame = finish_frame(first);
+    assert(frame && !frame->size && frame->context.phase_length == 4);
+    begin_frame(first);
+    uint64_t stale = sts2_trace_begin_v1();
+    begin_frame(first); // skipped EGL swap
+    uint64_t current = sts2_trace_begin_v1();
+    tick = 30;
+    sts2_trace_end_v1(stale, TEXT("old"), NULL, 0);
+    tick = 33;
+    sts2_trace_end_v1(current, TEXT("new"), NULL, 0);
+    frame = finish_frame(first);
+    assert(frame && frame->size == 1 && frame->phases[0].total_ns == 8);
+    begin_frame(first);
+    assert(sts2_trace_begin_v1());
+    stop_epoch(first);
+    assert(!sts2_trace_active_v1() && !sts2_trace_begin_v1());
+    assert(!finish_frame(first));
+    uint64_t next = start_epoch();
+    begin_frame(next);
+    stop_epoch(first); // late stop from old foreground must not affect the new one
+    assert(!finish_frame(first) && sts2_trace_active_v1());
+    frame = finish_frame(next);
+    assert(frame && !frame->context.phase_length && !frame->size && !frame->dropped);
+    stop_epoch(next);
+}
+
+static void native_within_managed(void) {
+    uint64_t epoch = start_epoch();
+    begin_frame(epoch);
+    uint64_t queue = sts2_trace_native_v1.begin();
+    tick += 2;
+    uint64_t managed = sts2_trace_begin_v1();
+    tick += 3;
+    uint64_t gc = sts2_trace_native_v1.begin();
+    tick += 7;
+    sts2_trace_native_v1.end(gc, "mono.gc_minor");
+    sts2_trace_end_v1(managed, TEXT("card.play"), NULL, 0);
+    sts2_trace_native_v1.end(queue, "sts2.messages");
+    const Trace *frame = finish_frame(epoch);
+    assert(frame && frame->size == 3 && !frame->dropped);
+    assert(frame->phases[0].total_ns == 7 && !memcmp(frame->phases[0].label.phase, TEXT("mono.gc_minor") * 2));
+    assert(frame->phases[1].total_ns == 3);
+    assert(frame->phases[2].total_ns == 2 && !memcmp(frame->phases[2].label.phase, TEXT("engine.message_queue") * 2));
+    stop_epoch(epoch);
+    assert(!sts2_trace_native_v1.begin());
+}
+
+static void slow_messages(void) {
+    uint64_t epoch = start_epoch();
+    begin_frame(epoch);
+    uint64_t flush = sts2_trace_begin_v1();
+    uint64_t msg = sts2_trace_begin_v1();
+    uint64_t jit = sts2_trace_begin_v1();
+    tick += 500000;
+    end_native(jit, "mono.jit");
+    tick += 2500000;
+    assert(!sts2_trace_message_v1(msg, NULL, 0)); // exactly 3 ms stays in the flush
+    for (int i = 0; i < 3; i++) {
+        msg = sts2_trace_begin_v1();
+        jit = sts2_trace_begin_v1();
+        tick += 1000000;
+        end_native(jit, "mono.jit");
+        tick += 2000001 + i;
+        assert(sts2_trace_message_v1(msg, NULL, 0));
+        if (i == 1) sts2_trace_message_v1(msg, TEXT("标签::排版"));
+        else sts2_trace_message_v1(msg, TEXT("NoiseTexture2D::_update_texture"));
+    }
+    end_native(flush, "sts2.messages");
+    const Trace *frame = finish_frame(epoch);
+    assert(frame->size == 4 && !frame->dropped);
+    assert(frame->phases[0].total_ns == 3500000);
+    assert(frame->phases[1].count == 2 && frame->phases[1].total_ns == 4000004 && frame->phases[1].slowest_ns == 2000003);
+    assert(!memcmp(frame->phases[2].label.detail, TEXT("标签::排版") * 2));
+    assert(frame->phases[3].total_ns == 2500000);
+    stop_epoch(epoch);
+}
+
+static void bounds(void) {
+    uint64_t epoch = start_epoch();
+    begin_frame(epoch);
+    uint16_t detail[DETAIL_LENGTH + 1] = {0};
+    detail[DETAIL_LENGTH - 1] = 0xd83d;
+    detail[DETAIL_LENGTH] = 0xde00;
+    for (uint16_t name = 1; name <= MAX_PHASES + 1; name++) {
+        uint64_t scope = sts2_trace_begin_v1();
+        tick++;
+        sts2_trace_end_v1(scope, &name, 1, detail, DETAIL_LENGTH + 1);
+    }
+    const Trace *frame = finish_frame(epoch);
+    assert(frame && frame->size == MAX_PHASES && frame->dropped == 1);
+    assert(frame->phases[0].label.detail_length == DETAIL_LENGTH - 1);
+
+    begin_frame(epoch);
+    uint64_t scopes[MAX_DEPTH + 1];
+    for (int i = 0; i <= MAX_DEPTH; i++) {
+        scopes[i] = sts2_trace_begin_v1();
+        tick++;
+    }
+    assert(!sts2_trace_begin_v1());
+    tick += 100; // excess depth must not inflate the last accepted parent
+    for (int i = MAX_DEPTH; i >= 0; i--) sts2_trace_end_v1(scopes[i], TEXT("nested"), NULL, 0);
+    frame = finish_frame(epoch);
+    assert(frame && frame->size == 1 && frame->dropped == 2);
+    assert(frame->phases[0].count == MAX_DEPTH && frame->phases[0].total_ns == MAX_DEPTH);
+    assert(!frame->phases[0].label.detail_length);
+    begin_frame(epoch);
+    sts2_trace_context_v1(TEXT("room"), TEXT("shop"));
+    sts2_trace_context_v1(NULL, 0, NULL, 0);
+    assert(sts2_trace_begin_v1());
+    frame = finish_frame(epoch);
+    assert(frame && !frame->size && !frame->context.phase_length && frame->dropped == 1);
+    stop_epoch(epoch);
+}
+
+int main(void) {
+    nesting_and_lifecycle();
+    native_within_managed();
+    slow_messages();
+    bounds();
+    return 0;
+}

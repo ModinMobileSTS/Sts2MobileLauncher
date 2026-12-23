@@ -23,6 +23,8 @@ import java.util.Set;
 
 public final class SteamWorkshopLibrary {
 	private static final String INDEX_FILE_NAME = "index.json";
+	// The download service, MOD list and Workshop screen share one on-disk index.
+	private static final Object INDEX_LOCK = new Object();
 	private static final String APP_TITLE = "Slay the Spire 2";
 	private final Context context;
 	private final File rootDir;
@@ -67,7 +69,13 @@ public final class SteamWorkshopLibrary {
 		return new Scope("global", "", LaunchProfileManager.MODS_MODE_GLOBAL, new File(context.getFilesDir(), "mods"));
 	}
 
-	public synchronized List<Entry> listEntries() {
+	public List<Entry> listEntries() {
+		synchronized (INDEX_LOCK) {
+			return listEntriesLocked();
+		}
+	}
+
+	private List<Entry> listEntriesLocked() {
 		List<Entry> rawEntries = readEntries();
 		List<Entry> entries = normalizeEntries(rawEntries);
 		boolean normalizedChanged = rawEntries.size() != entries.size();
@@ -209,9 +217,10 @@ public final class SteamWorkshopLibrary {
 				}
 			}
 		}
-		String installedRootPath = installRoot == null ? "" : installRoot.getAbsolutePath();
 		Scope scope = getCurrentScope();
 		String installedRelativePath = relativePath(scope.rootDir, installRoot);
+		if (installedRelativePath.isEmpty()) throw new IOException(context.getString(R.string.workshop_local_files_other_scope));
+		String installedRootPath = installRoot.getAbsolutePath();
 		long now = System.currentTimeMillis();
 		Entry updated = new Entry(
 			Integer.toString(item.getAppId()),
@@ -248,7 +257,7 @@ public final class SteamWorkshopLibrary {
 		);
 		// Hashing the payload must never hold the index lock. Re-read after hashing
 		// so concurrent update checks/deletions are preserved when committing.
-		synchronized (this) {
+		synchronized (INDEX_LOCK) {
 			List<Entry> entries = migrateLegacyScopeMetadata(normalizeEntries(readEntries()));
 			Map<String, Entry> byId = new LinkedHashMap<>();
 			for (Entry entry : entries) {
@@ -262,9 +271,15 @@ public final class SteamWorkshopLibrary {
 		return updated;
 	}
 
-	public synchronized UpdateSummary updateCheckResults(Map<String, SteamWorkshopCatalog.Item> details) throws Exception {
+	public UpdateSummary updateCheckResults(Map<String, SteamWorkshopCatalog.Item> details) throws Exception {
+		synchronized (INDEX_LOCK) {
+			return updateCheckResultsLocked(details);
+		}
+	}
+
+	private UpdateSummary updateCheckResultsLocked(Map<String, SteamWorkshopCatalog.Item> details) throws Exception {
 		long now = System.currentTimeMillis();
-		List<Entry> entries = listEntries();
+		List<Entry> entries = listEntriesLocked();
 		int available = 0;
 		int current = 0;
 		int failed = 0;
@@ -289,54 +304,22 @@ public final class SteamWorkshopLibrary {
 		return new UpdateSummary(available, current, failed, now);
 	}
 
-	public synchronized void clearEntries() throws Exception {
-		writeEntries(Collections.emptyList());
+	public void clearEntries() throws Exception {
+		synchronized (INDEX_LOCK) {
+			writeEntries(Collections.emptyList());
+		}
 	}
 
-	public synchronized void removeEntry(String publishedFileId) throws Exception {
-		if (TextUtils.isEmpty(publishedFileId)) {
-			return;
+	/** A checked row identifies one installation, never all branches or subsequent reinstalls. */
+	int removeEntries(Map<String, Entry> targets) throws Exception {
+		if (targets.isEmpty()) return 0;
+		synchronized (INDEX_LOCK) {
+			List<Entry> entries = listEntriesLocked();
+			int before = entries.size();
+			entries.removeIf(entry -> entry.sameInstallation(targets.get(entry.key())));
+			if (entries.size() != before) writeEntries(entries);
+			return before - entries.size();
 		}
-		List<Entry> entries = listEntries();
-		List<Entry> kept = new ArrayList<>();
-		for (Entry entry : entries) {
-			if (!publishedFileId.equals(entry.publishedFileId)) {
-				kept.add(entry);
-			}
-		}
-		writeEntries(kept);
-	}
-
-	public synchronized void removeEntry(Entry target) throws Exception {
-		if (target == null) {
-			return;
-		}
-		List<Entry> entries = listEntries();
-		List<Entry> kept = new ArrayList<>();
-		for (Entry entry : entries) {
-			boolean sameRecord = target.key().equals(entry.key())
-				|| (target.scopeKey.equals("legacy") && sameItemKey(target, entry));
-			if (!sameRecord) {
-				kept.add(entry);
-			}
-		}
-		writeEntries(kept);
-	}
-
-	public synchronized void removeEntry(String publishedFileId, String workshopBranch) throws Exception {
-		if (TextUtils.isEmpty(publishedFileId)) {
-			return;
-		}
-		List<Entry> entries = listEntries();
-		List<Entry> kept = new ArrayList<>();
-		for (Entry entry : entries) {
-			boolean removeEntry = sameItemKey(publishedFileId, workshopBranch, entry)
-				|| (publishedFileId.equals(entry.publishedFileId) && (isLegacyEntry(entry) || isLegacyScopeEntry(entry)));
-			if (!removeEntry) {
-				kept.add(entry);
-			}
-		}
-		writeEntries(kept);
 	}
 
 	private List<Entry> readEntries() {
@@ -489,16 +472,6 @@ public final class SteamWorkshopLibrary {
 		return sanitizeKeyPart(scopeKey) + ":" + entryKey(publishedFileId, workshopBranch);
 	}
 
-	private static boolean sameItemKey(String publishedFileId, String workshopBranch, Entry entry) {
-		return entry != null
-			&& sanitizeKeyPart(publishedFileId).equals(sanitizeKeyPart(entry.publishedFileId))
-			&& sanitizeKeyPart(normalizeBranch(workshopBranch)).equals(sanitizeKeyPart(entry.workshopBranch));
-	}
-
-	private static boolean sameItemKey(Entry left, Entry right) {
-		return left != null && right != null && sameItemKey(left.publishedFileId, left.workshopBranch, right);
-	}
-
 	private static List<Entry> normalizeEntries(List<Entry> entries) {
 		if (entries == null || entries.isEmpty()) {
 			return new ArrayList<>();
@@ -624,6 +597,7 @@ public final class SteamWorkshopLibrary {
 	}
 
 	public static final class Entry {
+		private final String key;
 		public final String appId;
 		public final String publishedFileId;
 		public final String gameTitle;
@@ -688,10 +662,18 @@ public final class SteamWorkshopLibrary {
 			this.profileId = profileId == null ? "" : profileId;
 			this.modsMode = modsMode == null ? "" : modsMode;
 			this.installedRelativePath = installedRelativePath == null ? "" : installedRelativePath;
+			this.key = scopedEntryKey(this.scopeKey, this.publishedFileId, this.workshopBranch);
 		}
 
 		String key() {
-			return scopedEntryKey(scopeKey, publishedFileId, workshopBranch);
+			return key;
+		}
+
+		boolean sameInstallation(Entry other) {
+			return other != null && installedAtMs == other.installedAtMs && scopeKey.equals(other.scopeKey)
+				&& publishedFileId.equals(other.publishedFileId) && workshopBranch.equals(other.workshopBranch)
+				&& installedRootPath.equals(other.installedRootPath) && installedRelativePath.equals(other.installedRelativePath)
+				&& installedSha1.equals(other.installedSha1) && resolvedManifestId.equals(other.resolvedManifestId);
 		}
 
 		boolean hasRemoteUpdate(long remoteUpdatedAtMs) {

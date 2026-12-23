@@ -3,6 +3,8 @@ package com.godot.game;
 import android.content.Context;
 import android.net.Uri;
 
+import io.github.rosemoe.sora.text.Content;
+
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -65,7 +67,7 @@ public class FileBrowserManifestTest {
 		assertEquals("A", display().get(0).modId);
 
 		File isolatedManifest = new File(isolatedDir, "A.json");
-		FileBrowserSupport.saveEditedText(isolatedManifest, "{\"id\":\"B\"}");
+		FileBrowserSupport.saveEditedText(isolatedManifest, new Content("{\"id\":\"B\"}"), false);
 		assertEquals("B", display().get(0).modId);
 		File moved = new File(sharedDir, "B.json");
 		assertTrue(FileBrowserSupport.renameEntry(isolatedManifest, moved));

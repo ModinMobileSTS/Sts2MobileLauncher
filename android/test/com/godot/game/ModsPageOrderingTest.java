@@ -1,10 +1,15 @@
 package com.godot.game;
 
+import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.view.ContextThemeWrapper;
 import android.view.View;
 import android.widget.EditText;
+import android.widget.ListView;
 
+import androidx.appcompat.app.AlertDialog;
+import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -12,10 +17,14 @@ import org.json.JSONObject;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.annotation.LooperMode;
+import org.robolectric.shadows.ShadowDialog;
 
 import java.io.File;
 import java.lang.reflect.Constructor;
@@ -27,6 +36,7 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -43,6 +53,7 @@ import static org.junit.Assert.*;
 public class ModsPageOrderingTest {
 	private Context context;
 	private ExtraSettingsRepository repository;
+	private ExtraSettingsActions actions;
 	private ModsPage page;
 	private EditText search;
 	private JSONObject settings;
@@ -52,7 +63,7 @@ public class ModsPageOrderingTest {
 		context = new ContextThemeWrapper(RuntimeEnvironment.getApplication(), R.style.Theme_Sts2ExtraSettings);
 		repository = new ExtraSettingsRepository(context);
 		settings = new JSONObject();
-		ExtraSettingsActions actions = (ExtraSettingsActions) Proxy.newProxyInstance(
+		actions = (ExtraSettingsActions) Proxy.newProxyInstance(
 			ExtraSettingsActions.class.getClassLoader(), new Class<?>[]{ExtraSettingsActions.class},
 			(proxy, method, args) -> {
 				if (method.getName().equals("showMessage")) return null;
@@ -63,6 +74,114 @@ public class ModsPageOrderingTest {
 		setField(page, "adapter", construct("ModsListAdapter", new Class<?>[]{ModsPage.class}, page));
 		search = new EditText(context);
 		setField(page, "searchInput", search);
+	}
+
+	@Test @Config(qualifiers = "en-rUS-w680dp-h960dp-mdpi")
+	@GraphicsMode(GraphicsMode.Mode.NATIVE)
+	public void responsiveCardsKeepDragTargetsExpansionAndWorkshopDestination() throws Exception {
+		String itemId = "18446744073709551610";
+		File source = Files.createTempDirectory(context.getCacheDir().toPath(), "mod-ui-").toFile();
+		Files.write(new File(source, "A.json").toPath(), "{\"id\":\"A\",\"name\":\"Alpha\"}".getBytes(StandardCharsets.UTF_8));
+		Files.write(new File(source, "A.pck").toPath(), new byte[]{1});
+		repository.finalizeWorkshopModImport(repository.commitPreparedWorkshopModImport(
+			repository.prepareDownloadedModDirectory(source, "Alpha"), "Workshop", itemId, false));
+		File legacy = new File(repository.getModsRootDir(), "B.json");
+		Files.write(legacy.toPath(), "{\"id\":\"B\"}".getBytes(StandardCharsets.UTF_8));
+		// The manually copied manifest is newer on disk but has no installation history.
+		Files.setLastModifiedTime(legacy.toPath(), java.nio.file.attribute.FileTime.fromMillis(4_102_444_800_000L));
+		long installed = repository.loadModHistoryForDisplay(repository.listInstalledModManifests()).values().iterator().next().installedAtMs;
+
+		try (ActivityController<Activity> host = Robolectric.buildActivity(Activity.class)) {
+			Activity activity = host.get();
+			activity.setTheme(R.style.Theme_Sts2ExtraSettings);
+			host.setup();
+			page = new ModsPage(activity, repository, actions);
+			View root = page.build();
+			activity.setContentView(root);
+			finishScan();
+			assertEquals(List.of("A", "B"), displayedIds());
+			RecyclerView recycler = field(page, "recyclerView");
+			GridLayoutManager grid = (GridLayoutManager) recycler.getLayoutManager();
+			layoutPage(root, 680);
+			assertEquals(2, grid.getSpanCount());
+			View header = grid.findViewByPosition(0);
+			assertEquals(recycler.getWidth() - recycler.getPaddingLeft() - recycler.getPaddingRight(), header.getWidth());
+			assertEquals(grid.findViewByPosition(1).getTop(), grid.findViewByPosition(2).getTop());
+			layoutPage(root, 320);
+			assertEquals(1, grid.getSpanCount());
+			chooseLayout(R.string.workshop_grid);
+			layoutPage(root, 320);
+			assertEquals(2, grid.getSpanCount());
+			View tile = grid.findViewByPosition(1);
+			View handle = tile.findViewWithTag("handle");
+			View toggle = tile.findViewWithTag("switch");
+			assertTrue(handle.getRight() <= toggle.getLeft());
+			assertTrue(toggle.getRight() <= ((View) toggle.getParent()).getWidth());
+			assertTrue(tile.getRight() < grid.findViewByPosition(2).getLeft());
+			assertEquals(0, dropIndex(tile.getLeft() + 1, tile.getBottom() - 1));
+			assertEquals(1, dropIndex(tile.getRight() - 1, tile.getTop() + 1));
+			assertTrue(tile.performClick());
+			layoutPage(root, 320);
+			View expanded = grid.findViewByPosition(1);
+			assertEquals(grid.findViewByPosition(0).getWidth(), expanded.getWidth());
+			String date = android.text.format.DateFormat.getMediumDateFormat(activity).format(new Date(installed));
+			ArrayList<View> dates = new ArrayList<>();
+			expanded.findViewsWithText(dates, activity.getString(R.string.mod_install_dates, date, "—"), View.FIND_VIEWS_WITH_TEXT);
+			assertEquals(1, dates.size());
+			ArrayList<View> links = new ArrayList<>();
+			expanded.findViewsWithText(links, activity.getString(R.string.workshop_detail_title), View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+			assertEquals(1, links.size());
+			assertTrue(links.get(0).performClick());
+			Intent opened = org.robolectric.Shadows.shadowOf(activity).getNextStartedActivity();
+			assertEquals(SteamWorkshopActivity.class.getName(), opened.getComponent().getClassName());
+			assertEquals(itemId, opened.getStringExtra(SteamWorkshopActivity.EXTRA_PUBLISHED_FILE_ID));
+			chooseLayout(R.string.workshop_list);
+			layoutPage(root, 680);
+			assertEquals(1, grid.getSpanCount());
+			assertEquals(View.VISIBLE, grid.findViewByPosition(1).findViewWithTag("details").getVisibility());
+			chooseLayout(R.string.workshop_adaptive);
+			layoutPage(root, 680);
+			assertEquals(2, grid.getSpanCount());
+			assertTrue(grid.findViewByPosition(1).performClick());
+			layoutPage(root, 680);
+			assertEquals(grid.findViewByPosition(1).getTop(), grid.findViewByPosition(2).getTop());
+			assertTrue(grid.findViewByPosition(2).performClick());
+			layoutPage(root, 680);
+			View local = grid.findViewByPosition(2);
+			links.clear();
+			local.findViewsWithText(links, activity.getString(R.string.workshop_detail_title), View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+			assertTrue(links.isEmpty());
+			dates.clear();
+			local.findViewsWithText(dates, activity.getString(R.string.mod_install_dates, "—", "—"), View.FIND_VIEWS_WITH_TEXT);
+			assertEquals(1, dates.size());
+		}
+	}
+
+	private int dropIndex(float x, float y) throws Exception {
+		Object target = call(page, "resolveModDropTarget", new Class<?>[]{float.class, float.class}, x, y);
+		return field(target, "index");
+	}
+
+	private void chooseLayout(int label) throws Exception {
+		assertTrue(ModsPageOrderingTest.<View>field(page, "layoutButton").performClick());
+		AlertDialog dialog = (AlertDialog) ShadowDialog.getLatestDialog();
+		ListView choices = dialog.getListView();
+		for (int i = 0; i < choices.getCount(); i++) {
+			if (context.getString(label).equals(choices.getItemAtPosition(i))) {
+				choices.performItemClick(null, i, choices.getItemIdAtPosition(i));
+				return;
+			}
+		}
+		fail("Missing layout choice: " + context.getString(label));
+	}
+
+	private void layoutPage(View root, int width) {
+		// The first pass reports the new content width; subsequent layout applies its span change.
+		for (int pass = 0; pass < 2; pass++) {
+			root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+				View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY));
+			root.layout(0, 0, width, 960);
+		}
 	}
 
 	@Test public void filteredNoOpDropKeepsHiddenRanksOnEitherSideOfDraggedCard() throws Exception {

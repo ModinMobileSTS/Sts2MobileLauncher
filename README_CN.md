@@ -16,6 +16,8 @@
   <img src="https://img.shields.io/badge/Godot-4.5_Mono-478CBF.svg" alt="Godot">
 </p>
 
+**性能优化与诊断**：支持高刷的设备新建配置默认上限 **120 FPS**（60 Hz 设备默认 60 FPS），「设置 → 系统 → 使用底层优化」默认开启（含 4 个细项）。主菜单和可选路线的地图静置 5 秒后可降至 24 FPS，输入时恢复原上限，不覆盖旧配置。「设置 → 系统」提供默认关闭的独立开关「降低战斗渲染分辨率」及「战斗渲染分辨率比例」（自动分辨率下仅横屏战斗生效，特效、动画速度、竖屏和战斗外分辨率不变）。支持的内核可以换出简中字体的冷数据，不降低文字质量。跨设备排查时，可在「设置 → 系统」开启默认关闭的「性能记录」，复现后关闭并点「查看性能记录」导出或分享最新 JSONL（[记录说明](doc/build/adb-automation-debugging.md#performance-recording)）。120 Hz 和帧率上限不是实测帧率保证。
+
 ## 应用截图
 
 
@@ -32,10 +34,14 @@
 
 启动器跟随 Android 系统语言。台湾、香港、澳门的繁中用户共用一套繁体中文界面，无需手动切换；这不会改变导入游戏的语言。
 
+**Steam 创意工坊**：5 分钟内再次进入相同的公开列表可复用首页，超过 5 分钟但未满一天时先显示有标记的旧列表并刷新。前置 MOD 会核对 Steam 依赖和当前目录内实际安装的文件，检查不完整时可重试。「创意工坊兼容访问」只为公开页面、图片和 API 选路，不切换 MOD 下载源。UGC 分块默认在非计费网络用 6 路、计费网络用 2 路，手动设置优先。[工坊设置说明](doc/modding/mod-and-compat-notes.md)
+
 **应用核心架构分为三层：**
 1. **Android 启动器外壳 (`android/`)：** 负责游戏数据的导入、Steam 账号登录与本体下载、Steam 创意工坊公开浏览/下载记录（含默认开启的兼容访问路径）、Steam 云存档同步、本地文件/MOD 管理，并在准备就绪后拉起 Godot 游戏进程。
 2. **Android 兼容包 (`port-mod/` 子模块)：** 作为底层 Hook（基于 Harmony），在游戏启动的最早期加载，用于拦截并修复 PC 版在 Android 上的各种水土不服（如输入适配、路径重定向、PC 专有 Shader 替换、MOD 加载器桥接等）。
 3. **游戏本体 (用户提供)：** 由用户通过导入 PC 版 `SlayTheSpire2.zip` 或在应用内登录 Steam 账号通过 SteamPipe 接口合法下载。
+
+**Steam 本体下载中断后**，打开 **Steam 中心 → 游戏下载**，在原版本下点 **继续下载**。启动器会重新向 Steam 请求授权，校验本地文件，只补下载缺失或损坏的分块。想稍后再下，可点 **停止并保留进度**。
 
 Steam Cloud 与 WebDAV 会分别同步普通存档（`profile1–3/saves`）和 MOD 存档（`modded/profile1–3/saves`），以及各自的 `profile.save` 档位选择文件，不自动合并。PC 即使只装纯 UI／快速重开 MOD，也可能使用 MOD 存档目录。手机不使用 MOD 时，先备份两套存档，再视情况显式使用 **附加设置 → MOD存档转移 → MOD存档 → 普通存档**；此操作会覆盖目标档位，不能转换含 MOD 专属内容的存档。详见[存档路径映射](doc/plan/steam/steam-login-download-cloud-plan.md#102-本地路径映射)。
 
@@ -43,6 +49,9 @@ Steam Cloud 与 WebDAV 会分别同步普通存档（`profile1–3/saves`）和 
 
 自定义超过四人的联机人数仍属实验功能。full 兼容包现在会按实际数量动态创建宝箱遗物槽和休息点角色槽，并为第五位玩家提供安全默认焦点、分散宝箱奖励/剪刀石头布手势；这修复了五人宝箱在剪刀石头布后卡住的问题。其他原版界面仍可能存在四人假设，因此可配置容量不代表所有人数都已经过完整流程认证。
 在 Android 上，full 兼容包会补回 PC 本体场景中缺失的联机表情按钮。进入多人大厅后（包括角色选择/准备界面和显示中的等待面板），游戏正式开始前也会保留该按钮；按住右下角悬浮按钮并拖动选择原版表情轮盘的一项，松手后通过本体已有的反应同步器发送。轮盘按 viewport 坐标精确居中到按钮，并在响应式 Canvas/UI 尺寸变化后为每个选项保持稳定的未选中基准；被指向的选项仍保留原版向外强调动画，但转完一圈不再让整组项目向右下漂移。松手发送前还会把 viewport 中心逆变换到反应容器的 control 坐标，再交给原版本地动画和网络归一化路径，缩放 Canvas 下也能在正确位置看到发出的表情。“附加设置 → 系统 → 显示联机表情按钮”可实时控制显示，默认开启。
+
+使用 full 兼容包时，主菜单的选项超出屏幕就能在按钮上单指上下滑动，轻点仍是选择。无需安装 MOD；如果 RitsuLib 等 MOD 已提供滚动菜单，则沿用它的布局和滚动效果。
+
 兼容包还会用游戏自带本地化字体补齐 Godot 独立下拉弹窗（包括 `OptionButton` 的选项与分隔行）；部分三星 ROM 不会替这些弹窗可靠选择中文字体。此修复保留原字体与已有 fallback，也不额外打包游戏字体。
 
 ---
@@ -66,6 +75,7 @@ Steam Cloud 与 WebDAV 会分别同步普通存档（`profile1–3/saves`）和 
   STS1 的非官方移动端启动器。本作的 `steam-protocol` (Steam 协议)、`steam-content` (SteamPipe 游戏下载) 以及 Steam Cloud 云存档的逆向接入方案与源码主要移植/改编自该项目。
 - **[WorkshopAndroidDownloader](https://github.com/Apricityx/WorkshopAndroidDownloader)**
   Android Steam 创意工坊下载器参考项目，用于本启动器的工坊浏览、下载和更新记录流程。
+- **[SteamTracking/Protobufs](https://github.com/SteamTracking/Protobufs)**（The Unlicense）：核对 Steam 工坊条目依赖数量和子项 ID 的协议字段。
 - **[STS2-RitsuLib](https://github.com/BAKAOLC/STS2-RitsuLib) / [BaseLib-StS2](https://github.com/Alchyr/BaseLib-StS2)**
   作为 Android 端 MOD 兼容性排查的重要测试基准参考库。
 - **[Google Material Symbols](https://fonts.google.com/icons)**
@@ -129,6 +139,8 @@ tools/android/sync-runtime-from-references.sh
 脚本锁定的 FMOD 2.03.06 Android 原生库及 `fmod-release.aar` 来自 Utopia-rise 的 [6.1.0-4.5.0 预编译插件包](https://github.com/utopia-rise/fmod-gdextension/releases/download/6.1.0-4.5.0/addons.zip)。debug/release 输入路径、SHA-256 和 APK 不能替代参考输入的原因见 [FMOD Android 构建输入](doc/build/building-and-packaging.md#44-fmod-android-构建输入)。
 
 **引擎维护者草案（不随构建启用）：** [Vulkan 描述符池恢复提案](doc/runtime/vulkan-descriptor-pool-recovery.md)基于 [Godot 4.5.1-stable](https://github.com/godotengine/godot/tree/4.5.1-stable)（MIT），需要匹配的定制引擎源码、审阅与原生重建；运行库同步和 APK／兼容包构建均不会应用该补丁。
+
+构建 **16 KiB** 版需[重编并选用 ARM64 桥](doc/build/building-and-packaging.md#fmod-16k)，使用固定版 Godot 扩展、godot-cpp 与 [FMOD 官方 2.03.06 C/C++ 头文件](https://github.com/fmod/fmod-for-unreal/tree/716995c9b06c664871de311141af8658661ee9b8/FMODStudio/Source/FMODStudio/Public/FMOD)，保留两个原版 FMOD 引擎库。默认上游桥仍需 4 KiB 兼容模式。两种构建的 Workshop 均静态链接 zstd。
 
 ### 5. 编译兼容包 (Compat Packs)
 将 full compatibility family 包和通用 offline bootstrap 一并构建并放入 Assets：

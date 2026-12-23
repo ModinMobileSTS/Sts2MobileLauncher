@@ -114,6 +114,64 @@ class SpireSupplyStationClientTest {
     }
 
     @Test
+    fun returnsEmptyListWhenBranchMatchingIsEnabledWithoutMatches() = runBlocking {
+        val client = client { request ->
+            response(request, """{
+                "enabled":true,"branchSourceAvailable":true,"choices":[
+                    {"gameBranch":"public","status":"NO_MATCH"},
+                    {"gameBranch":"public-beta","status":"NO_MATCH"}
+                ]
+            }""")
+        }
+
+        val options = SpireSupplyStationClient(client).loadBranchOptions(2868840u, 7uL)
+
+        assertTrue(options.isEmpty())
+    }
+
+    @Test
+    fun fallsBackToDefaultBranchesWhenBranchMatchingIsDisabled() = runBlocking {
+        val fixture = Fixture()
+        val client = client { request ->
+            when {
+                request.url.encodedPath.endsWith("/api/workshop/versions") ->
+                    response(request, """{"enabled":false,"branchSourceAvailable":true,"choices":[]}""")
+                request.url.encodedPath.endsWith("/descriptor") -> {
+                    val requestedBranch = request.url.queryParameter("gameBranch")
+                    response(request, fixture.descriptor(gameBranch = requestedBranch))
+                }
+                else -> error("Unexpected network request: ${request.url}")
+            }
+        }
+
+        val station = SpireSupplyStationClient(client)
+        val options = station.loadBranchOptions(2868840u, 7uL)
+
+        assertEquals(listOf("public", "public-beta"), options.map { it.branch })
+        assertTrue(options.all { it.source == SpireSupplyStationClient.SOURCE })
+        assertTrue(options.all { it.manifestId == null })
+        assertTrue(options.all { it.fallbackReason.contains("using_station_default_content") })
+
+        val chosen = options.last()
+        withOutput { output ->
+            val download = station.resolve(
+                WorkshopDownloadRequest(
+                    appId = 2868840u,
+                    publishedFileId = 7uL,
+                    outputDir = output,
+                    branch = chosen.branch,
+                    selectedVariant = chosen.toResolvedVariant(),
+                    useSupplyStation = true,
+                )
+            )
+            assertEquals("public-beta", download.item.resolution.requestedBranch)
+            assertEquals(42uL, download.item.resolution.manifestId)
+            assertEquals(SpireSupplyStationClient.SOURCE, download.item.resolution.source)
+            assertEquals(chosen.fallbackReason, download.item.resolution.fallbackReason)
+        }
+    }
+
+    @Test
     fun refusesDefaultContentForAnExplicitBranch() = runBlocking {
         val fixture = Fixture()
         val client = client { request ->

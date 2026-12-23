@@ -51,6 +51,8 @@ fi
 "$ROOT/tools/android/gradle-with-s2-env.sh" "${GRADLE_ARGS[@]}"
 
 if [[ -f "$APK" ]]; then
+  python3 "$ROOT/tools/android/native/verify-libs.py" "$ROOT/android/libs/release/arm64-v8a" \
+    --apk "$APK" --allow-upstream-bridge
   "$JAVA_HOME/bin/java" --class-path "$ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar" \
     "$ROOT/tools/package/VerifyApkSignatures.java" "$APK" "$DIST_APK"
   mkdir -p "$(dirname "$DIST_APK")"

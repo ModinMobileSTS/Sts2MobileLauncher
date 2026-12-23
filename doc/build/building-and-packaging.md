@@ -1,5 +1,10 @@
 # 构建与打包流程
 
+## 0. 启动器发布：先内测，再公开
+
+1. **网盘内测。** 递增启动器末位版本号和 versionCode，按 [§9](#9-构建导入版-apk) 与 [§10](#10-构建直装版-apk) 依次打包。核对版本、签名和游戏本体是否随包，留存两个 APK、简洁的中英发布说明及 SHA-256。在指定的两个个人网盘分别准备当前版本文件夹，放入重命名后的 `导入版.apk` 和 `直装版.apk`。核对后每盘只分享该文件夹，不设提取码：夸克分享永久，钛盘文件按 `model=2` 保留 7 天。两个链接只在私聊交付。此阶段不打 tag、不推送、不创建 GitHub Release（含草稿）。具体目录和 CLI 命令见本地 `.agent/agent-docs/release-process.md`。
+2. **GitHub 正式发布。** 用户明确确认内测通过后，提交对应源码、推送发布 tag，使用原样归档的内测导入版创建草稿并核对附件 SHA-256，再公开发布。唯一 APK 附件命名为 `sts2-re-<版本>-importer.apk`；不上传直装版、本体或网盘链接。候选 APK 有变化时，重新走网盘内测。
+
 ## 1. 本地配置入口
 
 构建脚本通过仓库根目录的两个本地文件读取机器相关配置：
@@ -60,9 +65,10 @@ STS2_ORIGINAL_V1110_REFERENCE_DIR=/path/to/v0.111.0/bin/Debug
 # Historical V1130 flavor; shared v0.113.x gate uses the latest v0.113.1 reference.
 STS2_ORIGINAL_V1130_REFERENCE_DIR=/path/to/v0.113.1/data_sts2_windows_x86_64
 STS2_ORIGINAL_V1140_REFERENCE_DIR=/path/to/v0.114.0/data_sts2_windows_x86_64
+STS2_ORIGINAL_V1150_REFERENCE_DIR=/path/to/v0.115.0/data_sts2_windows_x86_64
 ```
 
-`STS2_ORIGINAL_*_REFERENCE_DIR` 目录需包含 `sts2.dll`、`GodotSharp.dll`、`0Harmony.dll`。这些是 compile gate 引用，不提交到仓库。
+`STS2_ORIGINAL_*_REFERENCE_DIR` 目录需包含 `sts2.dll`、`GodotSharp.dll`、`0Harmony.dll`，原版将 Steam 类型独立打包时还需同版本 `Steamworks.NET.dll`。运行 Steam 联机离线回归时使用完整的 Windows 原版 `data_sts2_windows_x86_64` 目录，不用精简的 GDRE 引用目录。这些引用不提交到仓库。
 
 v0.111.1 与 v0.111.0 复用现有 V1110 引用、`ReferenceFlavor=original-v0.111.0` 和 `STS2_TARGET_1110`；无需新增 flavor 或 V1111 环境变量。这里只共享 compile gate/托管实现，实际本体导出仍必须使用同版本的原版 ZIP 与源码/反导出工程。
 
@@ -87,11 +93,15 @@ v0.111.1 与 v0.111.0 复用现有 V1110 引用、`ReferenceFlavor=original-v0.1
 - 默认 build type：`release`，脚本执行 `assembleMonoRelease`
 - ABI：`arm64-v8a`
 - applicationId：`com.megacrit.sts2re`
-- versionName/versionCode：`v0.1.14` / `116`
+- versionName/versionCode：`v0.1.15` / `117`
+
+APK 中 DEX 不压缩（`useLegacyPackaging = false`），便于 Android 从 APK 直接映射并回收未使用的代码页，代价是 APK 更大；不改变原生库装载方式。本地开发/验证未发布兼容包改动请使用 `COMPAT_PACK_BUILD_MODE=matrix tools/package/build_importer_apk.sh`。
 
 `release` build type 当前保留 `debuggable true`，便于本地 sideload 和 `run-as` 验证。package 脚本使用 `RELEASE_KEYSTORE_*` 或 `local.properties` 中的签名配置；本地测试默认可使用 Android debug keystore。**已发布过 APK 后，更新必须保留原 keystore 中的同一私钥和证书**；即使原来使用 debug 证书，也不能直接换成新 release key 或重新生成同名 debug keystore，否则旧用户不能正常覆盖安装。正式发布的安全策略需单独规划，不能把更换签名 key 当作补齐签名方案。
 
-本地 payload 与 MOD 导入现在保留 ZIP 的 Java 解包路径，并通过 `libarchive-android` 支持常见非 ZIP 归档（RAR/RAR5、7z、tar/压缩 tar、gzip、bzip2、xz、zstd、lz4、cab、cpio、ar、lha 等）。归档仍先进入现有 staging，再做路径/内容校验；非 ZIP 归档的加密条目、符号链接/硬链接、设备等特殊文件、超过 200,000 个条目、单文件 8 GiB 或总展开 16 GiB 的输入会 fail closed。只有非 ZIP 导入首次使用归档解析器时加载 native library，普通 ZIP/单文件 MOD 不增加运行时解压开销；CPU、内存和临时磁盘成本只发生在导入期间。
+本地 ZIP 导入使用 Java，`Zip4j 2.12.0` 支持识别和解密 ZipCrypto/AES，普通 ZIP 不询问密码。只对启动器中手动选择的文件提示，不改变 APK 内置包、签名更新或下载路径。详见[导入归档格式与安全边界](../modding/mod-and-compat-notes.md#22-导入归档格式与安全边界)。
+
+本地 payload 与 MOD 还通过 `libarchive-android` 支持常见非 ZIP 归档（RAR/RAR5、7z、tar/压缩 tar、gzip、bzip2、xz、zstd、lz4、cab、cpio、ar、lha 等）。归档仍先进入现有 staging，再做路径/内容校验；非 ZIP 归档的加密条目、符号链接/硬链接、设备等特殊文件、超过 200,000 个条目、单文件 8 GiB 或总展开 16 GiB 的输入会 fail closed。只有非 ZIP 导入首次使用归档解析器时加载 native library，CPU、内存和临时磁盘成本只发生在导入期间。
 
 当前 app 仅打包 `arm64-v8a`，`libarchive-android:1.1.6` AAR 本地缓存大小约 3.98 MB，其中 arm64 `libarchive-jni.so` 约 2.03 MB 未压缩；最终 APK 增量取决于 Gradle 对 native library 的打包/压缩方式。该增量换取导入格式支持，不会增加游戏运行时的解压路径。
 
@@ -135,6 +145,71 @@ tools/android/sync-runtime-from-references.sh
 这些产物位于 `android/assets/dotnet_bcl/`、`android/libs/` 等 gitignored 路径，不手工维护。长期源码化状态和剩余阻塞见 [`source-dependencies.md`](source-dependencies.md)。
 
 FMOD 下载地址、参考目录布局和 SHA-256 见 [§4.4 FMOD Android 构建输入](#44-fmod-android-构建输入)。
+
+<a id="native-perf"></a>
+### 可选实验：从源码构建 Godot 和 Mono
+
+适用于 ARM64 `assembleMonoRelease` 的可选自编引擎/运行时替换（默认 `STS2_NATIVE_MODE=template` 仍使用参考模板）。仍需本章的完整参考模板、GodotSharp、.NET 9.0.7 BCL、插件和 matrix 引用。使用 Linux x86-64、NDK 28.1.13356709、SCons 4.8.1、CMake 3.28、Ninja、Python 3、Git、curl 和 unzip。源码放在仓库外的专用目录，不复用日常开发 checkout。首次执行：
+
+```bash
+export STS2_NATIVE_ROOT="$(realpath -m ../s2_native120)"
+mkdir -p "$STS2_NATIVE_ROOT"
+git clone --depth 1 --branch 4.5.1-stable https://github.com/godotengine/godot.git "$STS2_NATIVE_ROOT/godot"
+git clone --depth 1 --branch v9.0.7 https://github.com/dotnet/runtime.git "$STS2_NATIVE_ROOT/runtime"
+python3 -m venv "$STS2_NATIVE_ROOT/env"
+"$STS2_NATIVE_ROOT/env/bin/pip" install scons==4.8.1
+```
+
+在性能工作树根目录构建。先留一份同签名模板包，再做原生替换：
+
+```bash
+export PATH="$STS2_NATIVE_ROOT/env/bin:$PATH" COMPAT_PACK_BUILD_MODE=matrix
+source tools/android/env-from-s2.sh
+STS2_NATIVE_MODE=template tools/package/build_importer_apk.sh
+cp dist/sts2-re-importer.apk dist/sts2-re-perf-template.apk
+tools/android/native/build-godot.sh "$STS2_NATIVE_ROOT"
+bash tools/android/native/build-mono.sh "$STS2_NATIVE_ROOT"
+STS2_NATIVE_MODE=full tools/package/build_importer_apk.sh
+```
+
+`godot` 模式仅替换引擎，`full` 另替换 Mono 和四个配套组件。`template`（默认）重跑同步即恢复原模板。三者均复用相同的 Java 输入适配、兼容包选择、BCL 和图形设置。用 `adb install -r dist/sts2-re-perf-template.apk` 回滚，不清数据或卸载主应用。**不要**同时启用 `MONO_MEMORY_STATS_FIX=1`。只用可信本机构建目录；配方与库的 SHA-256 用于发现陈旧或混用产物，不是远端签名。原生构建接受对应干净版本或与当前补丁序列前缀一致的源码；若有其他改动，请另备干净源码。输出不入库。
+
+- 性能工作树同步时会校验 debug/release 的 GLThread、VkRenderer 与 GodotLib，并在 staged AAR 的渲染回调和交换返回处接入[可选性能记录](adb-automation-debugging.md#performance-recording)。`template` 不引入自编引擎的 JNI 依赖；更改 `PatchGodotSwap.java` 后使用 `godot/full` 时应先重跑 `build-godot.sh` 更新配套构建。
+- Godot `f62fdbde15035c5576dad93e586201f4d41ef0cb`，按固定 SHA 获取 Swappy。自编版本在 release AAR 内同时替换引擎、加入许可和匹配的 GLThread 回调。输入适配之后检查 `GodotLib` 与 `GLThread` 的 SHA 和唯一 swap 调用点，保留原 swap 结果和上下文丢失处理。不单拷 `.so`，不改参考 AAR、C++ 运行库或原插件。GLES 3.1 及以上复用画布顶点布局，3.0 仍逐批指定指针；缓存只在当前绘制批次范围内有效，繁忙缓冲区可换存储，可能增加瞬时显存。既不降渲染分辨率也不删特效。普通游戏节点缓存缺失的通知处理器，保留销毁回调。Mono 直接打开启动器已准备的程序集文件；更新改用临时文件原子替换，避免截断旧映射。
+- GLES 普通限帧循环在上次交换成功后，先提交本帧再等待剩余时间，交换本身已耗完预算就不再等。首帧、低功耗循环、无上限和 Vulkan 仍走引擎原路径。若要单独对照限帧顺序，冷启动前 `adb shell setprop debug.sts2.pre_swap 1`，结束后 `adb shell setprop debug.sts2.pre_swap 0` 并重启测试进程。只在允许设置该调试属性的设备上使用。
+- `full` 需要带专用预热和资源回收入口的 Mono 及四个配套组件，除这两个入口外所有导出仍须与参考集合一致。只接受已匹配的本地源码配方。实测须核对启动日志、触摸唤醒、切后台、场景重载、回放、完整 GC 和 MOD 兼容；回退 `template` 保留本轮相同的托管兼容层，不等同于回退整个版本。对照进局停顿时同时检查首次打开局内设置的延迟。
+- 自编 GLES 将符合条件的持续 2D 粒子长预处理合并到最多 60 步，包括固定刷新率的缺费提示。仅近似模拟初始分布，大步长下轨迹可能有变化，不影响正常帧步进。Android 游戏模板把受支持的噪声图首次生成放到后台；上传前可能暂时显示占位纹理。自编 Release 不再重复报告已确认可用的同一 UID 文本回退；缺失文件仍按原版报错。
+- 自编引擎按共同祖先下的兄弟顺序比较树内节点，在分组派发时共享只读快照。验证要覆盖内部子节点、重排、重新挂接、回调内增删组成员、相对及唯一节点路径。GLES 在同一绘制段内复用纹理查询和纹理单元状态，检查嵌套裁剪、自定义采样器和普通纹理交替，不以调用次数代替像素检查。
+- 着色器编译时复用关键字和内置函数索引，减少首次显示粒子时的解析开销；不保留已无人使用的材质。节点回池时按信号查询连接，不改断开规则。GLES 对反复刷新的小型 2D 网格按字节比对颜色和 UV，最多保留 256 KiB 属性数据；只对完整替换的 2D 顶点流允许驱动另用存储，局部改动保留其他顶点。
+- 自编引擎复用内置控件和窗口的主题继承链，不缓存主题值；变体优先级、动态改色、重新挂接和扩展类仍按当前主题解析。自编 Mono 在串行全堆回收时预取即将扫描的对象，不改变根、标记顺序、转移或回收条件。真机对照须覆盖主题变更与重挂、跨代引用、固定对象和多次完整回收。
+- 本地 matrix 为 `0.8.2-dev.1`，无官方 revision。覆盖安装时比 `0.8.1` 新、比正式 `0.8.2` 旧；不修改官方发布 pin。测试[使用底层优化](../runtime/compat-pack-loading-flow.md#performance-preloading)需配套 `full` 和本地 matrix（或后续发布的 `v0.8.2` 官方包），不能用官方旧包代替。
+- 自编 GLES 在进度画面扫描公共资源、`res://scenes`（不含 `scenes/debug`）、`res://materials` 和 `res://shaders` 的文本场景、材质与独立 `.gdshader`。`2d-v3` 使旧扫描记录失效。只准备 2D 程序，跳过无关贴图、骨骼和字体，按实际绘制方式准备画布程序及内置裁剪、分组合成。选角、换幕及进房时补充新材质。模板引擎、Vulkan、禁用 GLES 缓存或驱动不支持程序二进制时不运行。清缓存不会影响存档，但下次启动要重新准备。
+  更换 MOD 组合后，即使程序二进制仍在，也可能重新扫描材质。回归时除空缓存和原样重启外，还要保留二进制切换 MOD 组合，确认重新扫描、动态纹理更新和进入菜单都能完成；不需要先清空缓存。
+- 纯 2D 的普通单视图目标不预留 3D 深度纹理，首次需要 3D 时再挂接。空画布不占用绘制缓冲槽，大批绘制按需续用新缓冲。动态灰度字形首张图集按字号小页起步，后续可扩页，不降低字形像素尺寸。真机检查 2D 转 3D 遮挡、跨缓冲绘制、中文字形和描边扩页；对比内存时分别列出 RSS、换出量和渲染器统计，三者不能直接相加。
+- 首次完成后按游戏版本、本体 DLL 和 PCK 摘要、兼容包及 MOD 上下文、实际 GPU/驱动与 Godot 着色器缓存版本核对已落盘程序；命中时跳过全量扫描。运行时仍须由驱动加载二进制，缺失或被拒绝会重新编译。运行中动态生成的材质、MOD、自定义特效及驱动内部缓存不在此保证内。
+- 默认公共预加载补充易伤、虚弱、集中和缩小等常用能力图标。只常驻少量通用特效，其余按局和房间准备。配套 Mono 按本体程序集发现安全的战斗方法，不模拟出牌、不生成额外校验和或回放。真机需要同时覆盖首次编译、嵌套内联与正常出牌，桌面 .NET 不代表此运行时。
+- 游戏和 BCL 使用文件映射，只有可替换的兼容入口 `STS2Mobile.dll` 使用带原始路径的内存快照。`Assembly.Location` 与 `getFilesDir()` 必须和启动配置的路径拼写一致，避免 `/data/user/0` 与 `/data/data` 指向同一目录时误用全局存档。系统语言使用 `Locale.toLanguageTag()`，保留文字和地区。真机检查简中环境能进入菜单，隔离配置的存档只写到该配置下，不能有 `Account root is outside` 或 `CultureNotFoundException`。
+- Mono `3c298d9f00936d651cc47d221762474e25277672`，按需分配 JIT 临时表、优化 SGen 脏卡扫描；物理总量按总页数计算，不改堆上限。Harmony 生成的程序集访问受保护成员和嵌套类型时，按 `IgnoresAccessChecksTo` 指定的目标程序集执行，与私有成员一致；没有关闭全局访问检查，不能据此保证依赖旧定制 VM 的第三方 MOD 兼容。升级引擎/运行时后跑 `CompatLaunchReadinessTest`、`AndroidRuntimeEnvironmentTest`，按[实战基准](adb-automation-debugging.md#gameplay-benchmark)对比冷启动、原画质出牌、帧尾、放电整机功率、进程 RSS 与换出量，并实测无 MOD 菜单和触摸唤醒。
+
+自编运行时的专项离线检查（沿用上面的环境；另按运行时文档跑两种 `FramePreparation.Tests` 的真实 GLES 测试）：
+
+```bash
+c++ -std=c++17 -I"$STS2_NATIVE_ROOT/godot" tools/android/native/test-frame-pacer.cpp -o "$STS2_NATIVE_ROOT/test-pacer"
+"$STS2_NATIVE_ROOT/test-pacer"
+cc -std=gnu17 -Wall -Wextra -Werror -pthread tools/android/native/test-frame-trace.c -o "$STS2_NATIVE_ROOT/test-trace" && "$STS2_NATIVE_ROOT/test-trace"
+c++ -std=c++17 -I"$STS2_NATIVE_ROOT/godot/drivers/gles3/storage" tools/android/native/test-particle-preprocess.cpp -o "$STS2_NATIVE_ROOT/test-particles" && "$STS2_NATIVE_ROOT/test-particles"
+python3 tools/debug/test_native_frames.py
+export DOTNET_ROOT="$(dirname "$(realpath "$DOTNET_BIN")")"
+ref=$(sts2_compat_reference_dir_for_flavor original-v0.115.0)
+"$DOTNET_BIN" run --project port-mod/tests/FirstRunJitProfile.Tests -- "$ref/sts2.dll"
+LD_PRELOAD=libgcc_s.so.1 "$DOTNET_BIN" run -c Release --project port-mod/tests/CardHotPath.Tests \
+  -p:CompatReferenceDir="$ref" -p:HarmonyReferenceDir="$PWD/android/assets/dotnet_bcl"
+LD_PRELOAD=libgcc_s.so.1 "$DOTNET_BIN" run -c Release --project port-mod/tests/AsyncSave.Tests -p:CompatReferenceDir="$ref"
+LD_PRELOAD=libgcc_s.so.1 "$DOTNET_BIN" run --project port-mod/tests/CombatHotPath.Tests \
+  -p:CompatReferenceDir="$ref" -p:HarmonyReferenceDir="$PWD/android/assets/dotnet_bcl"
+```
+
+这些检查覆盖限帧状态、逐帧归因、原版方法筛选、信号回调及回放数据边界，不验证 Android 实际交换时刻、完整卡牌回池或 ARM64 JIT 行为。`FirstRunJitProfile.Tests` 在配套自编 Mono 宿主上追加 `--mono` 可验证首次调用才执行静态初始化、前后台并发编译、学习快照重载及运行期增量。真机另查 `Combat JIT plan`、`Background combat JIT complete`、`jit.select` 和 `Transition warmup`；不要把发现总数当作编译预算。
 
 ### 4.1 实验性 Mono 内存总量修复（默认关闭）
 
@@ -232,7 +307,7 @@ tools/android/gradle-with-s2-env.sh testMonoReleaseUnitTest \
 
 Android ARM64 的 FMOD 2.03.06 三件套和原始插件 AAR 来自 Utopia-rise `fmod-gdextension` [6.1.0-4.5.0](https://github.com/utopia-rise/fmod-gdextension/releases/tag/6.1.0-4.5.0) 的预编译发布资产 [`addons.zip`](https://github.com/utopia-rise/fmod-gdextension/releases/download/6.1.0-4.5.0/addons.zip)，不是源码快照。该 tag 对应提交 [`fda1f89`](https://github.com/utopia-rise/fmod-gdextension/commit/fda1f89a08c0048ed313b333f90b7a7258ce2e61)。本地构建输入所用的 ZIP 与 [GitHub 发布资产](https://api.github.com/repos/utopia-rise/fmod-gdextension/releases/assets/295443658) 的 SHA-256 一致：`8796f6cd1cb38bf7ff4da2648f8af2695244ffdb80a7ac4ab8a171ca44895713`。
 
-1. 解压 `addons.zip`，将 `.env` 中的 `STS2_FMOD_PLUGIN_AAR` 指向解压后的 `fmod/libs/android/fmod-release.aar`。该 AAR 内含 `libs/fmod.jar`。同目录下 `arm64/` 已包含脚本要求的 `libfmod.so`、`libfmodstudio.so` 和 `libGodotFmod.android.template_release.arm64.so`，三者均通过 [同步脚本的 SHA-256 校验](../../tools/android/sync-runtime-from-references.sh#L45-L58)。保留此目录结构即可使用默认路径；如果配置了 `STS2_FMOD_ANDROID_LIBS_DIR` 或 `runtime.fmod_android_libs_dir`，应指向这份 `arm64/`。
+1. 解压 `addons.zip`，将 `.env` 中的 `STS2_FMOD_PLUGIN_AAR` 指向解压后的 `fmod/libs/android/fmod-release.aar`。该 AAR 内含 `libs/fmod.jar`。同目录下 `arm64/` 已包含脚本要求的 `libfmod.so`、`libfmodstudio.so` 和 `libGodotFmod.android.template_release.arm64.so`，三者均通过 [SHA-256 校验](../../tools/android/native/verify-libs.py)。默认使用这份上游三件套，其中桥只按 4 KiB 对齐；16 KiB 构建见下节。
 2. 将同一份原始 `fmod-release.aar` 放入 `$STS2_ANDROID_RUNTIME_REFERENCE_ROOT/libs/release/fmod-release.aar`。当前脚本只用 `STS2_FMOD_PLUGIN_AAR` 覆盖 debug 的 AAR，release 的 AAR 随参考 `libs/` 同步；两份 staged AAR 都会应用 Java shim，不修改参考输入。
 
 同步时校验的是**打包前**的桥。Gradle 的 `stripMonoReleaseDebugSymbols` 会处理 ELF；对上游桥执行 `llvm-strip --strip-unneeded` 的结果，与 v0.1.13 importer APK 中的桥逐字节一致。
@@ -242,7 +317,34 @@ Android ARM64 的 FMOD 2.03.06 三件套和原始插件 AAR 来自 Utopia-rise `
 | `addons.zip` 内的构建输入 | `4e5c2529134ed8424a2958e2ed3825a0383ec9b33ffb853778eddd0174ea68fc` |
 | v0.1.13 importer APK 内的打包产物 | `63c1455ca51f25b342bf808e41450e92091038d72560829b57f99a217b6013e9` |
 
-不要用 APK 中已 strip 的桥作为输入，也不需要重编 FMOD 插件。此 ZIP 只提供 FMOD 部分；构建仍需配套 Godot/Mono 参考运行时（含未打补丁的 `MonoMod.Utils.dll`）、crypto native JAR 和 Gradle wrapper JAR。发布 APK 不能直接代替参考目录；第三方二进制的再分发遵循[各自许可](../../THIRD_PARTY_LICENSES.md)。
+不要用 APK 中已 strip 的桥作为输入。此 ZIP 只提供 FMOD 部分；构建仍需配套 Godot/Mono 参考运行时（含未打补丁的 `MonoMod.Utils.dll`）、crypto native JAR 和 Gradle wrapper JAR。发布 APK 不能直接代替参考目录；第三方二进制的再分发遵循[各自许可](../../THIRD_PARTY_LICENSES.md)。
+
+<a id="fmod-16k"></a>
+#### 4.4.1 Android ARM64 16 KiB 构建
+
+Steam 本体和创意工坊的 `libworkshop_zstd.so` 静态链接 Prefab 1.5.2，不再打包 `libzstd.so`。**只改 zstd 不能消除系统兼容性告警**。默认保留上游 4 KiB 桥并提示；要构建 16 KiB 版本，先按 §4.4 准备原始输入，再单独重编一次桥。不改原始文件、引擎库、Java AAR 或游戏 Bank。
+
+在 Linux x86-64 上使用 NDK `28.1.13356709`、SCons `4.8.1`（在 `PATH` 中）、Git 和 tar。脚本从指定 Git 仓库的固定提交读取插件、godot-cpp 子模块和 [FMOD 2.03.06 公共头文件](https://github.com/fmod/fmod-for-unreal/tree/716995c9b06c664871de311141af8658661ee9b8/FMODStudio/Source/FMODStudio/Public/FMOD)，只链接 §4.4 的两份 ARM64 release 引擎库，不需要 Unreal 或 FMOD 账号。源码、头文件、生成库均不提交。
+
+```bash
+mkdir -p .agent/reference-repos
+GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 -b 6.1.0-4.5.0 --recurse-submodules --shallow-submodules \
+  https://github.com/utopia-rise/fmod-gdextension.git .agent/reference-repos/fmod-gdextension-6.1.0
+git clone --single-branch -b 2.03-UE5.5 --no-checkout \
+  https://github.com/fmod/fmod-for-unreal.git .agent/reference-repos/fmod-ue-203
+tools/android/native/build-fmod.sh .agent/reference-repos/fmod-gdextension-6.1.0 .agent/reference-repos/fmod-ue-203
+```
+
+完成后在 `.env` 设置 `STS2_FMOD_ANDROID_LIBS_DIR=local-inputs/fmod-16k/arm64`，或在 `local.properties` 设置 `runtime.fmod_android_libs_dir=local-inputs/fmod-16k/arm64`。不要修改 `STS2_FMOD_PLUGIN_AAR`。回滚时恢复原目录再完整打包。两种桥的输入和打包后允许的摘要都在 `verify-libs.py` 中，不提供跳过校验的自定义摘要。
+
+```bash
+tools/package/build_importer_apk.sh
+# 严格验收：不允许旧桥。直装版替换最后一个路径。
+source tools/android/env-from-s2.sh
+python3 tools/android/native/verify-libs.py local-inputs/fmod-16k/arm64 --apk dist/sts2-re-importer.apk
+```
+
+导入版与直装版在覆盖稳定 APK 之前，检查 ARM64 各 `.so` 的 LOAD 对齐、RELRO 尾页、FMOD release 依赖和入口、JNI 入口、残留 zstd 共享库及依赖，并用 Build Tools 35 的 `zipalign -c -P 16 4` 检查 ZIP 布局。打包脚本仅为明确匹配上游原版的桥保留 4 KiB 例外。产物检查不等于设备兼容性：发布前在 4 KiB、16 KiB 设备分别验证冷启动、音频播放及后台恢复、Steam 本体和创意工坊 VZstd 下载。
 
 ## 5. 构建当前 compat fallback
 
@@ -257,7 +359,7 @@ android/assets/dotnet_bcl/STS2Mobile.dll
 android/assets/port_compat.pck
 ```
 
-默认 `ReferenceFlavor` 来自 `local.properties` 的 `compat.default_reference_flavor`（未配置时使用 `original-v0.114.0`）。可临时覆盖：
+默认 `ReferenceFlavor` 来自 `local.properties` 的 `compat.default_reference_flavor`（未配置时使用 `original-v0.115.0`）。可临时覆盖：
 
 ```bash
 # 保留的旧稳定版 v0.108.0
@@ -285,6 +387,20 @@ REFERENCE_FLAVOR=original tools/android/build-port-mod.sh
 
 脚本会从 `.env` 解析对应的 `STS2_ORIGINAL_*_REFERENCE_DIR`，并通过 MSBuild 属性 `CompatReferenceDir` 传入，不依赖 `port-mod/refs` 中的个人 symlink。
 
+<a id="bionic-steam"></a>
+### 5.1 原版 Steam 联机与同版本覆盖测试
+
+本地 `matrix` 用同一个 `sts2-android-compat` 完整包支持本地和 Steam 联机，不再设置单独的包 ID 或名称。要在已安装内置 `0.8.1` 的设备上测试，使用相同的版本号；默认开发版 `0.8.1-dev.1` 会被防降级规则拦截：
+
+```bash
+COMPAT_PACK_BUILD_MODE=matrix COMPAT_MATRIX_VERSION=0.8.1 \
+tools/package/build_importer_apk.sh
+```
+
+这是本地构建，不声明官方 revision，不覆盖已发布的 ZIP，也不改 `release` 的固定 tag。相同版本的旧内置包会按 ZIP 摘要刷新；同版在线安装或手动导入的完整包不会自动覆盖。如需在这类设备上测试，可先备份自装包，再在“版本 → 兼容包”移除旧完整包并安装内置包。旧实验版内置包绑定会在主线包具备相同目标和联机能力后自动迁移，手动导入的包不按实验版处理。
+
+已发布的签名 `v0.8.1`、legacy、offline bootstrap 和关闭兼容包的路径不支持原版 Steam 联机。不要把客户端 `.tzst` 或解压库放入 APK、兼容包或仓库。组件要求、开关与联机验证见[启动流程](../runtime/compat-pack-loading-flow.md#bionic-steam)。
+
 ## 6. 构建内置兼容包
 
 先按目的选流程：
@@ -308,7 +424,7 @@ android/assets/compat_packs/sts2-android-compat.zip
 android/assets/compat_packs/sts2-android-offline-bootstrap.zip
 ```
 
-默认 `COMPAT_PACK_BUILD_MODE=release`。`sts2-android-compat.zip` 是从 [官方 Release](https://github.com/ModinMobileSTS/sts2-android-compat/releases) 验签后原样内置的 schema 2 full family，当前固定 `v0.8.0`（revision 800，11 个 target）。`matrix` 本地模式生成相同结构的开发包：
+默认 `COMPAT_PACK_BUILD_MODE=release`。`sts2-android-compat.zip` 是从 [官方 Release](https://github.com/ModinMobileSTS/sts2-android-compat/releases) 验签后原样内置的 schema 2 full family，当前固定 `v0.8.1`（revision 801，12 个 target）。`matrix` 本地模式生成相同结构的开发包：
 
 ```text
 android/assets/compat_packs/sts2-android-compat.zip
@@ -334,7 +450,7 @@ offline-bootstrap/tools/test-offline-contract.sh
 tools/android/stage-bundled-compat-packs.sh
 ```
 
-当前 11 个 active metadata target：
+当前 12 个 active metadata target：
 
 - `v0.103.x`（支持 `v0.103.2` / `v0.103.3`，`ReferenceFlavor=original`）
 - `v0.106.1-beta`（旧 beta，`ReferenceFlavor=original-v0.106.1`）
@@ -346,7 +462,8 @@ tools/android/stage-bundled-compat-packs.sh
 - `v0.111.0`（旧 public beta，独立 API/transport-handshake target，`ReferenceFlavor=original-v0.111.0`）
 - `v0.111.1`（当前 stable / `public`，独立 metadata target，复用 `ReferenceFlavor=original-v0.111.0`、现有 V1110 引用与 `STS2_TARGET_1110`）
 - `v0.113.0` / `v0.113.1`（保留的 public beta，共享稳定 target id `v0.113.0`、显示 v0.113.x；历史 `ReferenceFlavor=original-v0.113.0` 与 `STS2_TARGET_1130` 保留，引用使用 v0.113.1）
-- `v0.114.0`（当前 public beta，独立 target 及 `ReferenceFlavor=original-v0.114.0`，使用 V1140 原版引用和现有 `STS2_TARGET_1130`）
+- `v0.114.0`（保留的 public beta，独立 target 及 `ReferenceFlavor=original-v0.114.0`，使用 V1140 原版引用）
+- `v0.115.0`（当前 public beta，独立 target 及 `ReferenceFlavor=original-v0.115.0`，使用 V1150 原版引用）
 
 同一 variant 覆盖多个 API-compatible 原版 DLL 时，target 的 `sts2_dll_sha256` 可声明为字符串数组；构建脚本会原样写入 schema 2 manifest，启动器会遍历全部元素做精确 SHA 匹配。旧单字符串 manifest 继续兼容。
 
@@ -377,6 +494,7 @@ cd port-mod
 ./tools/build-compat-matrix.sh --target v0.111.1
 ./tools/build-compat-matrix.sh --target v0.113.0
 ./tools/build-compat-matrix.sh --target v0.114.0
+./tools/build-compat-matrix.sh --target v0.115.0
 ./tools/build-compat-matrix.sh
 ```
 
@@ -424,7 +542,7 @@ python3 port-mod/tools/test-compat-release-signing.py
 )
 ```
 
-**正式发布（以下命令会上传）：**父仓库与 `port-mod` 均需干净；确保 submodule HEAD 已存在于目标 GitHub 仓库。`--revision` 必须高于历史发布，`--min-launcher-version-code` 按实际可安装的最低启动器设定。直接构建 matrix 可用 `COMPAT_MATRIX_REVISION` / `COMPAT_MIN_LAUNCHER_VERSION_CODE` / `COMPAT_MIN_LAUNCHER_VERSION_NAME` 或对应 CLI flags；本地开发默认 `0.7.3-dev`、revision 703、最低 code 115，不继承官方发布号。
+**正式发布（以下命令会上传）：**父仓库与 `port-mod` 均需干净；确保 submodule HEAD 已存在于目标 GitHub 仓库。`--revision` 必须高于历史发布，`--min-launcher-version-code` 按实际可安装的最低启动器设定。直接构建 matrix 可用 `COMPAT_MATRIX_REVISION` / `COMPAT_MIN_LAUNCHER_VERSION_CODE` / `COMPAT_MIN_LAUNCHER_VERSION_NAME` 或对应 CLI flags；本地开发默认 `0.8.1-dev.1`、最低 code 115、不声明 revision。SemVer 允许以该开发包更新旧 `0.8.0`，也保留将来升级到正式 `0.8.1` 的路径。
 
 ```bash
 port-mod/tools/publish-compat-release.sh \
@@ -527,11 +645,13 @@ tools/package/build_importer_apk.sh
 2. 构建当前 compat fallback。
 3. 按 [§6.2](#62-构建带官方兼容包的-apk) 验签并原样内置固定 tag 的 full family，另构建并 stage offline bootstrap；输出到 gitignored 的 `android/assets/compat_packs/`。测试本地补丁时改用 [§6.3](#63-本地开发与测试)。
 4. 执行 `local.properties` 中的 `android.gradle.task`（默认 `assembleMonoRelease`）。
-5. 验证 APK 的 v1/v2/v3 签名；稳定输出位置已有旧 APK 时比较证书，成功后复制到 `android.importer.dist`（默认 `dist/sts2-re-importer.apk`），移除输出位置残留的 `.idsig` 并输出 APK SHA-256。
+5. 检查[原生库及对齐](#fmod-16k)，验证 APK 的 v1/v2/v3 签名；稳定输出位置已有旧 APK 时比较证书，成功后复制到 `android.importer.dist`（默认 `dist/sts2-re-importer.apk`），移除输出位置残留的 `.idsig` 并输出 APK SHA-256。
 
-正式 APK 默认声明 `android:appCategory="game"` / `android:isGame="true"`，让 OEM 游戏/GPU 调度识别 `GodotApp`。设置页“系统”分区预加载下方及游戏内 Android 设置提供三挡刷新率：默认高刷、请求 60Hz、跟随系统，对应 `android_display_refresh_rate_mode=high/60hz/system`。旧高刷开关 true/false 迁移为 high/system；新字段优先，迁移后移除旧字段。60Hz 只接受当前尺寸下的近似 60Hz（含 59.94Hz）目标，设备不暴露目标时撤销旧请求并交回系统，不保证 OEM 采纳，也不改变游戏 FPS 上限或 VSync。`HighRefreshRateController` 只在 resumed + focused + render Surface 有效时应用，失焦、pause、destroy 或 Surface 销毁时取消延迟任务，以 100/500/1500ms 有限重试等待 Surface。Android 12+ 使用 `CHANGE_FRAME_RATE_ALWAYS`，同一 Surface 未变的请求不重复投票，三挡切换允许更新/撤销 vote；精确 mode 使用 `preferredDisplayModeId`，alternative-only 清空 mode ID 并使用 `preferredRefreshRate`，随后有界验证实际 mode/Hz。不使用 `SurfaceControl` 或改 Surface 尺寸。设置页同一分区保留默认关闭的“Show performance overlay”开关；开启后下次启动加载 `godot-debug-menu`，显示 FPS、帧时间、CPU/GPU frame graph 和渲染器/硬件信息。
+正式 APK 默认声明 `android:appCategory="game"` / `android:isGame="true"`，让 OEM 游戏/GPU 调度识别 `GodotApp`。设置页“系统”分区预加载下方及游戏内 Android 设置提供三挡刷新率：默认高刷、请求 60Hz、跟随系统，对应 `android_display_refresh_rate_mode=high/60hz/system`。旧高刷开关 true/false 迁移为 high/system；新字段优先，迁移后移除旧字段。60Hz 只接受当前尺寸下的近似 60Hz（含 59.94Hz）目标，设备不暴露目标时撤销旧请求并交回系统，不保证 OEM 采纳，也不改变游戏 FPS 上限或 VSync。`HighRefreshRateController` 只在 resumed + focused + render Surface 有效时应用，失焦、pause、destroy 或 Surface 销毁时取消延迟任务，以 100/500/1500ms 有限重试等待 Surface。Android 12+ 使用 `CHANGE_FRAME_RATE_ALWAYS`，同一 Surface 未变的请求不重复投票，三挡切换允许更新/撤销 vote，精确 mode 设置 ID，alternative-only 清空 ID 并使用刷新率偏好，随后有界验证实际 mode/Hz。不使用 `SurfaceControl` 或改 Surface 尺寸。“系统 → 性能面板”支持关闭、极简、简洁、完整，下次启动生效。内置 `v0.8.1` 支持轻量档；旧版 `v0.8.0` 只判断启动标记是否存在，三个开启档都会显示完整面板。
 
 Java 不再把 `fullscreen_render_size` 转换为 Godot `--resolution`。根窗口始终使用 `CanvasItems`：Auto 比例取 UI scale target，固定比例取对应 fixed target，`global_scale` 独立作为 `ContentScaleFactor`。游戏内切换 `fullscreen_render_size` 后，compat 会先完成高层 `ContentScale*` setter，再只用 `RenderingServer.ViewportSetRenderDirectToScreen(false)`、`ViewportSetSize()` 与 `ViewportSetGlobalCanvasTransform()` 即时调整根 renderer RT；scene Window、输入变换与 Android Surface 均不改变，也不使用 `SurfaceHolder.setFixedSize()` 或 `ViewportAttachToScreen()`。`0x0` 恢复 native attachment 尺寸与原始 canvas transform；非零预设按当前 native attachment 比例以 Expand 语义覆盖请求矩形，例如 `2400x1080` 设备选择 `1280x720` 时实际 target 为 `1600x720`。自定义目标长边上限为 `max(4096, native 长边)`。根 Window `SizeChanged`、resume 与 ContentScale repair 后会重投 renderer 状态，因此动态切换前后内容相对大小与触控坐标保持不变，高刷 Surface 生命周期也不受分辨率切换影响。
+
+「设置 → 系统」提供独立开关「降低战斗渲染分辨率」（默认关闭）以及「战斗渲染分辨率比例」（默认 80%，可选 50%–95%）。开启后在自动 `0x0` 下横屏战斗按所选比例缩放内部渲染目标，离开战斗恢复原分辨率；竖屏、手选分辨率或关闭此项不应用。自编 GLES 在放大普通窗口输出时使用双线性过滤。模板回滚只换引擎和运行时，**不会**改写此选项。比较引擎开销时请保持该开关关闭；测试降分辨率的收益时，再单独打开对照。核对显示日志中的 `effective`、`combatScale` 与 `surface`，同时检查实际卡面文字和触控。
 
 ## 10. 构建直装版 APK
 
@@ -555,7 +675,7 @@ tools/package/build_direct_apk.sh
 4. 用与导入版相同的[兼容包 staging](#6-构建内置兼容包)：默认验签并内置固定 tag 的 full family，另构建 offline bootstrap。
 5. 临时复制 zip 到 `android/assets/payload/SlayTheSpire2.zip`。
 6. 执行 Gradle task。
-7. 按 §3.1 验证 v1/v2/v3 签名和已有稳定 APK 的证书连续性，复制 APK 到 `android.direct.dist`（默认 `dist/sts2-re-direct.apk`），移除输出位置残留的 `.idsig` 并输出 APK SHA-256；脚本退出时删除临时游戏 zip。
+7. 检查[原生库及对齐](#fmod-16k)，按 §3.1 验证 v1/v2/v3 签名和已有稳定 APK 的证书连续性，复制 APK 到 `android.direct.dist`（默认 `dist/sts2-re-direct.apk`），移除输出位置残留的 `.idsig` 并输出 APK SHA-256；脚本退出时删除临时游戏 zip。
 
 ## 11. 生成 Android 优化本体 zip（可选）
 
@@ -574,6 +694,7 @@ tools/package/build_android_body_zip.sh \
 - `SlayTheSpire2.pck` 由临时 Godot 工程通过 Android `--export-pack` 重新生成，启用 ETC2/ASTC 导入，并过滤 PC 用的 BPTC/S3TC 纹理、`.godot/mono` publish、桌面 native runtime 等。
 - 字体 import 会在临时工程中关闭 MSDF 大 fontdata 设置，以接近移植版体积；Sentry autoload/GDExtension 会同时在 `project.godot` 与 `project.binary` 中禁用。
 - 临时工程会从 `.tscn` / `.tres` 引用合成缺失的 `.uid` sidecar，确保重导出的 `.godot/uid_cache.bin` 继续匹配原场景里的 `uid://...` 引用，避免 Android 首帧资源绑定崩溃。
+- 最终 PCK 按 `.tres`、Spine 声明及导入重映射补齐 UID 表。UID 冲突、损坏缓存和缺失目标会中止打包，不覆盖原版文件。
 - Spine `.atlas` / `.skel` 导入产物是平台无关资源；若 headless Linux export 环境没有 Spine editor importer，脚本会从源工程 `.godot/imported` 注入 `.spatlas` / `.spskel` 与对应 `.atlas.import` / `.skel.import` remap 到最终 PCK，并在缺失时失败，避免主菜单、地图节点或战斗场景黑屏。
 - 产物仍满足 `validate_payload_zip.py` 与当前 launcher 导入格式，可在导入版 APK 中当普通 payload zip 导入；输入 PC zip 若包含单一顶层目录（例如 `Slay the Spire 2/...`），脚本会自动识别并在输出 zip 中展平。
 - ZIP 校验、依赖读取和重打包共用归一化名称到原始 `ZipInfo` 的索引；反斜杠条目及单顶层目录包仍读取真实条目，不按归一化字符串重新查找原 ZIP。归一化后重名会明确失败，避免校验与重打包选中不同内容。回归：`python3 tools/package/test_payload_zip.py`（仅合成资源）。
@@ -606,11 +727,11 @@ tools/package/build_android_body_zip.sh \
   --source-dir "/path/to/s201111" \
   --out "dist/payload/sts2-v0.111.1-android-body.zip"
 
-# v0.114.0 当前 public beta（匹配该版本的 PC ZIP 与恢复工程）
+# v0.115.0 当前 public beta（匹配该版本的 PC ZIP 与恢复工程）
 tools/package/build_android_body_zip.sh \
-  --pc-zip "/path/to/sts2-v0.114.0-pc.zip" \
-  --source-dir "/path/to/s201140" \
-  --out "dist/payload/sts2-v0.114.0-android-body.zip"
+  --pc-zip "/path/to/sts2-v0.115.0-pc.zip" \
+  --source-dir "/path/to/s201150" \
+  --out "dist/payload/sts2-v0.115.0-android-body.zip"
 ```
 
 v0.111.1 的优化本体 ZIP 保留该版本原版 DLL 与 release 身份，并使用匹配的 .1 资源工程导出 PCK；复用 .0 compile gate 不允许混用 .0 ZIP/PCK。导出成功只证明构建/归档流程完成，不是 Android UI、玩法、普通 MOD 或联机实测通过。
@@ -673,8 +794,8 @@ rg 'preferredRefreshRate' \
 # payload zip 校验
 tools/package/validate_payload_zip.py "/path/to/SlayTheSpire2.zip"
 
-# 当前 public-beta v0.114.0 compile gate
-REFERENCE_FLAVOR=original-v0.114.0 tools/android/build-port-mod.sh
+# 当前 public-beta v0.115.0 compile gate
+REFERENCE_FLAVOR=original-v0.115.0 tools/android/build-port-mod.sh
 
 # 旧 v0.110.x compile gate（历史 flavor，引用为 v0.110.1）
 REFERENCE_FLAVOR=original-v0.110.0 tools/android/build-port-mod.sh
@@ -697,9 +818,9 @@ tools/android/generate-material-symbol-vectors.py --check
 
 # standalone dotnet 编译也可显式传入 CompatReferenceDir
 "$DOTNET_BIN" build port-mod/STS2AndroidPortCompat/STS2Mobile.csproj \
-  -p:ReferenceFlavor=original-v0.114.0 \
+  -p:ReferenceFlavor=original-v0.115.0 \
   -p:DefineConstants=STS2_TARGET_1130 \
-  -p:CompatReferenceDir="$STS2_ORIGINAL_V1140_REFERENCE_DIR" -v:q
+  -p:CompatReferenceDir="$STS2_ORIGINAL_V1150_REFERENCE_DIR" -v:q
 ```
 
 ## 13. ADB 自动化调试

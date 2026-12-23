@@ -108,12 +108,55 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/CombatBackgroundPatches.cs" \
     "STS2AndroidPortCompat/Patches/EventLayoutPatches.cs" \
     "STS2AndroidPortCompat/Patches/MobileLayoutPatches.cs" \
+    "STS2AndroidPortCompat/Patches/MainMenuTouchScrollPatches.cs" \
+    "STS2AndroidPortCompat/Patches/BackdropLayoutPatches.cs" \
+    "STS2AndroidPortCompat/Patches/CardViewLayoutPatches.cs" \
     "STS2AndroidPortCompat/Patches/MerchantLayoutPatches.cs" \
     "STS2AndroidPortCompat/Patches/CombatAnimationWarmupPatches.cs" \
     "STS2AndroidPortCompat/Patches/SpineWarmupPreview.cs" \
     "STS2AndroidPortCompat/Patches/RenderReplicaWarmup.cs" \
     "STS2AndroidPortCompat/Patches/RenderWarmupPatches.cs" \
     "STS2AndroidPortCompat/Patches/LifecycleAndPerformancePatches.cs" \
+    "STS2AndroidPortCompat/Patches/PreloadPolicy.cs" \
+    "STS2AndroidPortCompat/Patches/TransitionWarmup.cs" \
+    "STS2AndroidPortCompat/Patches/RoomAssetPlan.cs" \
+    "STS2AndroidPortCompat/Patches/RoomVisualWarmup.cs" \
+    "STS2AndroidPortCompat/Patches/WarmupSlice.cs" \
+    "STS2AndroidPortCompat/Patches/FrameTrace.cs" \
+    "STS2AndroidPortCompat/Patches/GameFrameTracing.cs" \
+    "STS2AndroidPortCompat/Patches/PerformanceGameBuild.cs" \
+    "STS2AndroidPortCompat/Patches/CardHotPathPatches.cs" \
+    "STS2AndroidPortCompat/Patches/TextLayoutPatches.cs" \
+    "STS2AndroidPortCompat/Patches/BestiaryPatches.cs" \
+    "STS2AndroidPortCompat/Patches/LibraryGridPatches.cs" \
+    "STS2AndroidPortCompat/Patches/CollectionListPatches.cs" \
+    "STS2AndroidPortCompat/Patches/OrbReusePatches.cs" \
+    "STS2AndroidPortCompat/Patches/HandBatchPatches.cs" \
+    "STS2AndroidPortCompat/Patches/CombatSpineVisibility.cs" \
+    "STS2AndroidPortCompat/Patches/WarmAssetPolicy.cs" \
+    "STS2AndroidPortCompat/Patches/AsyncSavePatches.cs" \
+    "STS2AndroidPortCompat/Patches/ChineseGlyphWarmup.cs" \
+    "STS2AndroidPortCompat/Patches/CombatJitPlan.cs" \
+    "STS2AndroidPortCompat/Patches/FirstRunCodeWarmup.cs" \
+    "STS2AndroidPortCompat/Patches/GlesProgramWarmup.cs" \
+    "STS2AndroidPortCompat/Patches/GlesWarmupRecord.cs" \
+    "STS2AndroidPortCompat/Patches/FirstRunJitProfile.cs" \
+    "STS2AndroidPortCompat/Patches/ModelWarmupDependencies.cs" \
+    "STS2AndroidPortCompat/Patches/LearnedJitProfile.cs" \
+    "STS2AndroidPortCompat/Patches/PoolSignalPatches.cs" \
+    "STS2AndroidPortCompat/Patches/PoolSignalVisitor.cs" \
+    "STS2AndroidPortCompat/Patches/ReplayBufferPatches.cs" \
+    "STS2AndroidPortCompat/Patches/CombatListenerSnapshots.cs" \
+    "STS2AndroidPortCompat/Patches/HandAnimationSteps.cs" \
+    "STS2AndroidPortCompat/Patches/EpochFilterPatches.cs" \
+    "STS2AndroidPortCompat/Patches/SineTextEnvironment.cs" \
+    "STS2AndroidPortCompat/Patches/StartupMemory.cs" \
+    "STS2AndroidPortCompat/Patches/RunEntryCollection.cs" \
+    "STS2AndroidPortCompat/Patches/RunScenePatches.cs" \
+    "STS2AndroidPortCompat/Patches/MapSegmentPatches.cs" \
+    "STS2AndroidPortCompat/Patches/FloorParticlePatches.cs" \
+    "STS2AndroidPortCompat/Patches/IdleFramePacingPatches.cs" \
+    "STS2AndroidPortCompat/Patches/IdleFramePacingPolicy.cs" \
     "STS2AndroidPortCompat/Patches/AndroidAudioLifecyclePatches.cs" \
     "STS2AndroidPortCompat/Patches/ShaderCompatibilityPatches.cs" \
     "STS2AndroidPortCompat/Patches/AndroidStartupLoadingScreen.cs" \
@@ -123,6 +166,9 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/AndroidSettingsMerge.cs" \
     "STS2AndroidPortCompat/Patches/AndroidFontCoveragePatches.cs" \
     "STS2AndroidPortCompat/Patches/AndroidInGameSettingsPatches.cs" \
+    "STS2AndroidPortCompat/Patches/BionicSteamApi.cs" \
+    "STS2AndroidPortCompat/Patches/BionicSteamMultiplayer.cs" \
+    "STS2AndroidPortCompat/Patches/LanMultiplayerBootstrapPatches.cs" \
     "STS2AndroidPortCompat/Patches/LanMultiplayerPatches.cs" \
     "STS2AndroidPortCompat/Patches/ExtendedMultiplayerRoomPatches.cs" \
     "STS2AndroidPortCompat/Patches/MobileTooltipPatches.cs" \
@@ -275,6 +321,9 @@ PY
 _sts2_pack_reference_flavor() {
   local branch="$1"
   case "$branch" in
+    *v0.115.0*|*1150*)
+      printf '%s\n' "original-v0.115.0"
+      ;;
     *v0.114.0*|*1140*)
       printf '%s\n' "original-v0.114.0"
       ;;
@@ -306,7 +355,7 @@ _sts2_pack_reference_flavor() {
       printf '%s\n' "original"
       ;;
     *)
-      sts2_config_value '' compat.default_reference_flavor original-v0.114.0
+      sts2_config_value '' compat.default_reference_flavor original-v0.115.0
       ;;
   esac
 }

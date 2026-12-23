@@ -93,6 +93,7 @@ public final class InGameOverlayController {
 
 	private final GodotApp activity;
 	private final ExtraSettingsRepository repository;
+	private Boolean optimizedAtLaunch;
 	private InGameDevToolsClient devToolsClient;
 	private final InGameLogTailer logTailer = new InGameLogTailer();
 	private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -171,7 +172,18 @@ public final class InGameOverlayController {
 		if (root != null) {
 			return;
 		}
-		if (!repository.isInGameOverlayEnabled()) {
+		JSONObject settings;
+		try {
+			settings = repository.loadSettingsJson();
+		} catch (Exception exception) {
+			Log.w(TAG, "Unable to load in-game overlay settings.", exception);
+			return;
+		}
+		// The game keeps its launch mode even if the launcher selects a different one for next time.
+		if (optimizedAtLaunch == null) {
+			optimizedAtLaunch = settings.optBoolean(ExtraSettingsRepository.KEY_LOW_LEVEL_OPTIMIZATION_ENABLED, true);
+		}
+		if (!settings.optBoolean(ExtraSettingsRepository.KEY_IN_GAME_OVERLAY_ENABLED, false)) {
 			Log.i(TAG, "In-game overlay disabled by settings.");
 			return;
 		}
@@ -782,10 +794,12 @@ public final class InGameOverlayController {
 		body.addView(hint);
 		try {
 			JSONObject settings = repository.loadSettingsJson();
-			body.addView(switchRow(R.string.preload_switch, settings.optBoolean("preload_enabled", true), checked -> {
-				saveCompanion("preload_enabled", checked);
-				devToolsClient.applySettings("preload_enabled");
-			}));
+			if (!Boolean.TRUE.equals(optimizedAtLaunch) && !settings.optBoolean(ExtraSettingsRepository.KEY_LOW_LEVEL_OPTIMIZATION_ENABLED, true)) {
+				body.addView(switchRow(R.string.preload_switch, settings.optBoolean("preload_enabled", true), checked -> {
+					saveCompanion("preload_enabled", checked);
+					devToolsClient.applySettings("preload_enabled");
+				}));
+			}
 			body.addView(switchRow(R.string.touch_lift_preview_switch, settings.optBoolean("touch_lift_preview", true), checked -> {
 				saveCompanion("touch_lift_preview", checked);
 				devToolsClient.applySettings("touch_lift_preview");

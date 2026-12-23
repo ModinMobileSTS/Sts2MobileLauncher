@@ -167,13 +167,9 @@ public final class WorkshopImageViewerActivity extends AppCompatActivity {
 
     private Bitmap fetchBitmap(String url, int targetEdge) throws IOException {
         IOException last = null;
-        OkHttpClient[] clients = new OkHttpClient[] {
-            buildClient(WorkshopHttpRouteMode.DEFAULT),
-            buildClient(WorkshopHttpRouteMode.ORIGINAL_ONLY),
-            buildClient(WorkshopHttpRouteMode.DIRECT_ONLY)
-        };
-        for (OkHttpClient client : clients) {
+        for (WorkshopHttpRouteMode mode : SteamWorkshopDirectAccess.INSTANCE.imageRoutes(this, url)) {
             if (destroyed || Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Image request cancelled");
+            OkHttpClient client = buildClient(mode);
             try {
                 Request request = new Request.Builder()
                     .url(url)
@@ -238,7 +234,7 @@ public final class WorkshopImageViewerActivity extends AppCompatActivity {
             builder.writeTimeout(8, TimeUnit.SECONDS);
             builder.callTimeout(30, TimeUnit.SECONDS);
             builder.protocols(java.util.Collections.singletonList(Protocol.HTTP_1_1));
-            builder.connectionPool(new ConnectionPool(0, 1, TimeUnit.MILLISECONDS));
+            builder.connectionPool(new ConnectionPool(4, 30, TimeUnit.SECONDS));
             builder.retryOnConnectionFailure(true);
             return kotlin.Unit.INSTANCE;
         });

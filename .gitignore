@@ -28,6 +28,8 @@ local-inputs/
 android/assets/compat_packs/*.zip
 *.7z
 *.rar
+steam-androidarm64-*.tzst
+tools/android/tests/BionicSteam.Tests/.godot/
 *.keystore
 *.jks
 *.p12

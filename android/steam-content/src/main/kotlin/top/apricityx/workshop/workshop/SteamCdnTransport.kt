@@ -2,12 +2,20 @@ package top.apricityx.workshop.workshop
 
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.Locale
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
@@ -16,6 +24,11 @@ import okhttp3.Request
 import okhttp3.Response
 import top.apricityx.workshop.steam.protocol.CdnRequestEndpoint
 import top.apricityx.workshop.steam.protocol.CdnServer
+import top.apricityx.workshop.steam.protocol.SteamNetworkRoutes
+import top.apricityx.workshop.steam.protocol.SteamServerPreference
+
+/** Marks requests that must never use a community compatibility relay. */
+object SteamContentRequest
 
 internal data class SteamCdnServerPool(
     val proxyServer: CdnServer?,
@@ -36,15 +49,26 @@ internal data class SteamCdnRequestRoute(
 internal class SteamCdnTransport(
     client: OkHttpClient,
     followSslRedirects: Boolean = true,
+    private val healthTracker: SteamCdnHealthTracker = SteamCdnHealthTracker(),
+    private val localPreference: SteamServerPreference? = SteamServerPreference(),
 ) {
+    private val preference get() = localPreference ?: SteamNetworkRoutes.current.content
     // SteamPipe can return HTTP-only regional endpoints which redirect to another
     // content host. Keep the caller's timeout policy, but follow Steam CDN redirects
     // just like the desktop Steam clients do. This client is used only for SteamPipe
     // content URLs; Steam Community/API compatibility routing is not applied here.
     private val client = client.newBuilder()
+        .apply {
+            if (client.connectTimeoutMillis == 0 || client.connectTimeoutMillis > CDN_CONNECT_TIMEOUT_SECONDS * 1000) {
+                connectTimeout(CDN_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            }
+        }
         .followRedirects(true)
         .followSslRedirects(followSslRedirects)
         .build()
+
+    internal fun rankServers(servers: List<CdnServer>): List<CdnServer> =
+        preference.order(healthTracker.rankServers(servers, ::originHealthKey), ::originHealthKey)
 
     fun buildServerPool(
         appId: UInt,
@@ -94,10 +118,17 @@ internal class SteamCdnTransport(
         require(expectedLength == null || expectedLength >= 0L) { "expectedLength must not be negative" }
         var lastError: Throwable? = null
         val queryState = CdnQueryState(query)
+        val selection = preference
+        val origin = originHealthKey(server)
         for (route in buildRequestRoutes(server, proxyServer)) {
+            val routeKey = routeHealthKey(server, route)
+            if (route.kind == SteamCdnRouteKind.PROXY && healthTracker.isCoolingDown(routeKey)) {
+                continue
+            }
+            val startedAt = System.nanoTime()
             try {
                 currentCoroutineContext().ensureActive()
-                return requestBytesFromRoute(
+                val bytes = requestBytesFromRoute(
                     server = server,
                     route = route,
                     path = path,
@@ -106,12 +137,19 @@ internal class SteamCdnTransport(
                     resolveAuthToken = resolveAuthToken,
                     resolveRejectedAuthToken = resolveRejectedAuthToken,
                 )
+                healthTracker.recordSuccess(routeKey, elapsedMillis(startedAt), bytes.size.toLong())
+                selection.reachable(origin)
+                return bytes
             } catch (error: Throwable) {
                 if (error is Error) throw error
                 if (error is CancellationException) throw error
                 if (error is InterruptedException) {
                     Thread.currentThread().interrupt()
                     throw error
+                }
+                if (error is IOException) {
+                    healthTracker.recordFailure(routeKey)
+                    if (route.kind == SteamCdnRouteKind.ORIGIN) selection.unavailable(origin)
                 }
                 lastError = error
             }
@@ -121,6 +159,55 @@ internal class SteamCdnTransport(
             detail?.let { "Steam CDN request exhausted routes: $it" } ?: "Steam CDN request exhausted routes",
             lastError,
         )
+    }
+
+    /** Probes only Steam-directory-authorized content hosts; no auth query or token is sent. */
+    internal suspend fun probeServers(
+        appId: UInt,
+        contentServers: List<CdnServer>,
+    ): List<CdnServer> = coroutineScope {
+        val selection = preference
+        val pool = buildServerPool(appId, contentServers)
+        val candidates = pool.downloadServers.distinctBy(::originHealthKey).take(MAX_PROBE_SERVERS)
+        val gate = Semaphore(MAX_PROBE_CONCURRENCY)
+        val results = candidates.map { server ->
+            async(Dispatchers.IO) { gate.withPermit { probeServer(server, pool.proxyServer) } }
+        }.awaitAll()
+            .filterNotNull()
+            .sortedBy { it.elapsedMs }
+        selection.promote(results.map { originHealthKey(it.server) })
+        results.map { it.server }
+    }
+
+    private suspend fun probeServer(server: CdnServer, proxyServer: CdnServer?): ProbeResult? {
+        for (route in buildRequestRoutes(server, proxyServer)) {
+            val routeKey = routeHealthKey(server, route)
+            val started = System.nanoTime()
+            try {
+                currentCoroutineContext().ensureActive()
+                val request = Request.Builder()
+                    .url(buildRequestUrl(server, route, "/", null))
+                    .head()
+                    .tag(SteamContentRequest::class.java, SteamContentRequest)
+                    .build()
+                val result = client.newCall(request).awaitResult(null)
+                val elapsed = elapsedMillis(started)
+                if (result.code in 200..499) {
+                    healthTracker.recordSuccess(routeKey, elapsed, 0L)
+                    return ProbeResult(server, elapsed)
+                }
+                throw CdnServerUnavailable(result.code)
+            } catch (error: Throwable) {
+                if (error is Error) throw error
+                if (error is CancellationException) throw error
+                if (error is InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw error
+                }
+                healthTracker.recordFailure(routeKey)
+            }
+        }
+        return null
     }
 
     internal fun buildRequestRoutes(
@@ -197,6 +284,7 @@ internal class SteamCdnTransport(
             currentCoroutineContext().ensureActive()
             val request = Request.Builder()
                 .url(buildRequestUrl(server, route, path, queryState.value))
+                .tag(SteamContentRequest::class.java, SteamContentRequest)
                 .build()
             val response = client.newCall(request).awaitResult(expectedLength)
             when {
@@ -212,6 +300,7 @@ internal class SteamCdnTransport(
                     }
                 }
 
+                response.code in 502..504 || response.code == 408 -> throw CdnServerUnavailable(response.code)
                 else -> throw WorkshopDownloadException("Steam CDN request failed: ${response.code}")
             }
         }
@@ -308,6 +397,20 @@ internal class SteamCdnTransport(
             },
         )
 
+    private class CdnServerUnavailable(code: Int) : IOException("Steam CDN request failed: $code")
+
+    private fun routeHealthKey(server: CdnServer, route: SteamCdnRequestRoute): String = when (route.kind) {
+        SteamCdnRouteKind.ORIGIN -> originHealthKey(server)
+        SteamCdnRouteKind.PROXY -> {
+            val proxy = requireNotNull(route.proxyServer)
+            "proxy:${proxy.host.trim().lowercase(Locale.ROOT)}:${route.endpoint.scheme}:${route.endpoint.port}"
+        }
+    }
+
+    private fun elapsedMillis(startedAt: Long): Long =
+        ((System.nanoTime() - startedAt) / 1_000_000L).coerceAtLeast(1L)
+
+
     private fun normalizeQuery(query: String?): String? = query
         ?.trim()
         ?.removePrefix("?")
@@ -321,8 +424,28 @@ internal class SteamCdnTransport(
         val bytes: ByteArray,
     )
 
-    private companion object {
+    private data class ProbeResult(
+        val server: CdnServer,
+        val elapsedMs: Long,
+    )
+
+    internal companion object {
+        private val sharedHealthTracker = SteamCdnHealthTracker()
+
+        internal fun shared(client: OkHttpClient, followSslRedirects: Boolean = true): SteamCdnTransport =
+            SteamCdnTransport(client, followSslRedirects, sharedHealthTracker, localPreference = null)
+
+        internal fun resetSharedHealth() {
+            sharedHealthTracker.reset()
+        }
+
+        internal fun originHealthKey(server: CdnServer): String =
+            "origin:${server.host.trim().lowercase(Locale.ROOT)}:${server.vHost.trim().lowercase(Locale.ROOT)}"
+
+        const val CDN_CONNECT_TIMEOUT_SECONDS = 10L
         const val MAX_UNBOUNDED_RESPONSE_BYTES = 64L * 1024L * 1024L
         const val DEFAULT_RESPONSE_BUFFER_BYTES = 64 * 1024
+        const val MAX_PROBE_SERVERS = 12
+        const val MAX_PROBE_CONCURRENCY = 4
     }
 }

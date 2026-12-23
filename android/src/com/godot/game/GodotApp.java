@@ -91,8 +91,10 @@ public class GodotApp extends GodotActivity {
 	private final HighRefreshRateController highRefreshRateController = new HighRefreshRateController();
 	private FloatingMouseInputController floatingMouseInputController;
 	private BuiltinKeyboardController builtinKeyboardController;
+	private PerformanceRecorder performanceRecorder;
 	private GodotKeyboardHost keyboardHostPlugin;
 	private GodotInputSourceHost inputSourceHostPlugin;
+	private BionicSteam bionicSteam;
 
 	static {
 		Log.i(TAG, "DIAG GodotApp static init begin versionCode=" + BuildConfig.VERSION_CODE + " versionName=" + BuildConfig.VERSION_NAME + " flavor=" + BuildConfig.FLAVOR);
@@ -139,8 +141,8 @@ public class GodotApp extends GodotActivity {
 		}
 
 		GameLaunchPreparationManager preparation = new GameLaunchPreparationManager(this);
-		File modsRoot = preparation.takePreparedRoot(getIntent());
-		if (modsRoot == null) {
+		GameLaunchPreparationManager.PreparedLaunch launch = preparation.takePreparedLaunch(getIntent());
+		if (launch == null) {
 			deferLaunch();
 			return;
 		}
@@ -154,8 +156,8 @@ public class GodotApp extends GodotActivity {
 		try {
 			// Never roll back an interrupted install on the UI thread. A clean lease is held
 			// through native creation so an installer cannot slip in after the final check.
-			boolean started = new ModInstallStore(getFilesDir(), modsRoot).withCleanRoot(() -> {
-				configureGameBeforeGodot();
+			boolean started = new ModInstallStore(getFilesDir(), launch.modsRoot()).withCleanRoot(() -> {
+				configureGameBeforeGodot(launch.steamId());
 				super.onCreate(savedInstanceState);
 			});
 			if (!started) {
@@ -184,8 +186,12 @@ public class GodotApp extends GodotActivity {
 		redirectBeforeGodot(copyRetryArguments(getIntent(), new Intent(this, GodotLaunchRetryActivity.class)));
 	}
 
-	private void configureGameBeforeGodot() {
+	private void configureGameBeforeGodot(String steamId) {
 		AndroidRuntimeEnvironment.configure(this, TAG);
+		if (steamId != null) {
+			bionicSteam = new BionicSteam(this);
+			bionicSteam.start(steamId);
+		}
 		Sts2LogcatCollector.startForSelectedProfile(this);
 		gameDir = new LaunchProfileManager(this).getSelectedGameDir();
 		logGodotAppLaunchSnapshot("onCreate_after_logcat_start");
@@ -437,7 +443,7 @@ public class GodotApp extends GodotActivity {
 		Collections.addAll(commandLine, RendererPreference.buildGodotCommandLineArgs(this));
 		writePerformanceOverlayLaunchFlag();
 		appendGodotLogFileCommandLineArgs(commandLine);
-		appendSts2PlatformCommandLineArgs(commandLine);
+		BionicSteamMode.appendPlatformArguments(commandLine, bionicSteam != null);
 		appendSts2LogLevelCommandLineArgs(commandLine);
 		File pckFile = new File(getGameDir(), PCK_FILE_NAME);
 		if (pckFile.isFile()) {
@@ -470,12 +476,13 @@ public class GodotApp extends GodotActivity {
 		File flag = new File(new File(getFilesDir(), "launcher"), "enable_debug_menu.flag");
 		try {
 			ensureDirectory(flag.getParentFile());
-			if (new ExtraSettingsRepository(this).isPerformanceOverlayEnabledForLaunch()) {
+			String mode = new ExtraSettingsRepository(this).getPerformanceOverlayModeForLaunch();
+			if (!ExtraSettingsRepository.PERFORMANCE_OVERLAY_OFF.equals(mode)) {
 				try (OutputStream outputStream = new FileOutputStream(flag, false)) {
-					outputStream.write("1\n".getBytes(StandardCharsets.UTF_8));
+					outputStream.write((mode + "\n").getBytes(StandardCharsets.UTF_8));
 				}
-				Log.i(TAG, "Enabled STS2 performance overlay launch flag: " + flag.getAbsolutePath());
-				appendAndroidLaunchLog("Enabled STS2 performance overlay launch flag: " + flag.getAbsolutePath());
+				Log.i(TAG, "STS2 performance overlay mode: " + mode);
+				appendAndroidLaunchLog("STS2 performance overlay mode: " + mode);
 			} else if (flag.exists() && !flag.delete()) {
 				Log.w(TAG, "Unable to remove STS2 performance overlay launch flag: " + flag.getAbsolutePath());
 			}
@@ -502,13 +509,6 @@ public class GodotApp extends GodotActivity {
 		} catch (Exception exception) {
 			Log.w(TAG, "Unable to configure Godot runtime log file.", exception);
 		}
-	}
-
-	private void appendSts2PlatformCommandLineArgs(List<String> commandLine) {
-		commandLine.add("--force-steam");
-		commandLine.add("off");
-		Log.i(TAG, "Configured STS2 platform command line: --force-steam off");
-		appendAndroidLaunchLog("Configured STS2 platform command line: --force-steam off");
 	}
 
 	private void appendSts2LogLevelCommandLineArgs(List<String> commandLine) {
@@ -686,6 +686,9 @@ public class GodotApp extends GodotActivity {
 		currentInstance = this;
 		currentResumed = true;
 		currentWindowFocused = hasWindowFocus();
+		if (performanceRecorder == null) {
+			performanceRecorder = PerformanceRecorder.startIfEnabled(this);
+		}
 		highRefreshRateController.onResumed(this, getGodot(), currentWindowFocused);
 		applyConfiguredScreenOrientation();
 		updateWindowAppearance.run();
@@ -713,6 +716,10 @@ public class GodotApp extends GodotActivity {
 		disableOrientationEventListener();
 		currentResumed = false;
 		currentWindowFocused = false;
+		if (performanceRecorder != null) {
+			performanceRecorder.stop();
+			performanceRecorder = null;
+		}
 		highRefreshRateController.onPaused(this);
 		if (floatingMouseInputController != null) {
 			floatingMouseInputController.onPause();
@@ -984,6 +991,10 @@ public class GodotApp extends GodotActivity {
 			super.onDestroy();
 			return;
 		}
+		if (bionicSteam != null) {
+			bionicSteam.stop();
+			bionicSteam = null;
+		}
 		if (inGameOverlayController != null) {
 			try {
 				inGameOverlayController.detach();
@@ -998,6 +1009,10 @@ public class GodotApp extends GodotActivity {
 		if (floatingMouseInputController != null) {
 			floatingMouseInputController.detach();
 			floatingMouseInputController = null;
+		}
+		if (performanceRecorder != null) {
+			performanceRecorder.stop();
+			performanceRecorder = null;
 		}
 		disableOrientationEventListener();
 		currentResumed = false;

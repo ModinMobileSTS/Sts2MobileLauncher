@@ -1,8 +1,8 @@
 # MOD 与兼容包加载流程
 
-本文记录 Android 兼容包、`STS2Mobile.dll`、`port_compat.pck`、原版 payload 和普通用户 MOD 的加载顺序。各正式版和 beta target 见[版本矩阵](../architecture/project-structure.md#4-版本矩阵)；当前 stable 为 `v0.111.1`，当前 public-beta 为 `v0.114.0`，保留共享的 `v0.113.x`（`v0.113.0` / `v0.113.1`，稳定 id `v0.113.0`）。
+本文记录 Android 兼容包、`STS2Mobile.dll`、`port_compat.pck`、原版 payload 和普通用户 MOD 的加载顺序。各正式版和 beta target 见[版本矩阵](../architecture/project-structure.md#4-版本矩阵)；当前 stable 为 `v0.111.1`，当前 public-beta 为 `v0.115.0`，保留 `v0.114.0` 与共享 `v0.113.x`。
 
-默认内置官方 full family `v0.8.0`（revision 800），包含 11 个 target。v0.114.0 单独使用自己的 DLL SHA、版本及 `original-v0.114.0` compile gate，复用 `STS2_TARGET_1130` 的运行时路径。v0.111.1 stable / `public` 与 v0.111.0 beta / `public-beta` 保留独立记录，仍共享 `original-v0.111.0`、V1110 引用与 `STS2_TARGET_1110`，不额外引入 V1111 变量或运行时分支。共享实现不是跨版本联机保证。
+默认内置官方 full family `v0.8.1`（revision 801）包含 12 个 target。`v0.115.0` 使用独立 DLL SHA、版本及 `original-v0.115.0` compile gate。v0.111.1 stable / `public` 与 v0.111.0 beta / `public-beta` 保留独立记录，仍共享 `original-v0.111.0`、V1110 引用与 `STS2_TARGET_1110`；共享实现不保证跨版本联机。
 
 ## 1. 术语
 
@@ -200,12 +200,13 @@ Steam Cloud 与 WebDAV 的非强制同步使用逐文件的共同基线：仅本
   采集器复用 16 KiB 输出缓冲，普通日志每 250ms 刷新，E/F 错误日志立即刷新；停止、切换采集 generation 和 16 MiB 轮转前必须关闭并刷新旧 writer，保留当前文件加最多四个归档。正常 logcat 退出先等待管道尾部读完，旧 generation 不能向新会话写入迟到输出。
 - 固定追加 STS2 原生命令行 `--force-steam off`，让原版 `NGame.InitializePlatform()` 即使在 Harmony/MonoMod detour 失效的 ROM 上也走内置 Steam 跳过分支，避免继续尝试加载桌面 `steam_api64`。
 - 根据附加设置中的 `log_level`（默认 `info`，可选 `off` / `debug` / `very_debug`）追加 STS2 原生命令行 `-log <LogType> <LogLevel>`，覆盖 `Generic`、`Network`、`Actions`、`GameSync`、`VisualSync` 的运行日志等级；`off` 时不追加 STS2 `-log` 参数，Debug/Very Debug 会增加日志量并在下次启动生效。
-- 根据附加设置中的 `android_performance_overlay_enabled` 写入或清理 `<files>/launcher/enable_debug_menu.flag`；开启后 compat overlay 加载 `godot-debug-menu` 详细性能面板，默认关闭。
+- 当前 profile 的 `android_performance_overlay_mode=off/minimal/compact/full` 默认 `off`。启动前清理标记或把所选模式写入 `<files>/launcher/enable_debug_menu.flag`；`1` 仍表示 `full`（旧启动器）。新版 full compat 加载 `godot-debug-menu`：`minimal` 只读 Godot FPS 数字，`compact` 再绘制 FPS 曲线，两档都不启用 CPU/GPU 帧时间与硬件查询；`full` 保留原面板与 F3 切换。只检查标记存在的旧包仍显示完整，离线兜底包不含该面板。旧布尔配置 `true/false` 迁移为 `full/off`；新字段由 `AndroidSettingsMerge` 保留，并同步到 SharedPreferences。ADB 用 `--performance-overlay-mode off|minimal|compact|full`，旧布尔参数仍可用。
 - `android_volume_up_soft_keyboard` 默认关闭；启用后，`GodotApp` 只有在 Activity resumed、有焦点且 Godot render/input proxy 已初始化时才消费音量上键，并在 `ACTION_UP` 通过 `GodotKeyboardBridge` 调用 Godot 自带 `GodotIO.showKeyboard()`。桥接层从现有 View 树复用透明 `GodotEditText`，保留其文本、光标/选区、输入类型与长度限制；文本提交、中文组合、退格和回车继续由 Godot `GodotTextInputWrapper` 送入原生 input pipeline，而软键盘实际产生的 F1–F12 非文本 `KeyEvent` 由该代理直接交给同一个 `GodotInputHandler`。桥不可用时不消费音量键，也不创建无 Godot `InputConnection` 的替代 `EditText`。应用内快捷面板的软键盘入口复用同一路径。
 - 当前 APK 配合 **full compat** 的 `MobileInputPolicyPatches` 按实际操作自动切换触屏与键鼠策略，不监听设备连接来切模式，也不新增设置。真实实体键盘非重复按下、鼠标按键/滚轮或累计至少 4 个逻辑像素的净移动进入键鼠策略；过大的指针 warp 不计入切换，下一次手指按下恢复用户保存的触屏预览、奖励/商店二次确认与 tooltip 模式。实体键鼠使用原版 PC 语义，不改键位映射；实体 Escape 保留原版可重绑定的真实按下/松开，Android Back 才走 cancel/pause 兼容。内置全键盘、IME、音量/返回键及手柄不冒充实体键盘；浮动右键和引擎 `Device=-1` 触摸仿真仍属于触屏。
   - 来源 ABI：`GodotInputSourceHost` singleton 的 `android_input_source(int)`，数值为 Unknown=0、Touch=1、HardwareMouse=2、HardwareKeyboard=3、Virtual=4。C# 先 Connect，再调用 `bindInputSource(long)` 并传入 **plugin 自己**的 `GetInstanceId()`；staged runnable 在实际 native 派发前于 Godot 主线程同步发送来源边界，C# 先 `Input.FlushBufferedEvents()` 排空旧来源，再安装新来源。不能用 UI 线程的瞬时全局布尔值标记后续输入。NGame Ready 后在 root 最后一个 sibling 挂 plain Node + 小型 GDScript `_input` 信号观察器，确保策略更新早于游戏后代 `_Input` 和 GUI；不依赖普通 Microsoft.NET.Sdk 缺少的自定义 Godot C# 虚回调胶水。
   - 游戏只有一个共享指针：手指/触摸仿真鼠标或实体鼠标一旦按下，就保持该手势策略，直至全部相关触点与按钮释放、GUI 完成当前释放事件后才提交待切换模式。另一指针来源的竞争流及其残余松开会被吞掉，不能接管原拖拽或造成第二次点击；键盘热键本身仍正常传递。切换时清理预览 pin、suppressed hover、pending 奖励/购买与 tooltip 计时并恢复 PC hover，不自动出牌、发奖或购买，也不取消原版已开始的 cardplay。暂停/失焦、观察器解绑及恢复时的 Unknown 来源重置走独立的手牌预览纯清理：按旧来源排空缓冲事件的同时让生命周期清理优先于待提交的模式切换，释放已跟踪 pin/suppressed 卡的 holder/hitbox 焦点并执行原版 hover-off，不按最后一次触摸留下的鼠标坐标重建 hover；真实输入模式切换和预览设置热关闭仍保留普通 hover 恢复。此修正避免预览记录已清除后单卡仍被旧坐标重新高亮；不修改卡牌材质、Vulkan 或根 viewport，也不能替代具体机型视觉问题的真机确认。暂停/失焦清理策略暂存，Java epoch 拒绝旧排队输入；恢复时自动重置来源，无需重跑 Ready。无 full compat 绑定时保留原输入调度，offline bootstrap 不包含本策略。
   - 模式切换、暂停/失焦与观察器解绑还会清空两指查看的触点及被吞次指，并失效已排队的查看回调；恢复后的首个手指不会和旧触点组成两指手势，新的两指查看仍可用。Android Back 在 `mobile` feature 缺失但系统名为 Android 时同样保留，实体 Escape 不会因此转换为 Android action。
+  - 主菜单按钮超出屏幕时，可在选项上单指上下滑动，松手不会选择该项；轻点、实体滚轮和方向键仍可用。无需安装 MOD。若 RitsuLib 等 MOD 已提供滚动菜单，仍由该菜单控制滚动范围与动画。此手势只作用于主菜单按钮列，不接管设置、图鉴或战斗输入。
   - full compat 同时修复 Android 实体鼠标瞄准结束后光标仍不可见、再点击才恢复的问题：仅在原版 `NTargetingArrow.StopDrawing()` 或其自身的退出回调已将鼠标瞄准从 `Hidden` 恢复到 `Visible` 后，通过原版 `NCursorManager.UpdateCursor()` 重新提交当前光标图像与热点。瞄准过程中仍隐藏；触屏策略、手柄接管、主动隐藏及原版仍保持隐藏的结果不强制显示，不改 Godot native runtime、鼠标显示模式或出牌/取消行为。
 - “设置 → 操作 → 使用内置全键盘”（`android_builtin_full_keyboard`，默认关闭）启用应用内 PC 布局键盘，保留上方“全键盘 / 系统键盘”切换器；内置按键经 `GodotInputHandler.onKeyDown/onKeyUp` 走物理键盘路径，系统键盘继续复用原 Godot 输入代理。`BuiltinKeyboardLayout.Key` 在构造时将缺失的副标签统一保存为空字符串；空格键虽然有基础文本 `" "`，但没有副标签，不能把这种合法组合视为异常或在绘制时解引用 null。`BuiltinKeyboardViewTest.spaceIsUsableAfterTheFirstKeyboardDraw` 使用原生绘图覆盖面板首次绘制后点击空格的完整路径，避免仅测布局与触摸而漏掉 `onDraw()` 崩溃。
   - Esc 与 F1–F12 始终显示，左上角不再提供 Fn 折叠入口；切换系统键盘或收起重开后仍显示完整功能键行。方向键使用 `↑ ↓ ← →` 标签，继续发送物理方向键事件，不提交箭头字符。
@@ -242,6 +243,18 @@ STS2Mobile.ModEntry
 - `InitializeGodotSharp(...)`：初始化 GodotSharp bridge。
 - `Apply()`：创建 Harmony 实例并应用 Android 兼容 patches。
 
+<a id="bionic-steam"></a>
+### 原版 Steam 联机（按启动配置，默认关闭）
+
+1. 使用[包含联机功能的 arm64 导入版](../build/building-and-packaging.md#bionic-steam)，选择要联机的启动配置。Steam 和本地联机共用完整兼容包，无需切换包。建议先备份存档，使用隔离配置。两端使用同一 Windows 游戏版本和各自拥有游戏的 Steam 好友账号，首次联机建议双方关闭 MOD，不用 `fastmp` 或大厅 MOD。
+2. 在“设置 → 系统”开启“原版 Steam 联机”。缺少组件或校验失败时，点“下载并安装”从第三方 `downloads.gamenative.app` 获取约 13.6 MB 的组件。可随时取消，失败后可重试。也可取消弹窗，选择“导入 Steam 原生组件”导入合法取得的 `steam-androidarm64-20260709.tzst` 原文件（[上游格式与来源](https://github.com/mvscottdev/steamclient-android/blob/main/tools/fetch_steam_client.py)，SHA-256 `791f676ffa0fbe49d3ed3095399a9ad7bdba9374b2212f427c92091acb2fc3d6`）。两种方式都只安装校验通过的五个原生库，已验证的组件不会重复下载。下载不发送 Steam 凭据。
+3. 下载完成后核对 SteamID 并单独授权。若未登录，先到 Steam 中心登录，再打开开关；手动导入后也需打开开关。原生组件和 Steam 中心登录在本机共享，联机开关只对当前启动配置和已授权账号生效；即使共享存档，其他配置也不会跟着开启。旧实验版的授权仅迁移到升级时选中的配置。换号后须重新授权。完全退出再启动游戏。客户端使用已保存的登录凭据，可能中断其他设备会话，并将在线状态和游戏活动展示给好友。原生组件、兼容包及 MOD 与凭据在同一进程，只能使用可信内容。
+4. 手机和 PC 分别尝试创建好友房间，另一端从游戏内多人菜单刷新、加入。没有桌面邀请浮层。登录/许可通过不等于取得联机证书，看到好友房间也不代表握手成功；双方进入选角、准备并开始同一局才有实战证据。失败不自动开本地房。关闭开关、完全重启后恢复原来的本地联机补丁设置；两种身份的多人存档不能互换。
+
+`--force-steam off` 始终保留，授权启动仅增加 `--sts2-bionic-steam`，不启用桌面成就、输入、存档或工坊。主菜单改用原版 `SteamHost`、`SteamClient` 和 `JoinFlow`；全局登录与游戏的回调队列独立。SteamID、AppID 2868840、实际订阅与网络证书必须通过，未改写客户端身份、校验或游戏消息表。`sts2.log` 中 `Sts2Steam` 的客户端状态 `-1/-2/-3/-4/-5/-6` 分别表示组件、登录、管道、账号或许可、断线、终止；`Bionic Steam` / `SNS` 记录证书、中继和房间回调。排查时只分享已脱敏的相关行，勿上传完整凭据、账号目录或令牌。
+
+离线回归：完成上面的本地矩阵构建后，在 Linux 设置 `GODOT_BIN` 为 Godot 4.5.1 .NET，运行 `tools/android/test-bionic-steam.sh --matrix`。测试在独立进程加载本机原版程序集、打包的 Harmony 和各目标兼容 DLL；v0.115.0 还用合成的 SDK 回调与收发队列检查原版建房、取消后迟到入房、握手及不匹配拒绝。测试不登录 Steam，不证明公网、证书或 Android 设备兼容性。
+
 ## 8. STS2Mobile patch 顺序
 
 以下长列表描述 **full compat**。offline bootstrap 只应用最小反射补丁；其中 `ModelDbRuntimeContract` 按 API 形状而不是游戏版本解析 `ModelDb.Init`，安全接受无参 `Init()` 和带默认 null 的 `Init(Type[]? injectedModelTypes = null)`，正常 null 路径执行原版模型 two-phase，显式 `Type[]` 保留原方法。它还会在接管前验证模型类型枚举、`GetId(Type)`、可写内容字典、模型 ID storage 与基类构造器；未知参数/返回语义或歧义成员会 fail closed。placeholder 先在内存中完整 staging，再原子写入字典，真实构造完成后 probe 才从 `modeldb_initializing` 进入 `ready`。
@@ -269,12 +282,19 @@ STS2Mobile.ModEntry
 4. Release info、settings、display、font/UI scale；其中 `AppPaths` 从 Mono publish 目录或 Android 进程包名推导 `<files>` 后读取 `launcher/selected_instance.json`。`AndroidFontCoveragePatches` 不再把 Godot 的 Android 系统字体枚举当作 CJK 等本地化字形的可靠来源：`NGame._Ready` 时按 `LocManager` 当前语言从原版 `FontManager` 取得 payload 已内置的 Regular/Bold/Italic 字体，为 `ThemeDB.FallbackFont` 和现有常见文本控件构造“原基础字体 + 原版本地化字体”的显式 fallback；后续 `Label`、`RichTextLabel`、常见输入/列表控件与 `Label3D` 只在 `SceneTree.NodeAdded` 单节点路径补齐，原字体已有该语言字形时不覆盖。组合字体按基础字体/本地化字体缓存并保留已有显式 fallback，不把英文/数字整体替换成 CJK 字体，也不向 compat overlay 重复打包 payload 已有字体；某个第三方控件 fallback 失败与字体大小缩放分别捕获，不能中断原来的字号订阅。`DisplaySettingsPatches` 是兼容层中根窗口 `ContentScaleMode` / `ContentScaleAspect` / `ContentScaleSize` 的唯一协调者，逻辑 owner 优先级为 `PortraitCompat > FixedAspect > UiScaleAuto`，根 Window 始终为 `CanvasItems`。显式 `android_screen_rotation_mode=portrait` 时使用 `Expand` 与 1080 宽、跟随 native 竖屏比例的逻辑画布；固定横屏比例和 UI scale 不覆盖该画布，但原保存值保留，离开竖屏后恢复原 owner。Auto 比例使用 `UiScalePatches` 提供的 UI scale target，固定比例使用对应 fixed target；owner 会在调用任何 Godot Window setter 前发布。所有 setter 均 compare-before-set，同时使用重入保护和 single-flight deferred 队列；`UiScalePatches` 不再直接写 `ContentScale*`，`NGlobalUi.OnWindowChange` / `NMainMenu.OnWindowChange` 只抑制原争写并请求一次延迟重算。`NGame._Notification` 只在 `NotificationApplicationResumed` 时失效 settings cache 并合并一次 deferred runtime apply，窗口焦点通知不再重建 viewport。每个 resume generation 在 canonical apply 后会 deferred 校验一次 Mode/Aspect/Size/Factor；若目标被覆盖，最多 compare-before-set 修复一次并再做只读终检，仍不一致只输出 warning，不进入循环重试。target revision 会让校验跳过期间发生的合法新设置，避免旧 resume 目标覆盖用户刚修改的显示配置。
 
    `fullscreen_render_size` 不参与上述 owner 或 scene Window 的逻辑 ContentScale；游戏内修改设置后，compat 会在同一次 runtime apply 中立即切换根 renderer render target。顺序固定为先完成高层 `ContentScale*` setter，再调用 `RenderingServer.ViewportSetRenderDirectToScreen(rootRid, false)`、`ViewportSetSize(rootRid, target)` 和 `ViewportSetGlobalCanvasTransform(rootRid, scaledTransform)`。这只改变 RenderingServer 侧 RT 尺寸与 canvas 输出比例，scene `Window` 的 Size/ContentScale/输入逆变换保持原样，Android `Surface` 也不改变；不得调用 `SurfaceHolder.setFixedSize()` 或 `ViewportAttachToScreen()`。请求 `0x0` 时恢复当前 native attachment 的 RT 尺寸和高层 ContentScale 计算出的原始 global canvas transform。非零预设按当前 native attachment 比例采用 Expand 覆盖语义：以请求矩形为最低覆盖范围并保持 native 宽高比，例如 `2400x1080` 的超宽 attachment 选择 `1280x720` 后实际 target 为 `1600x720`。自定义目标长边上限为 `max(4096, native 长边)`，避免高分辨率设备恢复原生时被反向截断。根 Window `SizeChanged`、application resume 和一致性 repair 都会在逻辑 setter 之后重投这三个 RenderingServer 状态，防止窗口变化或高层 ContentScale 写入把动态目标复位。`global_scale` 始终独立作为 `ContentScaleFactor` 生效，`ui_font_scale_percent` 也独立；`user://ui_scale.cfg` 的原版 UI scale 在 FixedAspect/PortraitCompat 期间保留选择但不控制 Size，回到 Auto 横屏后自动恢复。显示设置还会读取 `android_screen_rotation_mode`：`auto` 映射 Godot `SensorLandscape`，`user_landscape` 由 Java `GodotApp` 的 `SCREEN_ORIENTATION_USER_LANDSCAPE` 托管，兼容层不再调用 Godot `ScreenSetOrientation()` 覆盖，`landscape` 映射普通横屏，`reverse_landscape` 映射 180° 横屏，`portrait` 映射 Godot `Portrait` 与 Java `SCREEN_ORIENTATION_PORTRAIT`；旧 `android_flip_screen_180` 只作为兼容 fallback 和同步字段保留。Java `GodotApp` manifest 默认 `sensorLandscape`，并在 `onCreate`、`onResume` 与 Godot 主循环开始后按同一字段调用 Android `setRequestedOrientation()`，避免 Activity 层固定横屏导致自动 180° 旋转或显式竖屏无效。
+
+   自动分辨率有一个可选战斗缩放开关：`android_combat_render_scale_enabled`（默认关闭）与 `android_combat_render_scale_percent`（默认 `80`，范围 `50`–`100`），位于「设置 → 系统」。仅在开启且处于真实横屏战斗、同时 `fullscreen_render_size=0x0` 时，将内部渲染目标按所选比例等比缩放；退出战斗、离房或放弃本局后恢复原生分辨率。切换不改输入、动画、Surface 或分辨率偏好；关闭开关、竖屏或手选分辨率仍遵循上述规则。
+
+   自编引擎只将可能需要字体处理的进树节点送给字体订阅，普通 `NodeAdded` 不变。富文本自动调整字号及自定义颜色、动画效果沿用原版更新逻辑。
+
 5. 移动端 layout/input、事件/商店/奖励/战斗背景等 UI 修正。
+   - 横屏将“游戏缩放”调到 100% 以下时，主菜单、角色选择（含换角）和先古事件的背景按实际可见区域等比铺满，边缘可能少量裁切。按钮、文字和事件选项仍按所选缩放显示；固定画面比例在游戏画布外保留的黑边不变。牌组、选牌、卡牌图鉴的返回按钮与“查看升级”使用同一底边基准，单卡详情在缩放后翻页仍以当前画布中心为准。需要包含此修正的完整兼容包，通用离线启动层不处理界面布局。
    - `MerchantLayoutPatches` 保持商店商品面板相对居中锚点的位置：以原版 1080 高度下的打开位置为基准，动画只插值锚点偏移，并用商店当前 Control 高度换算局部 Y。游戏缩放 `global_scale`、UI Scale、两者组合以及动画进行中的缩放变化因此使用同一位置规则，先缩放再打开、打开后缩放和关闭重开不再产生额外的底排越界。不要读取 `ContentScaleSize.Y` 当作实际可用高度，它不包含 `ContentScaleFactor`；也不要把打开动画改回固定绝对 `position:y`。商品尺寸、原版动画曲线和购买逻辑保持不变；极端放大本身仍受屏幕可用空间限制。
+   - v0.113+ 商店打开动画使用原版可取消的 tween 等待，关闭/重开保留原版收尾。触屏二次确认仅在商店打开、可操作且仍在树中时提交。原版购买任务（含多人投票）完成前禁止同一商店重复购买，切换输入方式或关闭再打开不会解除该限制。未在购买中的实体键鼠继续走原版路径。回归：`MobileHotPath.Tests` 的 `MerchantV113=true` 与旧版形状。
 6. Android UI safety、游戏内设置入口、shader overlay、transition material 防黑屏、Android back/touch/controller、奖励/商人二次确认、移动端 tooltip 显示策略、tap preview、hand layout，以及超过四人的房间 UI 扩容。`ExtendedMultiplayerRoomPatches` 不改宝箱生成、投票、奖励归属、休息点选项或联机序列化：只有真实玩家数超过四人时，才在原版 `NTreasureRoomRelicCollection.InitializeRelics()` 前按同步器的遗物数量实例化缺少的 `treasure_relic_holder`，随后用稳定网格重排；默认焦点对候选遗物少于玩家数的情况取安全可见槽位，第五只及后续奖励/剪刀石头布手势按玩家数分散到屏幕边缘。休息点则在原版 `_Ready()` 按玩家索引前创建有序角色容器，避免第五名玩家访问四元素列表越界。四人及以下保持原版布局。`mobile_tooltip_mode` 默认 `immediate`，保持 PC 端悬停即显示；在附加设置“设置 → 操作 → Tooltip 显示”切到 `long_press` 后，`MobileTooltipPatches` 会在 `NHoverTipSet.CreateAndShow*` 前建立当前 owner 的长按计时，允许原版创建并完成对齐后立即隐藏 tooltip，并通过 tooltip owner 的 `GuiInput` / `MouseExited` 与 `NGame._Input` 共同跟踪触摸，只在同一触点按住约 1 秒且未明显拖动时临时显示，松手或移动过大后再次隐藏（不因单纯 `MouseExited` 取消，以免 hover 动画导致控件在静止手指下移动）。若原版在长按过程中频繁 `Clear()`/重建 hover tips，兼容层会保留当前 owner/计时状态，避免计时被每帧重置；游戏内设置页切换该选项时会刷新 `AndroidSettingsBridge` 缓存并立即移除或显示已有普通 hover tooltip，`hidden` / `long_press` 模式会阻止后续普通 hover tooltip 创建，但不拦截 inspect card/relic/potion 等显式详情页面自己的说明区域。
 - `MobileTapPreviewPatches` 的非指向牌点击出牌（点击出牌区，或把重点击动作设为“出牌”）若被 `CardModel.TryManualPlay()` 拒绝，会放下卡片、清除选中/拖动状态，并抑制残留 hover 到手指移出，不能失败后重新 pin 导致卡手。失败原因通过当前 payload 的 `UnplayableReasonExtensions.GetPlayerDialogueLine()` 解析，沿用拖动路径的本地化优先级与角色 `NThoughtBubbleVfx` 一秒提示；原版不提供文案的原因不另造通用提示。正常点击出牌、拖动和指向牌路径不变。回归：`MobileHotPath.Tests` 的能量不足、不可打出、残留 hover/release/drag 与补足能量后显式重选出牌；同时运行默认、`LegacyIntent=true` 和 `MerchantV113=true` 形状。
 - `MobileReactionButtonPatches`：原版 PC payload 已包含反应轮盘、表情资源和 `NReactionContainer` 网络同步，但游戏场景没有移动端入口。兼容层在 `NGame._Ready` 后注入一个与参考实现同尺寸的右下角触摸按钮；Android 判定采用 `OS.HasFeature("mobile") || OS.GetName()=="Android"`，并在 `NReactionContainer.InitializeNetworking()` / `DeinitializeNetworking()` 后立即刷新，不依赖 managed `_Process` 是否及时调度。`show_mobile_emoji_button=true` 且处于多人同步、可见多人大厅远程玩家容器，或角色选择/奖励/战斗等待面板时显示；低频轮询负责设置热变更和同一 scene 内等待面板切换。状态变化会输出 `os/mobile_feature/setting/network_ready/reaction_available/scene/position/size`。按住按钮打开原版轮盘，拖动按原版八方向分区和 8px deadzone 更新 wedge；松手发送前必须把按钮的 viewport 中心通过 `NReactionContainer.GetGlobalTransformWithCanvas()` 的逆变换还原成该容器的 control-space 位置，再显式调用原版 `NReactionContainer.DoLocalReaction`，让本地 `NReaction` 动画位置与 `ReactionSynchronizer` 的网络归一化输入保持一致，不重建 `ReactionMessage` 或 Android 固定消息表。按钮中心通过 `GetGlobalTransformWithCanvas()` 转为与触摸事件一致的 viewport 坐标；轮盘再通过父 CanvasItem 的逆变换计算位置修正，不得混用 viewport 触点和 canvas `GlobalPosition`。原版 wedge 在 `_Ready()` 缓存的 `_defaultPosition` 可能早于响应式 ContentScale/父 Control 尺寸稳定，后续 `OnSelected()` / `OnDeselected()` 若继续使用旧值，会让每个经过的 wedge 落到右下方旧基准，转一圈后看似整轮漂移；兼容按钮首次显示时必须捕获八个 anchored wedge 的当前中性位置、父轮盘尺寸与 anchor，按后续轮盘尺寸重算中性位置并同步 `_defaultPosition`，显示/隐藏时终止旧 tween 并立即复位。原版 25px 径向选中强调保留。wheel show 日志输出 `alignment_error`、`wedge_reset_max` 和 payload 默认位置最大差值；dispatch 日志输出 texture、viewport/control position 与 network ready。按钮关闭、失焦、离开多人大厅或离开等待状态时会取消未完成选择并隐藏轮盘。
-  显示轮询每 250ms 只检查少量已索引候选，不再递归遍历整个场景。`MobileReactionSurfaceTracker` 初次启用时扫描一次已进树的已知大厅/等待控件，之后由 `SceneTree.NodeAdded` / `NodeRemoved` 增量维护；节点隐藏祖先、当前 scene 切换、动态 overlay、移除和重入均参与有效性判断。关闭表情开关或按钮退出树时退订并清空索引，重新启用/进树时重建；网络同步已经就绪时直接使用原版 multiplayer 状态。保留大厅/等待界面的表情入口，但避免单人和按钮隐藏时仍进行全树扫描、产生大量 Godot 子节点数组与名称 wrapper，造成周期性主线程工作和 GC 压力。
+  显示轮询每 250ms 只检查少量已索引候选，不再递归遍历整个场景。`MobileReactionSurfaceTracker` 初次启用时扫描一次已进树的已知大厅/等待控件，之后只跟踪候选的进树与退出。自编引擎只转发候选名称，模板使用 `SceneTree.NodeAdded`；候选按对象自身的 `TreeExited` 移除，避免转发所有战斗节点的退出事件。节点隐藏祖先、当前 scene 切换、动态 overlay、移除和重入均参与有效性判断。关闭表情开关或按钮退出树时退订并清空索引，重新启用/进树时重建；网络同步已经就绪时直接使用原版 multiplayer 状态。
 
   稳态热路径维护约束：`MobileTooltipPatches` 在默认 `immediate` 模式下先返回，不建立逐帧追踪；需要接管时复用同一 owner/tip 的弱引用，详情界面分类按 owner 生命周期缓存，`TreeExiting` 后失效，以覆盖重新挂树。长按达到阈值或 tooltip 被重建时才执行完整显示切换，稳定显示时不反复扫描其他 tooltip，也不重复写相同的 `Visible`；原版 tooltip 跟随位置的 `_Process` 仍保留。长按期间 `Clear()`/重建必须延续同一按压计时，松手/明显拖动和详情页豁免不变。
 
@@ -287,8 +307,22 @@ STS2Mobile.ModEntry
 
   Shader 兼容不再 patch `Node.AddChild` / `AddChildSafely` 并重复扫描整棵新增子树。`NGame._Ready` 后仅在开关启用时订阅 `SceneTree.NodeAdded`，收集实际新增的 CanvasItem，同一批节点在父子 `_Ready` 全部完成后的 idle 回调统一检查，避免漏掉父节点 `_Ready` 对子材质的赋值。被移除/释放的节点跳过；初次安装与手动启用时才遍历已有树，使用索引而不是 `GetChildren()` 数组。关闭时退订，默认关闭路径不会增加逐节点设置查询；重新启用会补齐已有节点。替代 Shader 按有限路径表复用，每个节点仍获得独立材质副本，不修改原始共享材质，卡面 `canvas_group_mask_blur.gdshader` 仍不替换。关闭开关不会把已替换材质恢复原版，需要重启才能完全撤销。
 
-7. intent animation、quick restart、lifecycle/performance。`QuickRestartPatches` 在 pause menu 提供 Android 内置“重打/Retry”按钮：快速重开会先等待当前 run save 任务，再读取 autosave；淡出后清理旧 run，并执行原版保存恢复入口（`RunManager.SetUpSavedSinglePlayer()`，`v0.107.0` 为 `SetUpSavedSingleplayer()`；返回 `Task` 的版本会等待完成）以完整初始化 `NetService` / `MapSelectionSynchronizer` 等同步器后才调用 `NGame.LoadRun()`，避免资源预加载关闭或 IO 较慢时新 `RunState` 提前进入地图初始化、触发 `MapSelectionSynchronizer.GetVote()` 越界；若淡出后任一步失败，会先尝试 `FadeIn()` 解除黑屏遮罩，再显示错误弹窗。`AndroidAssetCacheLifecyclePatches` 只修正 Android 资源释放生命周期：原版私有 `AssetCache.RemoveAndGetResource()` 仍照常从 cache 索引移除条目，原版 asset-set 选择、missed-set 清理和兼容层 protected-path 过滤均不变，但它的返回值会被置空，从而阻止 `UnloadAssets()` / `UnloadMissedCacheAssets()` 显式 `Dispose()` 仍可能被节点、对象池或异步任务持有的 Godot `Resource`。`LifecycleAndPerformancePatches` 保留默认预加载范围和 warm-cache 保护策略；关闭预加载只在内层 `LoadAssets` 阻止加载并返回已完成的空 session，外层 `LoadAssetSets` 仍执行原版 cache/missed-set 淘汰，不再因开关跳过整段维护：它在 `NMainMenu._Ready` 后启动安全 deferred preload，并在需要细分或额外 warmup 时接管原版 `LoadCommonAndMainMenuAssets()`：
-   - `preload_enabled`：总开关，默认 `true`。
+7. intent animation、quick restart、lifecycle/performance。`QuickRestartPatches` 在 pause menu 提供 Android 内置“重打/Retry”按钮：快速重开会先等待当前 run save 任务，再读取 autosave；淡出后清理旧 run，并执行原版保存恢复入口（`RunManager.SetUpSavedSinglePlayer()`，`v0.107.0` 为 `SetUpSavedSingleplayer()`；返回 `Task` 的版本会等待完成）以完整初始化 `NetService` / `MapSelectionSynchronizer` 等同步器后才调用 `NGame.LoadRun()`，避免资源预加载关闭或 IO 较慢时新 `RunState` 提前进入地图初始化、触发 `MapSelectionSynchronizer.GetVote()` 越界；若淡出后任一步失败，会先尝试 `FadeIn()` 解除黑屏遮罩，再显示错误弹窗。`AndroidAssetCacheLifecyclePatches` 只修正 Android 资源释放生命周期：原版私有 `AssetCache.RemoveAndGetResource()` 仍照常从 cache 索引移除条目，原版 asset-set 选择、missed-set 清理和兼容层 protected-path 过滤均不变，但它的返回值会被置空，从而阻止 `UnloadAssets()` / `UnloadMissedCacheAssets()` 显式 `Dispose()` 仍可能被节点、对象池或异步任务持有的 Godot `Resource`。`LifecycleAndPerformancePatches` 在底层优化模式保留通用资源、主菜单和图鉴模板，但不额外固定选角背景、时间线等整套子菜单资源；关闭预加载只在内层 `LoadAssets` 阻止加载并返回已完成的空 session，外层 `LoadAssetSets` 仍执行原版 cache/missed-set 淘汰，不再因开关跳过整段维护：它在 `NMainMenu._Ready` 后启动安全 deferred preload，并在需要细分或额外 warmup 时接管原版 `LoadCommonAndMainMenuAssets()`：
+   <a id="performance-preloading"></a>
+   **设置 → 系统 → 使用底层优化**（`android_low_level_optimization_enabled`）。新装和旧配置中缺少该键时均默认开启，不继承旧预加载的开关值。模式及四个细项下次启动游戏生效，跟随当前存档设置目录。右侧箭头打开细项，默认全开；恢复默认只重置这四项。
+
+   - `android_optimization_gles_enabled`：自编 OpenGL ES 引擎在进度画面扫描公共资源、全部非调试场景、材质和着色器，准备 2D 程序。匹配已完成的磁盘缓存时跳过启动扫描；选角、换幕、进房仍补充实际材质。不用于 Vulkan。
+   - `android_optimization_vfx_enabled`：仅额外固定常用战斗特效，其余按角色、房间和原版资源集合加载与淘汰。漏载学习不会重新固定整套特效或怪物场景。单人进入战斗的黑屏期间还会用隔离副本采样攻击、受击、死亡姿势，用原生绘制替身准备命中、球体和粒子材质。不播放真实技能或音效，不修改场上角色。低内存设备可单独关闭，仍可保留漏载学习。
+   - `android_optimization_combat_code_enabled`：配套 Mono 在加载时筛选本体战斗代码，主菜单就绪后低优先级后台编译；不运行游戏方法。首次快速进局时仍可能遇到未完成的编译。
+   - `android_optimization_learning_enabled`：沿用下述实战漏载学习、上限和失效规则。
+
+   **单人转场**：在已适配的本体上，黑屏期间补充当前角色、牌组、充能球、能力图标、提示与结算资源；后续房间增量补齐。已加载的局内共享项保留到下一局或回菜单；本房间的怪物、召唤物及专属效果随原版资源集合淘汰。当前牌组和遭遇的待编译代码优先于整个卡池和章节，不等待后台队列清空。联机不加这段等待，不为预热生成怪物、执行出牌或改变存档。
+
+   额外时间预算为进局 350 ms、首战 320 ms、后续普通战斗 120 ms、精英或首领 240 ms、其他房间 60 ms。每 8 项或约 2 ms 让帧，不为用完预算而空等。超时的可选项留给原版按需加载；单次同步读取、驱动调用或等待下一帧可能超过预算。结算界面显示后用 Godot 分帧准备主菜单场景及依赖；立即退出仍走原版返回路径，不跳过卸载、图集初始化和存档等待。
+
+   新模式保留 Common、菜单、Run、Act、Room 的资源加载和缓存保护。旧预加载入口和细项置灰，游戏内不提供旧预加载热切换，不会叠加预演、命中声音、动画等旧预热。关闭新模式后再按**原先保存的选择**运行以下旧选项：
+
+   - `preload_enabled`：旧预加载总开关，默认 `true`。
    - `preload_render_warmup_enabled`：独立的实验性原生渲染替身预热，默认 `false`，只依赖上述总开关；不要求任何旧细分预热开启，改动在下次游戏启动生效。需要更新后的 full compat，offline bootstrap 不提供此功能。
    - `preload_startup_common_enabled`：主菜单后加载 `AssetSets.CommonAssets`，默认 `true`。
    - `preload_startup_main_menu_enabled`：主菜单后加载 `AssetSets.MainMenuSet`，默认 `true`。
@@ -302,13 +336,13 @@ STS2Mobile.ModEntry
    - `preload_combat_animation_warmup_mode`：战斗动画预热，默认 `off`；当前房间实际出场的角色逐个通过 `ClassDB.Instantiate("SpineSprite")` 构造独立原生预览，复用只读 skeleton data/material，复制当前 skin 的 attachment map 与必要渲染属性，由 Spine 自己创建、持有并释放 skeleton、animation state 和网格子节点。不使用 `Duplicate()`，不复制角色脚本、信号连接、音频或粒子子树，也不逐个移除/释放 Spine 的网格子节点。`safe` 只采样按名称筛选的安全 clip；`all` 采样全部可用 clip，每个角色最多 128 项。预览在临时全屏遮罩后绘制，只在 Godot 主线程调用原生 API；临时 Variant/binding 当场释放，预览退出树时先释放其专属 binding 并阻止后续采样，最终只释放预览根节点。不 Dispose 活体角色或共享资源的借用 binding，不修改活体角色 animation state、不调用 `SetAnimationTrigger()`、不执行状态图条件或游戏事件回调；Spine API 不支持时跳过该角色，不回落到活体预热。代价是 trigger 附带的 VFX/音效不由动画预热覆盖；独立命中特效选项及两个选项的默认值保持不变。
    - `preload_combat_animation_warmup_frames`：每个独立 Spine clip 的采样帧数，默认 `1`，启动器提供 `1/2/3/6`；只处理当前战斗房间，不在启动页实例化全游戏所有怪物。
    - `preload_combat_hit_effect_warmup_enabled`：战斗命中特效预热，默认 `false`；开启后在当前战斗房间遮罩后走真实命中渲染路径，实例化伤害数字、命中火花、斩击/钝击 VFX，并以 0 音量触发当前怪物和常见敌人受击 FMOD 事件来预热 sample data，不会改血量、出牌或战斗历史。
-   - `preload_combat_code_enabled`：额外预热攻击/伤害/VFX 托管方法，默认 `false`。
+   - `preload_combat_code_enabled`：性能分支默认开启，已保存的选择优先。旧模式下单独控制同一套安全的战斗代码预热，不会同时启用新模式的着色器准备或常用特效缓存。
    - `preload_shader_mode`：`off` / `load_resources`，默认 `off`；仅加载已知 shader 资源，不保证 GPU pipeline 已完成编译。
    - `preload_protect_warm_cache_enabled`：保护已预热缓存，默认 `true`；compat 层会过滤原版 `AssetCache.UnloadAssets()` / `UnloadMissedCacheAssets()` 对 Android warm cache 的卸载，降低房间/战斗资源集切换后重复首次加载的概率。卡牌 banner/frame 与卡面 blur/mask `ShaderMaterial` 额外作为 Android runtime pinned assets 固定保护，即使运行时预加载关闭、这些资源先通过 missed-cache 路径加载，也不能被房间切换 cleanup 释放，否则后续 `NCard.Reload()` 复用材质时会抛 `ObjectDisposedException: Godot.ShaderMaterial`。
    - `preload_gameplay_assets_enabled`：实战资源补全包，默认 `false`；额外收集并加载能力/遗物/药水图标、意图、角色、Act、遭遇/怪物和保留的 VFX 资源，内存占用更高，主要供“尽量全热完”测试使用。
    - `preload_learned_assets_enabled`：学习漏载资源，默认 `true`；实战 miss 写入 `<files>/launcher/preload-learned-assets.json` 的 schema 2 单一快照，最多保留 512 条。快照绑定当前 profile、game/MOD 路径、游戏与兼容程序集 MVID、实际已加载 MOD 的顺序/版本及文件长度/mtime；只有相同上下文才在后续启动加入 warm cache。旧无上下文数组和不匹配快照不复用，而是重新学习；保存使用同目录临时文件原子替换，不累积多份历史清单。切换配置后首次可能重新遇到资源加载，避免把另一版本或 MOD 组合的资源路径提前加载到当前游戏。
    - 隐藏诊断字段 `preload_debug_enabled` 只供 ADB 自动化和本地排查使用；`tree_warmup` / `aggressive` 预加载 profile 会开启安全名单 VFX 进树跑帧、当前房间安全战斗动画预热、战斗命中特效/受击音效预热，用来判断卡顿来自资源未覆盖还是未触发实际渲染/动画/音频预热；`vfx_full_tree` 会启用全 VFX 场景进树探测；`animation_full` 进一步启用当前房间全部 Spine clip 采样并同时启用全 VFX 场景进树探测。摘要日志会分别统计 `resource_only`、`tree_warmed`、`tree_ineligible` 和 `tree_failed`，VFX warmup 完成日志还会输出 `<files>/shader_cache` 的前后文件数/字节数；显式开启 `preload_debug_enabled=true` 后，预加载完成后继续发生的 `AssetCache.LoadAsset` miss 会标记 `postStartupPreload=true` 并按资源类别汇总，也会输出逐资源/逐动画细节。Godot 渲染侧会把已编译 shader 变体持久写入 `<files>/shader_cache/**.cache`，因此首次真实绘制后的 shader 编译收益可跨进程和设备重启保留；兼容层自己的 protected warm cache 只是 `PreloadManager.Cache` 内存保护，不跨进程。
-   Android 附加设置页在顶部“系统”分区的系统卡片中显示 `preload_enabled` 总开关、预加载下方的 `android_display_refresh_rate_mode` 三挡单选（默认高刷 / 请求 60Hz / 跟随系统），以及默认关闭的性能 overlay 开关；游戏内 Android 设置也提供同一刷新率选择，写回后通过 Java bridge 立即更新当前游戏 Activity 的请求。预加载右侧箭头打开预加载详细管理 BottomSheet，默认不会自动展开。总开关开/关只写入自身，不改写上述细分项目；BottomSheet 的“恢复默认”只重置细分项目，不修改 `preload_enabled`。预加载详细 BottomSheet 刚打开时内容区上滑会切到全屏展开，展开后滚动内容区不会下拉关闭，只有顶部手柄接受下拉关闭手势。默认组合保持本次改动前的预加载行为，不额外启用 VFX/菜单/shader/code/gameplay warmup，但会保留保护已预热缓存与学习漏载资源。
+   Android 附加设置页在顶部“系统”分区的系统卡片中显示 `preload_enabled` 总开关、预加载下方的 `android_display_refresh_rate_mode` 三挡单选（默认高刷 / 请求 60Hz / 跟随系统），以及默认关闭、下次启动生效的四档性能面板单选；游戏内 Android 设置也提供同一刷新率选择，写回后通过 Java bridge 立即更新当前游戏 Activity 的请求。预加载右侧箭头打开预加载详细管理 BottomSheet，默认不会自动展开。总开关开/关只写入自身，不改写上述细分项目；BottomSheet 的“恢复默认”只重置细分项目，不修改 `preload_enabled`。预加载详细 BottomSheet 刚打开时内容区上滑会切到全屏展开，展开后滚动内容区不会下拉关闭，只有顶部手柄接受下拉关闭手势。性能分支默认启用代码预热，其他额外 VFX、菜单实例化、shader、全量实战预热仍默认关闭。缓存保护排除仅属于 `MainMenuSet` 的资源，让原版进局时按需淘汰，回菜单再加载；共享、实战、学习与固定运行时保护独立保留。
    缩放事件订阅随场景节点 `TreeExiting` 立即解除、重新进树恢复，重复 Ready 不叠加，避免旧房间、事件布局和主菜单被静态事件长期持有。资源释放仍保留 disposal guard，不新增强制 GC 或提前 Dispose；事件初始化也不新增吞异常或“假成功”兜底。
    `AndroidParticlePreprocessPatches` 只在背景初始化后处理已知瀑布巨人/欧罗巴斯背景中的标准持续环境粒子：preprocess 超过两个寿命周期时缩为一个完整周期加原相位余数，不改 amount/material/lifetime/speed。爆发型、一次性、拖尾、sub-emitter、未知材质和本来不超过两周期的粒子不改；因此欧罗巴斯长寿命星点和爆发型特效并不因这个补丁被截短。这是减少首次背景预模拟负担的有限修正，不代表已确认具体闪退或卡死的根因。合成边界回归：`port-mod/tools/test-resource-safety.sh`。
 
@@ -323,7 +357,37 @@ STS2Mobile.ModEntry
 
    runner 先构建并导入，再通过真实 OpenGL 窗口/Xvfb 验证网格像素、动画位移、组合 skin 隔离、原角色状态/音频/粒子不变、重复创建销毁、临时 wrapper 连接回收、离房中断和迟到 GC；实际回归不能用 `--headless` 代替。桌面原生回归不等同于 Android/Adreno 真机战斗验证；仍需在目标设备上分别检查动画预热与命中特效预热的组合。
 
-   兼容层的通用/主菜单资源、学习缓存/实战补全资源与 VFX 启动预热已恢复为引入后台加载之前的同步路径：在 Godot 主线程调用 `ResourceLoader.Load`，通用资源和 warm cache 每处理 8 项让出一帧，VFX 每项加载、实例化和释放后让帧；开启实际播放预热时仍等待既定渲染帧数。保留原有 `Reuse` / `Ignore` 缓存语义、预加载范围、缓存保护和全部设置，不再通过共用的 `_loading` 标志等待后台请求。单个同步加载仍可能暂时阻塞主线程，分批让帧不是硬实时保证。此回退只改变启动预热，不撤销下面原版 `AssetLoadingSession` 的异步加载及其协作帧预算，也不撤销 Shader 节点处理优化。
+   性能分支首次进入主菜单时，默认保留原版图集准备与缓存淘汰，但不再启动后台 `Common` 队列。加载页在 Godot 主线程按每 8 项让一帧的方式加载通用和菜单资源，避免后台脚本加载与渲染线程互相等待。按设置拆分预加载时也只执行一次。学习缓存、实战补全和 VFX 仍在主线程分批处理。单人结算期间按帧准备背景和其他菜单资源；返回主菜单仅补缺少的公共和菜单基础项，重型子页面可在使用时补载。保留主菜单场景也会保留它直接引用的背景和子场景。单项编译或加载仍可能阻塞。
+
+   主菜单和可通行且未选路的地图在无输入 5 秒后可暂时降到 24 FPS。触摸、鼠标、键盘、手柄、转场、战斗或离开页面时释放临时上限，保留更低上限和运行中其他来源的变更。此策略不修改 `settings.save`、画面、系统刷新率请求或 Surface。
+
+   性能包在可用处理器不少于 4 个且没有外部指定收集策略时，向 Mono SGen 请求并行回收；这不代表普通显式全堆回收也并行。各已核对版本的对局、章节和房间资源成功加载后，配套自编 Mono 可以在启动标记与收尾停顿之间继续绘制，最多轮询八个处理帧，完成回收后再继续。模板运行时、非并发模式或收集器已忙时仍走原同步回收。若同线程在对局回收后 500 毫秒内完成首次章节加载且期间没有再次回收，则合并紧邻的章节回收；独立换章及进房仍保留完整回收。加载失败和取消不启动回收。战斗代码预热还覆盖卡牌、持牌控件与高亮的消息分派，关闭该选项后保持按需编译。
+
+   在已核对版本的单人模式，从主菜单开局或继续存档时，创建整棵对局场景后先给引擎一次绘制机会，再交给原版切换场景。普通战斗房间也把创建和进树分开，不拆开同一节点树的进树和就绪回调。局内设置推迟到首次打开时创建，再次打开复用同一页面。
+
+   换手抽牌前、手动打出的牌移入出牌区后，以及胜利等待立即结束时，如果原版操作已同步完成，游戏可以先绘制再继续。效果可能晚一帧开始；不重复等待已有的动画，不改变自动打牌、伤害、奖励或存档规则。战斗期间不因暂时无输入而降帧。单个场景、效果或回收阶段仍可能超出一帧。
+
+   首次菜单预加载结束前、首次房间回收结束时及随后每四次成功的房间回收后（单人转场遮罩期间），尝试将 Android 分配器的空闲页归还系统。仅在菜单预加载结束前另向 Linux 分批请求换出已缓存的简中字库原始数据和预烘焙距离场图集的 CPU 副本。只处理完整内存页，不碰动态光栅图集，不改字形、GPU 纹理或文字显示；后续增补字形可能调回部分页面。旧内核、不支持换出或未加载相应字体时不保证生效。此策略以加载工作和可能的交换空间换取较低常驻内存，不能将 RSS 减少量当作完整释放量。
+
+   在已核对版本上，手牌动画仍逐帧更新位置、缩放和角度，减少等待下一帧的中间任务；正弦文字仍逐字读取当前颜色和可见性，不为每次读取创建需要终结的字典包装。单人奖励仅在本次未解锁纪元的筛选内复用候选列表，不跨抽取复用，不改变随机数或存档时序。遇到已知冲突时使用原逻辑。战斗中不按思考时间降帧，也不减慢待机动画。
+
+   性能分支在已核对的程序集上用路径片段索引减少生成地图时的临时数组与字符串，只对最终的重复组调用原排序键；原版继续遍历路径、修复节点和消耗随机数。有其他 MOD 补丁接管剪枝方法时用原流程。代码预热可复用已只读的存档序列化元数据，不写存档或提前锁定序列化设置。
+
+   配套 Mono 在主菜单和模型就绪后，用一至两个低优先级线程预编译战斗、房间、地图、结算、常用界面和以往实际卡过的代码。启动最多 5000 个方法；选角和换幕每次最多补 500 个，进房最多补 200 个，进程内总计最多 7000 个。只处理实际选择的角色和房间，不展开所有卡牌和怪物。进房先准备资源，再提交代码预热请求，游戏不等后台编译完成。未覆盖或已经被 MOD 改写的方法仍按需执行。
+
+   简体、繁体中文按当前翻译表预热一部分卡名、描述、能力、事件和图鉴字形，按字号、粗体、描边分批填充图集。未覆盖的字号和字形仍按需生成。未加载普通 MOD 时，在单次费用或高亮绘制中复用可出牌查询，真实出牌仍即时判断；同帧状态变化仍重算动态描述。入树保留信号和就绪顺序，复用节点路径与委托，手牌布局只在本次调用中复用列表。
+
+   已适配的图鉴页面分帧挂载列表，怪物预览延迟到资源就绪后显示；遗物和药水在方向导航启用时补齐焦点。v0.111 起已适配的单人原版战斗在转场准备手牌节点和常用充能球，合并重复布局，球槽与视觉仅在当前战斗复用。地图、百科或设置暂停战斗时暂缓部分背景和空闲骨骼更新，不暂停攻击、死亡等非循环动作。有其他 MOD 改写相关行为或版本不匹配时保留原版路径。
+
+   本地自动存档由游戏先完成序列化，再按提交顺序在后台完成备份、临时文件写入和替换。局内存档仍等写入完成再通知保存成功。进度保存包括选牌教程，不为普通选牌增加存档。读取、删除、退出时可能需要等待未完成的写入。云存储、显式同步存档和不匹配的存储接口保留原流程。
+
+   启动日志 `PreloadPolicy` 可核对实际模式；`GLES prepare` 和 `Optimized VFX cache complete` 记录资源与场景。`Combat JIT plan` 和 `Background combat JIT complete` 区分发现数、预算、尝试数和完成数。开启学习后，`Combat JIT profile saved` 表示已写入本机快照；同配置下次启动查 `loaded` 和 `learned`，切换本体、兼容包、配置或 MOD 后出现 `context_changed` 时重新学习。
+
+   自编引擎还为已核对版本的普通卡牌回池提供原生节点遍历，依次处理当前节点的出向、入向和非内部子节点。仍由托管侧判定连接能否断开，保留离树目标、目标优先和引用计数。没有原生入口、已有池补丁或不符合原版池布局时仍走原方法。首次写战斗回放时，空录制缓冲区按实战大小一次预留约 32 KiB，超出仍按原版扩容；不复用网络包缓冲区，不更改存档、回放格式或校验和。
+
+   性能分支在已核对版本的战斗里只复用已遍历完、已清空的监听器列表，不缓存监听对象、出牌条件或执行结果。每次仍按本次战斗状态收集并校验监听对象，支持嵌套遍历。提前退出、异常和超大列表不回收。已有 MOD 修改相关枚举或玩家列表时不启用；后续 Harmony 重建枚举器时也回到原版。减少临时分配不等于常驻内存或慢帧一定减少。
+
+   v0.113 系列及后续使用相同补丁的版本中，Android GLES 的地面碰撞粒子 shader 可能超过顶点采样器上限，导致史莱姆冲击首次出现时卡顿且特效缺失。只对内容和参数均匹配的原场景材质副本合并未启用的采样器，保留粒子数量、曲线和动画；不要求打开画质兼容开关。通用预加载开启时，在启动阶段提交一次无可见绘制的粒子处理，释放临时 RID。Vulkan、其他场景和变更过的 shader 不套用。
 
    **原生渲染副本预热（实验）**保留所有旧预热项，不自动改写它们。要单独比较新路径，保持总开关与新开关开启，手动关闭其余旧细分项，包括 Common/MainMenu、常用菜单、VFX 场景/进树/保留、战斗动画/命中/代码、shader 资源、运行时预加载、实战补全/学习及 warm cache 保护。不要使用“恢复默认”来关闭旧项：默认值仍会开启部分旧资源预加载。
 
@@ -336,7 +400,7 @@ STS2Mobile.ModEntry
    三项运行时优化默认随 full compat 生效，不新增设置或改变画质：
 
    - `CombatVfxPoolPatches` 在当前战斗房间内复用原版 `NDamageNumVfx`、`NHitSparkVfx`、`NShivThrowVfx`，并保守加入粒子型 `NBigSlashVfx` 与 `NFireBurstVfx`。只限制空闲保留数量（16/8/8/2/2），并发超出时继续正常创建，不丢弃特效。新增两族只接受已知 Node2D/GPUParticles2D 树与 Task 播放/CTS 复位合约；不扩充通用节点快照类型、不自动枚举其他 VFX、不复用卡牌/角色/Spine/动画播放器状态。原版工厂、Ready、动画、随机数、ScreenShake 与等待流程仍执行；正常结束后延后归还，停止粒子并关闭旧 CTS，重租恢复节点变换/颜色/可见性后重新 Ready、Restart 粒子并创建新 CTS。小刀仍复用实例独立的染色材质，斩击/火焰保持原版节点 SelfModulate 染色。每次播放携带独立租约，迟到的旧异步释放不能影响新播放；外部取消/移除不进入池，离房释放空闲实例。未知节点/子脚本、修改工厂/生命周期/ApplyTint/ModulateParticles 的其他 Harmony owner 保留原版分配和销毁。不改变特效数量、伤害/网络、预加载范围或 GC，也不承诺消除首次加载/首次 shader 编译卡顿。
-   - `RuntimeAssetLoadingPatches` 给原版 `AssetLoadingSession` 的提交、状态查询、完成收尾及 VFX 阶段加出队前预算。各阶段每帧最多处理 8 项，共享约 2ms 的协作时间预算；同帧多次 Process 不能重置预算。限额时保留真实队列和在途状态，让原版稍后继续处理，不提前完成、不丢请求、不改变原版错误/同步 fallback 路径及 VFX 串行约束。原版 128 在途普通请求上限没有被解释为线程数或提高。更多让帧可能延长加载总时间。
+   - 运行期所有 `AssetLoadingSession` 共享每帧最多 24 项、各阶段最多 8 项的预算。提交、状态查询、完成收尾和 VFX 每个活跃阶段保证首项机会，其余项受约 2 ms 协作预算限制；自编 GLES 根据本帧已用时间和上次交换延迟进一步收紧。VFX 在途轮询和缓存命中的出队都计入限额。同帧多次处理不能重置预算；保留真实队列、错误和同步回退、128 在途上限与 VFX 串行顺序。已核对版本成功加载对局、章节或房间后，即使同步命中缓存也先给引擎一次绘制机会再继续，最多等两个处理帧；失败与取消不等待。单次工作可能超时，更多让帧可能延长总加载时间。
    - `AndroidFontSizeScaler` 统一处理字体缩放，固定元数据 StringName，整树刷新只读取一次倍率；默认 100% 不为未缩放的控件创建无用字号覆盖，相同字号/自动字号边界不重复写入和触发调整。保留显式字号、原始基准、100% 恢复、重入树与自动字号处理；语言字体 fallback 不移除、不替换为系统字体。
 
    下述原生回归覆盖租约迟到、超额完整创建、空闲上限、材质隔离/复用、房间退出、外部移除、MOD 生命周期 opt-out、同帧重复调度、错误后完成，以及字号继承/幂等/恢复；新增斩击/火焰用例覆盖真实粒子重播、根/子节点状态与新 tint/scale、CTS、2 槽满溢、未知子脚本及 foreign tint opt-out，已观察新增前失败、新增后通过。可选环境变量 `STS2_FRAME_REFERENCE_DLLS` 接受分号分隔的本机原版 `sts2.dll` 路径，以 Cecil 只读验证各目标的出队 IL、五族 VFX 工厂及播放/复位字段；不加载或执行游戏类型，不携带商业 DLL。
@@ -359,6 +423,7 @@ STS2Mobile.ModEntry
    v0.113.x 加入复用 `NJoinFriendScreen.JoinGameAsync`，由原版处理带 `SceneTree` 的 `JoinFlow.Begin`、取消与错误；新建 host 独立保留 `isCustom`，非自定义房间按 Standard/Daily/Blitz/Dread 进入原版 lobby，读档以 `SerializableRun.IsCustomGame` 判断自定义。不得退回兼容层手工复制 JoinFlow/模式路由。商店确认在一次性 allowance 内调用原版 `OnSelected()` 并等待实际购买任务，新旧 target 都不再依赖已删除的 slot `OnTryPurchase`。v0.113.0/v0.113.1 虽共享 Android variant，握手和普通 MOD 仍以实际 payload 版本为准，不承诺跨版本互联。
    v0.111.1 复用 v0.111.0 的 service 构造与握手适配；版本、ModelDb hash 和 MOD 校验仍由当前 payload 的原版 `HandshakeManager` 负责，不增加协议绕过，也不把 .0/.1 实现等价当作跨版本 LAN 保证。
    v0.114.0 沿用 v0.113.x 的 Android LAN 路由与宝箱布局适配；新版原版宝箱轮次投票、奖励与消息格式不经兼容层改写。
+   v0.115.0 继续沿用该 LAN 路由与宝箱布局。`WongoPoints` 解锁状态与 `ExitingMerchantRoomMessage` 由原版序列化/分发；不改握手，不跨版本联机。
 9. `ModLoaderPatches`。
 10. save diagnostic。
 11. `RenderDiagnosticPatches` 后置调度；它只用于设备/渲染信息采集，调度异常会记录但不阻断 Steam 跳过和存档路径重定向等核心 patch。
@@ -419,6 +484,8 @@ v0.113.x 的 `Blur.gdshader` 使用 atlas-clamped `uv_region/radius_scale` insta
 
 v0.114.0 的 atlas-aware blur 未变，继续使用原版；新增的 `particles_floor_collision.gdshader` 用于 `vfx_slime_impact.tscn` 的粒子过程材质，不进入 compat shader 替换表。
 
+v0.115.0 的 PCK 无独立 shader 变化或 overlay 路径冲突，继续保留原版 atlas-aware blur 与新 VFX。
+
 `TransitionMaterialPatches` 会在 `NTransition._Ready` 后复制场景默认 `ShaderMaterial`，并在原版 `AssetCache.GetMaterial()` 返回 `fade_transition_mat.tres` / `fight_transition_mat.tres` 时返回缓存材质的副本。全局 disposal guard 已阻止 cache cleanup 显式释放资源；该补丁仍作为纵深保护，隔离 transition tween 对共享材质状态的修改并兼容旧兼容包行为。
 
 `v0.107.0-beta`、`v0.107.1`、`v0.108.0`、共享 `v0.109.x` / `v0.110.x` 与独立 `v0.111.0` / `v0.111.1` target 的 `MapDrawingSceneCachePatches` 同样作为资源 owner 纵深保护：它拦截 `NMapDrawings.CreateLineForPlayer()`，让地图画笔绘制/橡皮线条从 Android 兼容层自持有的 `PackedScene` 实例化，避免长期字段依赖已经离开 cache 索引的场景；橡皮线条会同步刷新 `_eraserMaterial`，保留原版保存时通过材质判断 eraser line 的行为。
@@ -431,8 +498,9 @@ v0.114.0 的 atlas-aware blur 未变，继续使用原版；新增的 `particles
 
 `ModLoaderPatches` 行为：
 
-- Prefix 替换 `ModManager.Initialize()`，避免 Android 上高风险 IL transpiler；`v0.107.0` 起原方法返回 `Task`，跳过原方法时兼容层会返回 `Task.CompletedTask`，避免 `ExecuteVeryEarly()` `await` 到 `null`。`v0.107.1` 起原版用 `ModManager.State` 取代旧 `_initialized`，兼容层会反射写入 `Initialized`，并继续保留旧字段写入以兼容 `v0.107.0`。`v0.108.0` 保持该路径，并额外处理 `JoinFlow` 构造函数注入 `INetClientGameService`、Spine `SetAnimation()` 返回值移除、`AbstractModel` 构造器改用 `ModelDb.GetByIdOrNull()` 后对两阶段 placeholder 的同 ID 同 type 重复检测，以及原版 `ExecuteEssential()` 新增的 `AssemblyInfo.Init()` / `SavedPropertiesTypeCache.Init()` 启动顺序。`v0.109.0` 延续 Spine/JoinFlow API，并把 `ModelDb.Init` 改为带可选 `Type[]? injectedModelTypes`；v0.109.1 的托管 API 与方法 IL 和 v0.109.0 完全相同，因此复用同一 variant。v0.110.0 继续使用该 ModelDb/Spine/JoinFlow 形状，但把联机版本/MOD 信息移到原版 `PeerVersionInfo`，并把 `ProgressState.TotalUnlocks` 改为 Epoch 派生值，因此使用独立于 v0.109.x 的 target；v0.110.1 只改变未被 compat 引用的 AutoSlay/lobby 实现并复用同一 v0.110.x target：LAN compat 不再 patch 已删除的 `InitialGameInfoMessage.Basic()`，而是让现有 `GetGameplayRelevantModNameList` postfix 自然进入 `PeerVersionInfo.LocalDefault()`；“全部解锁”只在旧版本 property 有 setter 时写 legacy counter，v0.110.0 起由完整 Epoch reveal 状态计算。v0.111.0 保留 ModelDb/ModManager 基本形状，但把联机校验前移到 transport-level `HandshakeManager`，并要求构造 host/client service 时传入 `PeerVersionInfo.LocalDefault()`；Android 不重建握手消息或消息类型表。兼容层通过 Harmony `__args` 兼容旧无参和新签名，正常 null 路径继续 Android two-phase 初始化，显式测试注入集合保留原版行为。版本新增网络消息继续由原版 `MessageTypes` / `ContentSorter` 初始化自动纳入排序，兼容层不维护版本消息清单。
+- Prefix 替换 `ModManager.Initialize()`，避免 Android 上高风险 IL transpiler；`v0.107.0` 起返回可等待的初始化 `Task`，带 `State` 的版本保留 Godot debug build 的原版让帧。`v0.107.1` 起使用 `ModManager.State`，旧 `_initialized` 写入保留。`v0.108.0` 保持该路径，并额外处理 `JoinFlow` 构造函数注入 `INetClientGameService`、Spine `SetAnimation()` 返回值移除、`AbstractModel` 构造器改用 `ModelDb.GetByIdOrNull()` 后对两阶段 placeholder 的同 ID 同 type 重复检测，以及原版 `ExecuteEssential()` 新增的 `AssemblyInfo.Init()` / `SavedPropertiesTypeCache.Init()` 启动顺序。`v0.109.0` 延续 Spine/JoinFlow API，并把 `ModelDb.Init` 改为带可选 `Type[]? injectedModelTypes`；v0.109.1 的托管 API 与方法 IL 和 v0.109.0 完全相同，因此复用同一 variant。v0.110.0 继续使用该 ModelDb/Spine/JoinFlow 形状，但把联机版本/MOD 信息移到原版 `PeerVersionInfo`，并把 `ProgressState.TotalUnlocks` 改为 Epoch 派生值，因此使用独立于 v0.109.x 的 target；v0.110.1 只改变未被 compat 引用的 AutoSlay/lobby 实现并复用同一 v0.110.x target：LAN compat 不再 patch 已删除的 `InitialGameInfoMessage.Basic()`，而是让现有 `GetGameplayRelevantModNameList` postfix 自然进入 `PeerVersionInfo.LocalDefault()`；“全部解锁”只在旧版本 property 有 setter 时写 legacy counter，v0.110.0 起由完整 Epoch reveal 状态计算。v0.111.0 保留 ModelDb/ModManager 基本形状，但把联机校验前移到 transport-level `HandshakeManager`，并要求构造 host/client service 时提供 `PeerVersionInfo`；Android 不重建握手消息或消息类型表。兼容层通过 Harmony `__args` 兼容旧无参和新签名，正常 null 路径继续 Android two-phase 初始化，显式测试注入集合保留原版行为。版本新增网络消息继续由原版 `MessageTypes` / `ContentSorter` 初始化自动纳入排序，兼容层不维护版本消息清单。
 - 设置原版私有字段 `_settings`、`_fileIo`、`_gameVersion`。
+- `nomods` 和未授权初始化的测试模式在扫描目录前退出。v0.115.0 先用原版 `ModHelper.RecordLogPath()` 保存启动时的日志路径，即使跳过 MOD，`GetLogText()` 仍可读取已启用的 Godot 日志。复用原版 `_initializeCalled` 防止重复调用覆盖设置或再次载入；测试仍可经 `ResetForTests()` 显式重置。回归：`ModManifestAlias.Tests`。
 - 添加 assembly resolve fallback。
 - 为对齐 PC 时序，在用户 MOD 的 Harmony patch 全部应用前不对任何 MOD 模型类型调用 `ModelDb.GetId`/`GetEntry`，也不提前调用完整 `LocManager.Initialize()`。原版模型占位提前到**加载任何 MOD 之前**（`ModLoaderPatches` 触发，原版不带前缀，安全，修复 MOD patch getter / MOD 静态构造引用原版模型的早访问）；每个 MOD initializer 期间只隐藏非原版类型命中早期原版占位的 `ModelDb.Contains(Type)` 结果，避免同名模型误判；如果 MOD 因早期占位误判 ModelDb 已初始化而提前调用 `AbstractModel.InitId()`，兼容层会在 `ModelIdSerializationCache.Init()` 完成前跳过这次调用，等后续 `ModelDb.InitIds()` 统一设置排序 ID，避免提前分配或污染 net ID；MOD 自定义模型占位延迟到 `ModelDb.Init()` 之前的 phase 1，按最终 ID 进行。早期 UI 类型静态构造里的本地化格式化失败由 `EarlyLocalizationFallbackPatches` 临时兜底；direct `PatchProcessor.Patch()` 或 `Harmony.PatchAll()` patch STS2 Godot/UI 类型且可能触发 `.cctor` 时，由 `DeferredModPatchQueue` 只排队危险 target 到 `ExecuteEssential` 初始化完成后重放。合成回归入口为 `port-mod/tools/test-deferred-mod-patch-queue.sh`。
 - 扫描 `AppPaths.ModsDir`。该路径由当前 launch profile 决定：

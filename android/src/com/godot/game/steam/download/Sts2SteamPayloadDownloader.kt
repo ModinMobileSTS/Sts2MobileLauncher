@@ -2,6 +2,7 @@ package com.godot.game.steam.download
 
 import android.content.Context
 import com.godot.game.PayloadManager
+import com.godot.game.R
 import com.godot.game.steam.auth.SteamAuthStore
 import com.godot.game.steam.core.SteamClientIdentity
 import com.godot.game.steam.core.SteamNetworkClientFactory
@@ -46,12 +47,21 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
         val branchUpdatedAt: Long,
     )
 
+    class Resume internal constructor(
+        internal val task: String,
+        val snapshotId: String,
+        val writtenBytes: Long,
+        val totalBytes: Long,
+    )
+
     class Selection private constructor(
         val requestBranch: String,
         val manifestId: String,
         val sourceBranch: String,
+        val resume: Resume? = null,
     ) {
         val isManifest: Boolean get() = manifestId.isNotEmpty()
+        val snapshotId: String get() = resume?.snapshotId ?: manifestId
 
         companion object {
             @JvmStatic
@@ -74,6 +84,18 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
                 option.branch,
             )
 
+            internal fun restore(task: String, branch: String, mode: String, snapshot: String, written: Long, total: Long): Selection {
+                require(branch.isNotBlank())
+                val id = if (snapshot.isEmpty() && mode == "branch") "" else normalizeManifestId(snapshot)
+                val resume = Resume(task, id, written, total)
+                return when (mode) {
+                    "branch" -> Selection(branch, "", branch, resume)
+                    "current" -> Selection(branch, id, branch, resume)
+                    "manual" -> Selection(branch, id, "", resume)
+                    else -> throw IllegalArgumentException("Unknown Steam download selection")
+                }
+            }
+
             private fun normalizeManifestId(value: String): String {
                 val trimmed = value.trim()
                 require(trimmed.isNotEmpty() && trimmed.all { it in '0'..'9' }) { "Invalid ManifestID" }
@@ -84,6 +106,10 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
         }
     }
 
+    private val downloadsRoot get() = File(context.filesDir, "steam/downloads")
+
+    fun pendingDownloads(): List<Selection> = SteamPayloadCheckpoint.pending(context, downloadsRoot)
+
     fun downloadAndInstall(
         selection: Selection,
         listener: ((Progress) -> Unit)? = null,
@@ -91,6 +117,7 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
     ): PayloadManager.Status = runBlocking {
         val appContext = context.applicationContext
         val normalizedBranch = selection.requestBranch
+        val snapshotId = selection.snapshotId
         val concurrentChunks = SteamSettings.getPayloadConcurrentChunks(appContext)
         val auth = SteamAuthStore.readAuthMaterial(appContext)
             ?: throw IOException("Steam account is not logged in.")
@@ -124,9 +151,9 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
         val manifests = mutableListOf<PreparedCandidate>()
         identity.createSession(client).use { session ->
             session.connectWithRefreshToken(cmServers, account)
-            emit(listener, Progress("resolve", 5, if (selection.isManifest) "Reading specified Steam manifest…" else "Reading Steam app info…"))
-            candidates = if (selection.isManifest) {
-                listOf(DepotManifestCandidate(STS2_APP_ID, WINDOWS_DEPOT_ID, selection.manifestId.toULong(), normalizedBranch))
+            emit(listener, Progress("resolve", 5, if (snapshotId.isNotEmpty()) "Reading specified Steam manifest…" else "Reading Steam app info…"))
+            candidates = if (snapshotId.isNotEmpty()) {
+                listOf(DepotManifestCandidate(STS2_APP_ID, WINDOWS_DEPOT_ID, snapshotId.toULong(), normalizedBranch))
             } else {
                 val appInfo = parseAppInfo(session.requestAppProductInfo(STS2_APP_ID))
                 resolveDepotCandidates(session, STS2_APP_ID, appInfo, normalizedBranch, linkedSetOf())
@@ -158,10 +185,15 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
                     manifests += PreparedCandidate(candidate, depotKey, manifest)
                     val percent = 8 + ((index + 1) * 12 / candidates.size.coerceAtLeast(1))
                     emit(listener, Progress("resolve", percent, "Manifest ${candidate.depotId}: ${manifest.files.size} file(s)"))
+                    if (manifests.any { prepared ->
+                        REQUIRED_PAYLOAD_PATHS.all { prepared.manifest.containsPath(it) }
+                    }) {
+                        break
+                    }
                 } catch (error: Throwable) {
                     // Some shared depots may be unavailable or unrelated. Keep probing candidates.
                     rethrowIfCancelled(control, error)
-                    if (selection.isManifest) {
+                    if (snapshotId.isNotEmpty()) {
                         throw IOException("Unable to load specified Steam manifest ${candidate.manifestId} for Windows depot ${candidate.depotId}. No other version was selected.", error)
                     }
                 }
@@ -175,26 +207,16 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
         if (!covered.containsAll(REQUIRED_PAYLOAD_PATHS)) {
             throw IOException("Steam depot manifests did not contain all required STS2 payload files. Missing: ${(REQUIRED_PAYLOAD_PATHS - covered).joinToString()}")
         }
-        val stagingTask = prepareStagingTask(appContext, buildDownloadFingerprint(normalizedBranch, selected))
-        stagingTask.use { lockedTask ->
+        val totalBytes = selected.sumOf { it.manifest.totalRegularBytes(::includePayloadFile) }
+        prepareStagingTask(selection, selected.map { it.manifest }, totalBytes).use { lockedTask ->
             val staging = lockedTask.directory
-            val totalBytes = selected.sumOf { it.manifest.totalRegularBytes { file -> includePayloadFile(file) } }
             val depotsJson = JSONArray()
             var completedDepotBytes = 0L
             selected.forEach { prepared ->
                 control?.throwIfCancelled()
                 val depotBytes = prepared.manifest.totalRegularBytes { file -> includePayloadFile(file) }
-                val startPercent = downloadPercent(completedDepotBytes, totalBytes)
-                emit(
-                    listener,
-                    Progress(
-                        "download",
-                        startPercent,
-                        "Downloading depot ${prepared.candidate.depotId} with $concurrentChunks chunk worker(s)…",
-                        completedDepotBytes,
-                        totalBytes,
-                    ),
-                )
+                emit(listener, Progress("verify", downloadPercent(completedDepotBytes, totalBytes),
+                    appContext.getString(R.string.steam_payload_checking_files), completedDepotBytes, totalBytes))
                 downloader.download(
                     request = SteamDepotDirectoryDownloadRequest(
                         appId = prepared.candidate.appId,
@@ -210,6 +232,7 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
                     emitProgress = { progress ->
                         val globalWritten = (completedDepotBytes + progress.writtenBytes)
                             .coerceIn(0L, totalBytes.coerceAtLeast(0L))
+                        if (progress.phase == "download") lockedTask.checkpoint.record(globalWritten)
                         emit(
                             listener,
                             progress.toPayloadProgress(
@@ -231,7 +254,8 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
                     .put("file_count", prepared.manifest.regularFiles().count { includePayloadFile(it) })
                     .put("total_bytes", depotBytes))
             }
-            emit(listener, Progress("install", 86, "Installing downloaded payload…"))
+            emit(listener, Progress("install", 86, "Installing downloaded payload…", totalBytes, totalBytes))
+            val installedBytes = directorySize(staging)
             val extras = JSONObject()
                 .put("steam", JSONObject()
                     .put("app_id", STS2_APP_ID.toLong())
@@ -242,16 +266,16 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
                     .put("depots", depotsJson)
                     .put("downloaded_at_unix", System.currentTimeMillis() / 1000L)
                     .put("file_count", countFiles(staging))
-                    .put("total_bytes", directorySize(staging)))
+                    .put("total_bytes", installedBytes))
             val source = PayloadManager.SourceInfo(
                 "steam_depot",
                 if (selection.isManifest) "Steam App $STS2_APP_ID / Manifest ${selection.manifestId}" else "Steam App $STS2_APP_ID / $normalizedBranch",
-                directorySize(staging),
+                installedBytes,
                 "",
                 extras,
             )
             PayloadManager(appContext).importPayloadDirectory(staging, source, { percent, stage ->
-                emit(listener, Progress("install", 86 + ((percent.coerceIn(0, 100) * 14) / 100), "Installing: $stage"))
+                emit(listener, Progress("install", 86 + ((percent.coerceIn(0, 100) * 14) / 100), "Installing: $stage", totalBytes, totalBytes))
             }, control)
         }
     }
@@ -295,13 +319,20 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
         downloadedBytes: Long = writtenBytes,
         totalDownloadBytes: Long = totalBytes,
     ): Progress = Progress(
-        phase = "download",
+        phase = phase,
         percent = percent.coerceIn(0, 100),
         message = buildString {
-            if (currentFile.isBlank()) {
-                append("Downloading… ")
-            } else {
+            if (phase == "verify") {
+                append(context.getString(R.string.steam_payload_checking_files))
+                append(' ')
                 append(currentFile)
+                return@buildString
+            }
+            if (currentFile.isNotBlank()) {
+                append(currentFile)
+                append(" · ")
+            } else if (writtenBytes > 0 && writtenBytes < totalBytes) {
+                append(context.getString(R.string.steam_payload_resume))
                 append(" · ")
             }
             append(completedFiles)
@@ -398,20 +429,20 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
 
     private fun buildDownloadFingerprint(
         branch: String,
-        selected: List<PreparedCandidate>,
+        selected: List<PreparedDepotManifest>,
     ): String {
         val identity = buildString {
             append(DOWNLOAD_LAYOUT_VERSION)
             append('|')
             append(branch.trim().lowercase(Locale.ROOT))
-            selected.sortedWith(compareBy<PreparedCandidate> { it.candidate.appId }.thenBy { it.candidate.depotId })
-                .forEach { prepared ->
+            selected.sortedWith(compareBy<PreparedDepotManifest> { it.appId }.thenBy { it.depotId })
+                .forEach { manifest ->
                     append('|')
-                    append(prepared.candidate.appId)
+                    append(manifest.appId)
                     append(':')
-                    append(prepared.candidate.depotId)
+                    append(manifest.depotId)
                     append(':')
-                    append(prepared.candidate.manifestId)
+                    append(manifest.manifestId)
                 }
         }
         return MessageDigest.getInstance("SHA-256")
@@ -419,12 +450,16 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
             .joinToString(separator = "") { byte -> "%02x".format(byte) }
     }
 
-    private fun prepareStagingTask(context: Context, fingerprint: String): LockedStagingTask {
-        val root = File(File(context.filesDir, "steam"), "downloads")
+    internal fun prepareStagingTask(selection: Selection, selected: List<PreparedDepotManifest>, totalBytes: Long): LockedStagingTask {
+        val fingerprint = buildDownloadFingerprint(selection.requestBranch, selected)
+        val root = downloadsRoot
         if (!root.isDirectory && !root.mkdirs()) {
             throw IOException("Unable to create Steam downloads directory: ${root.absolutePath}")
         }
         val taskName = "payload-${fingerprint.take(DOWNLOAD_FINGERPRINT_LENGTH)}"
+        if (selection.resume != null && selection.resume.task != taskName) {
+            throw IOException(context.getString(R.string.steam_payload_snapshot_changed))
+        }
         val lockRoot = File(root, "locks")
         if (!lockRoot.isDirectory && !lockRoot.mkdirs()) {
             throw IOException("Unable to create Steam download lock directory: ${lockRoot.absolutePath}")
@@ -454,10 +489,13 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
                     child.name != taskName &&
                     now - child.lastModified() >= STALE_DOWNLOAD_RETENTION_MILLIS
                 ) {
-                    child.deleteRecursively()
+                    if (child.deleteRecursively()) SteamPayloadCheckpoint.forget(context, child)
                 }
             }
             val dir = File(root, taskName)
+            if (selection.resume != null && !dir.isDirectory) {
+                throw IOException(context.getString(R.string.steam_payload_snapshot_changed))
+            }
             if (dir.exists() && !dir.isDirectory) {
                 throw IOException("Steam payload task path is not a directory: ${dir.absolutePath}")
             }
@@ -465,7 +503,18 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
                 throw IOException("Unable to create Steam payload staging directory: ${dir.absolutePath}")
             }
             dir.setLastModified(now)
-            return LockedStagingTask(dir, taskLock, lockHandle)
+            // A failed install can leave its generated manifest behind. It is not depot content.
+            val generatedManifest = File(dir, PayloadManager.MANIFEST_FILE_NAME)
+            if (generatedManifest.exists() && !generatedManifest.delete()) {
+                throw IOException("Unable to clear previous payload installation metadata.")
+            }
+            // Only the Windows depot supports requests by exact ID. Multi-depot selections must
+            // resolve again and match the original fingerprint before touching any staged byte.
+            val pinned = selected.singleOrNull()?.takeIf {
+                it.appId == STS2_APP_ID && it.depotId == WINDOWS_DEPOT_ID
+            }?.manifestId?.toString().orEmpty()
+            val checkpoint = SteamPayloadCheckpoint(context, dir, selection, pinned, totalBytes)
+            return LockedStagingTask(dir, checkpoint, taskLock, lockHandle)
         } catch (error: Throwable) {
             runCatching { taskLock.release() }
             runCatching { lockHandle.close() }
@@ -473,17 +522,14 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
         }
     }
 
-    private class LockedStagingTask(
+    internal class LockedStagingTask(
         val directory: File,
+        val checkpoint: SteamPayloadCheckpoint,
         private val taskLock: FileLock,
         private val lockHandle: RandomAccessFile,
     ) : Closeable {
         override fun close() {
-            try {
-                taskLock.release()
-            } finally {
-                lockHandle.close()
-            }
+            lockHandle.use { taskLock.use { checkpoint.close() } }
         }
     }
 

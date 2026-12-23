@@ -2,8 +2,11 @@ package top.apricityx.workshop.workshop
 
 import com.google.protobuf.MessageLite
 import com.google.protobuf.Parser
+import java.io.IOException
+import java.nio.file.Files
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -29,6 +32,39 @@ import kotlin.test.assertIs
 
 class WorkshopUnsignedManifestTest {
     private val highIds = listOf(9223372036854775808uL, 18446744073709551614uL)
+
+    @Test
+    fun disconnectedCmCannotStallPublicManifestFallbackWithNewLogons() = runBlocking {
+        val output = Files.createTempDirectory("workshop-public-").toFile()
+        val attempts = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val path = chain.request().url.encodedPath
+            attempts += path
+            val body = when (path) {
+                "/ISteamRemoteStorage/GetPublishedFileDetails/v1/" ->
+                    """{"response":{"publishedfiledetails":[{"result":1,"hcontent_file":"42"}]}}"""
+                "/ISteamDirectory/GetCMListForConnect/v1/" -> """{"response":{"serverlist":[]}}"""
+                "/IContentServerDirectoryService/GetServersForSteamPipe/v1/" ->
+                    """{"response":{"servers":[{"type":"CDN","source_id":1,"host":"public.example","vhost":"public.example","num_entries_in_client_list":1,"https_support":"mandatory"}]}}"""
+                else -> "denied"
+            }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(if (body == "denied") 403 else 200).message("fixture").body(body.toResponseBody()).build()
+        }.build()
+        var logons = 0
+        try {
+            val engine = WorkshopDownloadEngine.createDefault(client,
+                sessionFactory = { WireSession(byteArrayOf()) },
+                sessionConnector = { _, _ -> logons++; throw IOException("unavailable") },
+            )
+            val events = engine.download(WorkshopDownloadRequest(2868840u, 7uL, output)).toList()
+            assertIs<DownloadEvent.Failed>(events.last())
+            assertEquals(1, logons)
+            assertEquals(listOf("/depot/2868840/manifest/42/5"), attempts.filter { it.startsWith("/depot/") })
+        } finally {
+            output.deleteRecursively()
+        }
+    }
 
     @Test
     fun authorSnapshotWireValuesReachSelectedVariantWithoutFallingBack() = runBlocking {

@@ -68,7 +68,8 @@ public class FileBrowserActivity extends AppCompatActivity {
     private static final int MORE_HIDDEN_ITEM_ID = 0x1002;
     private static final int SELECTION_OPEN_ITEM_ID = 0x1010;
     private static final int SELECTION_EXTERNAL_ITEM_ID = 0x1011;
-    private static final int SELECTION_RENAME_ITEM_ID = 0x1012;
+    private static final int SELECTION_SHARE_ITEM_ID = 0x1012;
+    private static final int SELECTION_RENAME_ITEM_ID = 0x1013;
     private static final int SORT_NAME = 0;
     private static final int SORT_TIME = 1;
     private static final int SORT_SIZE = 2;
@@ -748,6 +749,15 @@ public class FileBrowserActivity extends AppCompatActivity {
 		}
 	}
 
+	private void shareFiles(List<File> selectedFiles) {
+		try {
+			FileBrowserSupport.shareFiles(this, selectedFiles);
+			clearSelection();
+		} catch (Exception exception) {
+			showError(exception);
+		}
+	}
+
 	private void openExternalFile(File file, boolean preferEdit) throws Exception {
 		int chooserTitleRes = preferEdit ? R.string.file_browser_external_edit_chooser : R.string.file_browser_external_open_chooser;
 		if (FileBrowserSupport.openFileInExternalApp(this, file, preferEdit, getString(chooserTitleRes))) {
@@ -816,12 +826,12 @@ public class FileBrowserActivity extends AppCompatActivity {
             addFab.show();
             showSelectionActionBar(false);
         }
-        boolean singleSelection = getSingleSelectedFile() != null;
+        boolean singleSelection = selectedPositions.size() == 1;
         selectionRenameButton.setEnabled(singleSelection && !busy);
         selectionCopyButton.setEnabled(!selectedPositions.isEmpty() && !busy);
         selectionExportButton.setEnabled(!selectedPositions.isEmpty() && !busy);
         selectionDeleteButton.setEnabled(!selectedPositions.isEmpty() && !busy);
-        selectionMoreButton.setEnabled(!selectedPositions.isEmpty() && !busy);
+        selectionMoreButton.setEnabled(!busy && (singleSelection || onlyFilesSelected()));
         supportInvalidateOptionsMenu();
     }
 
@@ -1001,6 +1011,14 @@ public class FileBrowserActivity extends AppCompatActivity {
                 getString(titleRes),
                 getString(sortAscending ? R.string.file_browser_sort_ascending : R.string.file_browser_sort_descending)));
     }
+
+    private boolean onlyFilesSelected() {
+        for (int position : selectedPositions) {
+            if (position >= entries.size() || !entries.get(position).regularFile) return false;
+        }
+        return !selectedPositions.isEmpty();
+    }
+
     private void showSelectionMorePopup() {
         if (busy || selectedPositions.isEmpty()) {
             return;
@@ -1019,6 +1037,10 @@ public class FileBrowserActivity extends AppCompatActivity {
             MenuItem renameItem = menu.add(Menu.NONE, SELECTION_RENAME_ITEM_ID, Menu.NONE, R.string.file_browser_sheet_rename);
             renameItem.setIcon(MaterialSymbols.drawable(this, "edit", getColor(R.color.sts2_crash_on_surface_variant), 22));
         }
+        if (onlyFilesSelected()) {
+            MenuItem shareItem = menu.add(Menu.NONE, SELECTION_SHARE_ITEM_ID, Menu.NONE, R.string.file_browser_sheet_share);
+            shareItem.setIcon(MaterialSymbols.drawable(this, "share", getColor(R.color.sts2_crash_on_surface_variant), 22));
+        }
         popup.setOnMenuItemClickListener(item -> {
             if (item.getItemId() == SELECTION_OPEN_ITEM_ID) {
                 openSelectedEntry();
@@ -1026,6 +1048,10 @@ public class FileBrowserActivity extends AppCompatActivity {
             }
             if (item.getItemId() == SELECTION_EXTERNAL_ITEM_ID) {
                 openSelectedInExternalApp();
+                return true;
+            }
+            if (item.getItemId() == SELECTION_SHARE_ITEM_ID) {
+                shareFiles(getSelectedFiles());
                 return true;
             }
             if (item.getItemId() == SELECTION_RENAME_ITEM_ID) {
@@ -1139,6 +1165,7 @@ public class FileBrowserActivity extends AppCompatActivity {
         content.addView(path, pathParams);
         addSheetAction(content, dialog, "open_in_new", R.string.file_browser_sheet_open, 0, () -> openEntry(file));
         if (file.isFile()) {
+            addSheetAction(content, dialog, "share", R.string.file_browser_sheet_share, 0, () -> shareFiles(java.util.Collections.singletonList(file)));
             addSheetAction(content, dialog, "open_in_browser", R.string.file_browser_sheet_external, 0, () -> {
                 try {
                     openExternalFile(file, safeIsProbablyText(file));
@@ -1717,12 +1744,14 @@ public class FileBrowserActivity extends AppCompatActivity {
 	private static final class FileEntry {
 		final File file;
 		final long lastModified;
+		final boolean regularFile;
 		final long size;
 
 		FileEntry(File file) {
 			this.file = file;
 			this.lastModified = file.lastModified();
-			this.size = file.isFile() ? file.length() : 0L;
+			this.regularFile = file.isFile();
+			this.size = regularFile ? file.length() : 0L;
 		}
 	}
 

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="editor_search_find">Find</string>
+    <string name="editor_search_case_label" translatable="false">Aa</string>
+    <string name="editor_search_match_case">Match case</string>
+    <string name="editor_search_replacement">Replace with</string>
+    <string name="editor_search_replace">Replace</string>
+    <string name="editor_search_replace_all">Replace all</string>
+    <string name="editor_search_confirm_all">Replace all %1$d matches?</string>
+    <string name="editor_search_too_large">The result would be too large. Try a shorter replacement.</string>
+</resources>

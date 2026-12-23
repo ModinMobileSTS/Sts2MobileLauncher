@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workshop_transfer_channel">工作坊下載</string>
+    <string name="workshop_transfer_counts">進行中 %1$d 項 · 排隊中 %2$d 項</string>
+    <string name="workshop_transfer_stop">停止傳輸</string>
+    <string name="workshop_transfer_review">等待你確認</string>
+    <string name="workshop_transfer_return">開啟下載頁面，查看 %1$d 個待處理項目。</string>
+    <string name="workshop_transfer_interrupted">Android 已停止背景下載。請開啟下載頁面重試。</string>
+</resources>

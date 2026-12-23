@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -141,6 +142,21 @@ class BoundedChunkPipelineTest {
     }
 
     @Test
+    fun concurrentPipelinesShareChunkSlotsEvenForZeroByteEstimates() = runBlocking {
+        assertSharedLimit(estimatedBytes = 0L, expectedInFlight = ChunkResourceLimiter.MAX_CHUNKS)
+    }
+
+    @Test
+    fun concurrentPipelinesShareEstimatedBytesUntilWritesFinish() = runBlocking {
+        assertSharedLimit(estimatedBytes = ChunkResourceLimiter.MAX_BYTES / 2, expectedInFlight = 2)
+    }
+
+    @Test
+    fun oversizedChunkRunsAloneAcrossPipelines() = runBlocking {
+        assertSharedLimit(estimatedBytes = Long.MAX_VALUE, expectedInFlight = 1)
+    }
+
+    @Test
     fun fetchFailureCancelsSiblingAndPropagatesOriginalError() = runBlocking {
         val slowFetchStarted = CompletableDeferred<Unit>()
         val slowFetchCancelled = CompletableDeferred<Unit>()
@@ -179,6 +195,7 @@ class BoundedChunkPipelineTest {
 
         assertSame(failure, thrown)
         withTimeout(TEST_TIMEOUT_MILLIS) { slowFetchCancelled.await() }
+        assertFullBudgetAvailable()
     }
 
     @Test
@@ -216,6 +233,7 @@ class BoundedChunkPipelineTest {
 
         assertSame(failure, thrown)
         withTimeout(TEST_TIMEOUT_MILLIS) { slowFetchCancelled.await() }
+        assertFullBudgetAvailable()
     }
 
     @Test
@@ -245,6 +263,34 @@ class BoundedChunkPipelineTest {
 
         assertTrue(pipeline.isCancelled)
         withTimeout(TEST_TIMEOUT_MILLIS) { fetchCancelled.await() }
+        assertFullBudgetAvailable()
+    }
+
+    @Test
+    fun cancellationReleasesWritingBufferedAndUndeliveredChunks() = runBlocking {
+        withTimeout(TEST_TIMEOUT_MILLIS) {
+            val writing = CompletableDeferred<Unit>()
+            val lastFetch = CompletableDeferred<Unit>()
+            val pipeline = launch {
+                runBoundedChunkPipeline(
+                    plannedChunks = List(4) { PlannedChunk(it, listOf(it), estimatedBytes = 1L) },
+                    options = options(workerCount = 1, resultBufferCapacity = 2),
+                    fetch = { plan ->
+                        // One writer, two buffered chunks, and a fourth send that must suspend.
+                        if (plan.chunk == 3) lastFetch.complete(Unit)
+                        plan.chunk
+                    },
+                    write = { _, _ ->
+                        writing.complete(Unit)
+                        awaitCancellation()
+                    },
+                )
+            }
+            writing.await()
+            lastFetch.await()
+            pipeline.cancelAndJoin()
+        }
+        assertFullBudgetAvailable()
     }
 
     @Test
@@ -310,6 +356,52 @@ class BoundedChunkPipelineTest {
         }
         assertFailsWith<IllegalArgumentException> {
             options(progressMinIntervalMillis = -1L)
+        }
+    }
+
+    private suspend fun assertFullBudgetAvailable() {
+        assertSharedLimit(
+            estimatedBytes = ChunkResourceLimiter.MAX_BYTES / ChunkResourceLimiter.MAX_CHUNKS,
+            expectedInFlight = ChunkResourceLimiter.MAX_CHUNKS,
+        )
+    }
+
+    private suspend fun assertSharedLimit(estimatedBytes: Long, expectedInFlight: Int) {
+        withTimeout(TEST_TIMEOUT_MILLIS) {
+            val atCapacity = CompletableDeferred<Unit>()
+            val allowWrites = CompletableDeferred<Unit>()
+            val workers = expectedInFlight / 2 + 1
+            var inFlight = 0
+            var peak = 0
+            val pipelines = List(2) {
+                async {
+                    runBoundedChunkPipeline(
+                        plannedChunks = List(workers) { PlannedChunk(it, listOf(it), estimatedBytes) },
+                        options = options(
+                            workerCount = workers,
+                            resultBufferCapacity = 2,
+                            maxEstimatedBytesInFlight = Long.MAX_VALUE,
+                        ),
+                        fetch = { plan ->
+                            inFlight++
+                            peak = maxOf(peak, inFlight)
+                            if (inFlight == expectedInFlight) atCapacity.complete(Unit)
+                            plan.chunk
+                        },
+                        write = { _, _ ->
+                            allowWrites.await()
+                            inFlight--
+                        },
+                    )
+                }
+            }
+            atCapacity.await()
+            // Both pipelines run on the runBlocking event loop; let outstanding workers try
+            // to fetch while the writers still hold every reservation.
+            yield()
+            allowWrites.complete(Unit)
+            pipelines.forEach { assertEquals(workers, it.await().completedChunks) }
+            assertEquals(expectedInFlight, peak)
         }
     }
 

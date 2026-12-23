@@ -1,0 +1,711 @@
+diff --git a/src/mono/mono/metadata/class.c b/src/mono/mono/metadata/class.c
+index c74c5c12e..99da1c21d 100644
+--- a/src/mono/mono/metadata/class.c
++++ b/src/mono/mono/metadata/class.c
+@@ -6399,14 +6399,16 @@ can_access_type (MonoClass *access_klass, MonoClass *member_klass)
+ 		return ignores_access_checks_to (access_klass_assembly, member_klass_assembly);
+ 
+ 	case TYPE_ATTRIBUTE_NESTED_FAMILY:
+-		return mono_class_has_parent_and_ignore_generics (access_klass, m_class_get_nested_in (member_klass));
++		return mono_class_has_parent_and_ignore_generics (access_klass, member_klass_nested_in) ||
++			ignores_access_checks_to (access_klass_assembly, member_klass_assembly);
+ 
+ 	case TYPE_ATTRIBUTE_NESTED_ASSEMBLY:
+ 		return can_access_internals (access_klass_assembly, member_klass_assembly) && member_klass_nested_in && can_access_type (access_klass, member_klass_nested_in);
+ 
+ 	case TYPE_ATTRIBUTE_NESTED_FAM_AND_ASSEM:
+-		return can_access_internals (access_klass_assembly, m_class_get_image (member_klass_nested_in)->assembly) &&
+-			mono_class_has_parent_and_ignore_generics (access_klass, member_klass_nested_in);
++		return (mono_class_has_parent_and_ignore_generics (access_klass, member_klass_nested_in) &&
++			can_access_internals (access_klass_assembly, member_klass_assembly)) ||
++			ignores_access_checks_to (access_klass_assembly, member_klass_assembly);
+ 
+ 	case TYPE_ATTRIBUTE_NESTED_FAM_OR_ASSEM:
+ 		return can_access_internals (access_klass_assembly, m_class_get_image (member_klass_nested_in)->assembly) ||
+@@ -6447,16 +6449,16 @@ can_access_member (MonoClass *access_klass, MonoClass *member_klass, MonoClass*
+ 	case FIELD_ATTRIBUTE_PRIVATE:
+ 		return (access_klass == member_klass) || ignores_access_checks_to (access_klass_assembly, member_klass_image->assembly);
+ 	case FIELD_ATTRIBUTE_FAM_AND_ASSEM:
+-		if (is_valid_family_access (access_klass, member_klass, context_klass) &&
+-		    can_access_internals (access_klass_assembly, member_klass_image->assembly))
+-			return TRUE;
+-		return FALSE;
++		if (is_valid_family_access (access_klass, member_klass, context_klass))
++			return can_access_internals (access_klass_assembly, member_klass_image->assembly);
++		return ignores_access_checks_to (access_klass_assembly, member_klass_image->assembly);
+ 	case FIELD_ATTRIBUTE_ASSEMBLY:
+ 		return can_access_internals (access_klass_assembly, member_klass_image->assembly);
+ 	case FIELD_ATTRIBUTE_FAMILY:
+-		if (is_valid_family_access (access_klass, member_klass, context_klass))
+-			return TRUE;
+-		return FALSE;
++		/* A generated patch is not a subclass. Honor the same target-specific
++		 * IgnoresAccessChecksTo grant as for private members, not friendship. */
++		return is_valid_family_access (access_klass, member_klass, context_klass) ||
++			ignores_access_checks_to (access_klass_assembly, member_klass_image->assembly);
+ 	case FIELD_ATTRIBUTE_FAM_OR_ASSEM:
+ 		if (is_valid_family_access (access_klass, member_klass, context_klass))
+ 			return TRUE;
+diff --git a/src/mono/mono/metadata/sgen-mono.c b/src/mono/mono/metadata/sgen-mono.c
+index a650acb6e..588d198dc 100644
+--- a/src/mono/mono/metadata/sgen-mono.c
++++ b/src/mono/mono/metadata/sgen-mono.c
+@@ -2360,6 +2360,19 @@ mono_gc_collect (int generation)
+ 	MONO_EXIT_GC_UNSAFE;
+ }
+ 
++#ifdef __ANDROID__
++MONO_API int mono_sts2_collect_step_v1 (int ticket, int finish);
++int
++mono_sts2_collect_step_v1 (int ticket, int finish)
++{
++	int result;
++	MONO_ENTER_GC_UNSAFE;
++	result = sgen_sts2_collect_step (ticket, finish);
++	MONO_EXIT_GC_UNSAFE;
++	return result;
++}
++#endif
++
+ int
+ mono_gc_collection_count (int generation)
+ {
+diff --git a/src/mono/mono/mini/CMakeLists.txt b/src/mono/mono/mini/CMakeLists.txt
+index af9987869..9de32b48d 100644
+--- a/src/mono/mono/mini/CMakeLists.txt
++++ b/src/mono/mono/mini/CMakeLists.txt
+@@ -22,7 +22,7 @@ if(HOST_DARWIN)
+ elseif(HOST_IOS OR HOST_TVOS)
+ set(OS_LIBS "-framework CoreFoundation" "-lobjc" "-lc++")
+ elseif(HOST_ANDROID)
+-set(OS_LIBS m dl log)
++set(OS_LIBS m dl log android)
+ elseif(HOST_LINUX)
+ set(OS_LIBS pthread m dl)
+ elseif(HOST_WIN32)
+diff --git a/src/mono/mono/mini/method-to-ir.c b/src/mono/mono/mini/method-to-ir.c
+index 97985da73..3509ba85d 100644
+--- a/src/mono/mono/mini/method-to-ir.c
++++ b/src/mono/mono/mini/method-to-ir.c
+@@ -102,6 +102,39 @@ MONO_DISABLE_WARNING(4127) /* conditional expression is constant */
+ /* Used to LLVM JIT */
+ #define LLVM_JIT_INLINE_LENGTH_LIMIT 100
+ 
++#ifdef __ANDROID__
++// A synchronous GetFunctionPointer request, never a global JIT mode. A warm
++// compile may not initialize other classes as a side effect of optimization.
++// Only the menu thread may request an entry point on a .cctor owner. The
++// usual post-publication mono_runtime_class_init_full must remain in place.
++MONO_API void mono_sts2_warm_token_v1 (guint32 token);
++void
++mono_sts2_warm_token_v1 (guint32 token)
++{
++	mono_tls_get_jit_tls ()->sts2_warm_token = token;
++}
++
++// RuntimeMethodHandle.Value is a MonoMethod* on this VM. Only inspect the
++// already published vtable; never create one or run/wait for a constructor.
++MONO_API int mono_sts2_cctor_completed_v1 (MonoMethod *cctor);
++int
++mono_sts2_cctor_completed_v1 (MonoMethod *cctor)
++{
++	MonoVTable *vt = mono_class_try_get_vtable (cctor->klass);
++	return vt && vt->initialized && !vt->init_failed;
++}
++
++static gboolean
++sts2_warming (MonoCompile *cfg)
++{
++	MonoJitTlsData *tls = mono_tls_get_jit_tls ();
++	if (!tls || !tls->sts2_warm_token || cfg->method->token != tls->sts2_warm_token || cfg->compile_aot || cfg->method->wrapper_type)
++		return FALSE;
++	const char *name = m_class_get_image (cfg->method->klass)->assembly_name;
++	return name && (!strcmp (name, "sts2") || !strcmp (name, "STS2Mobile"));
++}
++#endif
++
+ static const gboolean debug_tailcall = FALSE;               // logging
+ static const gboolean debug_tailcall_try_all = FALSE;       // consider any call followed by ret
+ 
+@@ -1521,6 +1554,8 @@ mono_compile_get_interface_var (MonoCompile *cfg, int slot, MonoInst *ins)
+ 	case STACK_PTR:
+ 	case STACK_MP:
+ 	case STACK_OBJ:
++		if (!cfg->intvars)
++			cfg->intvars = (guint16 *)mono_mempool_alloc0 (cfg->mempool, sizeof (guint16) * STACK_MAX * cfg->header->max_stack);
+ 		if ((vnum = cfg->intvars [pos]))
+ 			return cfg->varinfo [vnum];
+ 		res = mono_compile_create_var (cfg, type, OP_LOCAL);
+@@ -4113,6 +4148,10 @@ mono_method_check_inlining (MonoCompile *cfg, MonoMethod *method)
+ 					return FALSE;
+ 				}
+ 				if (!cfg->compile_aot) {
++#ifdef __ANDROID__
++					if (!vtable->initialized && sts2_warming (cfg))
++						return FALSE;
++#endif
+ 					if (!mono_runtime_class_init_full (vtable, error)) {
+ 						mono_error_cleanup (error);
+ 						return FALSE;
+@@ -4860,7 +4899,7 @@ inline_method (MonoCompile *cfg, MonoMethod *cmethod, MonoMethodSignature *fsig,
+ 	if (ip && *ip == CEE_CALLVIRT && !(cmethod->flags & METHOD_ATTRIBUTE_STATIC))
+ 		virtual_ = TRUE;
+ 
+-	costs = mono_method_to_ir (cfg, cmethod, sbblock, ebblock, rvar, sp, real_offset, virtual_);
++	costs = mono_method_to_ir (cfg, cmethod, cheader, sbblock, ebblock, rvar, sp, real_offset, virtual_);
+ 
+ 	ret_var_set = cfg->ret_var_set;
+ 
+@@ -6379,6 +6418,8 @@ branch_target:
+  *
+  * Translate the .net IL into linear IR.
+  *
++ * @header: the checked header used to allocate locals. The caller owns it
++ * through compilation, including aborted inline attempts.
+  * @start_bblock: if not NULL, the starting basic block, used during inlining.
+  * @end_bblock: if not NULL, the ending basic block, used during inlining.
+  * @return_var: if not NULL, the place where the return value is stored, used during inlining.
+@@ -6395,7 +6436,7 @@ branch_target:
+  * Returns: the inline cost, or -1 if there was an error processing this method.
+  */
+ int
+-mono_method_to_ir (MonoCompile *cfg, MonoMethod *method, MonoBasicBlock *start_bblock, MonoBasicBlock *end_bblock,
++mono_method_to_ir (MonoCompile *cfg, MonoMethod *method, MonoMethodHeader *header, MonoBasicBlock *start_bblock, MonoBasicBlock *end_bblock,
+ 		   MonoInst *return_var, MonoInst **inline_args,
+ 		   guint inline_offset, gboolean is_virtual_call)
+ {
+@@ -6408,7 +6449,6 @@ mono_method_to_ir (MonoCompile *cfg, MonoMethod *method, MonoBasicBlock *start_b
+ 	MonoSimpleBasicBlock *bb = NULL, *original_bb = NULL;
+ 	MonoMethod *method_definition;
+ 	MonoInst **arg_array;
+-	MonoMethodHeader *header;
+ 	MonoImage *image;
+ 	guint32 token, ins_flag;
+ 	MonoClass *klass;
+@@ -6452,14 +6492,6 @@ mono_method_to_ir (MonoCompile *cfg, MonoMethod *method, MonoBasicBlock *start_b
+ 	dont_verify_stloc |= method->wrapper_type == MONO_WRAPPER_NATIVE_TO_MANAGED;
+ 	dont_verify_stloc |= method->wrapper_type == MONO_WRAPPER_STELEMREF;
+ 
+-	header = mono_method_get_header_checked (method, cfg->error);
+-	if (!header) {
+-		mono_cfg_set_exception (cfg, MONO_EXCEPTION_MONO_ERROR);
+-		goto exception_exit;
+-	} else {
+-		cfg->headers_to_free = g_slist_prepend_mempool (cfg->mempool, cfg->headers_to_free, header);
+-	}
+-
+ 	generic_container = mono_method_get_generic_container (method);
+ 	sig = mono_method_signature_internal (method);
+ 	num_args = sig->hasthis + sig->param_count;
+@@ -10469,7 +10501,14 @@ calli_end:
+ 				CHECK_TYPELOAD (klass);
+ 
+ 				if (!addr) {
+-					if (mini_field_access_needs_cctor_run (cfg, method, klass, vtable)) {
++					gboolean needs_init = mini_field_access_needs_cctor_run (cfg, method, klass, vtable);
++#ifdef __ANDROID__
++					// For beforefieldinit, emit the ordinary class-init check at the
++					// field access rather than running the initializer during JIT.
++					if (!needs_init && vtable && !vtable->initialized && m_class_has_cctor (klass) && sts2_warming (cfg))
++						needs_init = TRUE;
++#endif
++					if (needs_init) {
+ 						if (!(g_slist_find (class_inits, klass))) {
+ 							emit_class_init (cfg, klass, TRUE);
+ 							if (cfg->verbose_level > 2)
+@@ -12942,7 +12981,7 @@ mono_handle_global_vregs (MonoCompile *cfg)
+ 	gint32 *vreg_to_bb;
+ 	MonoBasicBlock *bb;
+ 
+-	vreg_to_bb = (gint32 *)mono_mempool_alloc0 (cfg->mempool, sizeof (gint32*) * cfg->next_vreg + 1);
++	vreg_to_bb = (gint32 *)mono_mempool_alloc0 (cfg->mempool, sizeof (*vreg_to_bb) * (cfg->next_vreg + 1));
+ 
+ 	/* Find local vregs used in more than one bb */
+ 	for (bb = cfg->bb_entry; bb; bb = bb->next_bb) {
+diff --git a/src/mono/mono/mini/mini-arm64.c b/src/mono/mono/mini/mini-arm64.c
+index c42684ce6..f16cdcd3b 100644
+--- a/src/mono/mono/mini/mini-arm64.c
++++ b/src/mono/mono/mini/mini-arm64.c
+@@ -2659,6 +2659,11 @@ mono_arch_flush_icache (guint8 *code, gint size)
+ #ifndef MONO_CROSS_COMPILE
+ #if __APPLE__
+ 	sys_icache_invalidate (code, size);
++#elif defined(__ANDROID__)
++	/* Use the NDK's AArch64 code publication primitive. It handles both cache
++	 * levels and instruction synchronization, without guessing a CPU model
++	 * or issuing a pair of maintenance instructions per 4-byte opcode. */
++	__builtin___clear_cache ((char *)code, (char *)code + size);
+ #else
+ 	/* Don't rely on GCC's __clear_cache implementation, as it caches
+ 	 * icache/dcache cache line sizes, that can vary between cores on
+diff --git a/src/mono/mono/mini/mini-codegen.c b/src/mono/mono/mini/mini-codegen.c
+index 210c1619f..d666b63af 100644
+--- a/src/mono/mono/mini/mini-codegen.c
++++ b/src/mono/mono/mini/mini-codegen.c
+@@ -151,7 +151,7 @@ mono_regstate_assign (MonoRegState *rs)
+ 
+ 	if (rs->next_vreg > rs->vassign_size) {
+ 		g_free (rs->vassign);
+-		rs->vassign_size = MAX (rs->next_vreg, 256);
++		rs->vassign_size = MAX (rs->next_vreg, MAX (rs->vassign_size * 2, 256));
+ 		rs->vassign = (gint32 *)g_malloc (rs->vassign_size * sizeof (gint32));
+ 	}
+ 
+@@ -1183,7 +1183,8 @@ mono_local_regalloc (MonoCompile *cfg, MonoBasicBlock *bb)
+ 
+ 	reginfo = (RegTrack *)cfg->reginfo;
+ 	if (!reginfo) {
+-		cfg->reginfo_len = MAX (1024, max * 2);
++		/* Size small methods to their vreg count; keep block-local growth for large ones. */
++		cfg->reginfo_len = MAX (MIN ((int)cfg->next_vreg, 1024), max * 2);
+ 		reginfo = (RegTrack *)mono_mempool_alloc (cfg->mempool, sizeof (RegTrack) * cfg->reginfo_len);
+ 		cfg->reginfo = reginfo;
+ 	}
+diff --git a/src/mono/mono/mini/mini-runtime.c b/src/mono/mono/mini/mini-runtime.c
+index bcd7754da..24abee0e5 100644
+--- a/src/mono/mono/mini/mini-runtime.c
++++ b/src/mono/mono/mini/mini-runtime.c
+@@ -2305,6 +2305,9 @@ typedef struct {
+ 	int threads_waiting; /* Number of threads waiting on this job */
+ 	gboolean has_cond; /* True if @cond was initialized */
+ 	gboolean done; /* True if the method finished JIT'ing */
++#ifdef __ANDROID__
++	gboolean warm_owner; /* A foreground request must not wait behind a low-priority warmup. */
++#endif
+ 	MonoCoopCond cond; /* Cond sleeping threads wait one */
+ } JitCompilationEntry;
+ 
+@@ -2394,6 +2397,12 @@ wait_or_register_method_to_compile (MonoMethod *method)
+ 	if (!(entry = find_method (method))) {
+ 		entry = g_new0 (JitCompilationEntry, 1);
+ 		entry->method = method;
++#ifdef __ANDROID__
++		if (jit_tls->sts2_warm_token && method->token == jit_tls->sts2_warm_token && !method->wrapper_type) {
++			const char *name = m_class_get_image (method->klass)->assembly_name;
++			entry->warm_owner = name && (!strcmp (name, "sts2") || !strcmp (name, "STS2Mobile"));
++		}
++#endif
+ 		entry->compilation_count = entry->ref_count = 1;
+ 		g_ptr_array_add (compilation_data.in_flight_methods, entry);
+ 		g_assert (find_method (method) == entry);
+@@ -2401,7 +2410,13 @@ wait_or_register_method_to_compile (MonoMethod *method)
+ 
+ 		unlock_compilation_data ();
+ 		return FALSE;
+-	} else if (jit_tls->active_jit_methods > 0 || mono_threads_is_current_thread_in_protected_block ()) {
++	} else if (
++#ifdef __ANDROID__
++		// Reuse Mono's existing concurrent compile and single-winner publication
++		// path. A background requester still waits for a foreground-owned job.
++		(entry->warm_owner && !jit_tls->sts2_warm_token) ||
++#endif
++		jit_tls->active_jit_methods > 0 || mono_threads_is_current_thread_in_protected_block ()) {
+ 		//We can't suspend the current thread if it's already JITing a method.
+ 		//Dependency management is too compilated and we want to get rid of this anyways.
+ 
+diff --git a/src/mono/mono/mini/mini-runtime.h b/src/mono/mono/mini/mini-runtime.h
+index 7779909bd..d1bab8bdf 100644
+--- a/src/mono/mono/mini/mini-runtime.h
++++ b/src/mono/mono/mini/mini-runtime.h
+@@ -202,6 +202,10 @@ struct MonoJitTlsData {
+ 	 * List of methods being JIT'd in the current thread.
+ 	 */
+ 	int active_jit_methods;
++#ifdef __ANDROID__
++	/* Fits the ARM64 alignment gap; no separate emulated TLS or compiler-rt ABI. */
++	guint32 sts2_warm_token;
++#endif
+ 
+ 	gpointer interp_context;
+ 
+diff --git a/src/mono/mono/mini/mini.c b/src/mono/mono/mini/mini.c
+index 395a869ab..7294890a5 100644
+--- a/src/mono/mono/mini/mini.c
++++ b/src/mono/mono/mini/mini.c
+@@ -72,6 +72,10 @@
+ #include "jit-icalls.h"
+ 
+ #include "mini-gc.h"
++#ifdef __ANDROID__
++#include <android/trace.h>
++#include <stdio.h>
++#endif
+ #include "llvm-runtime.h"
+ #include "mini-llvm.h"
+ #include "lldb.h"
+@@ -623,9 +627,10 @@ set_vreg_to_inst (MonoCompile *cfg, int vreg, MonoInst *inst)
+ 
+ 		while (GINT_TO_UINT32(vreg) >= cfg->vreg_to_inst_len)
+ 			cfg->vreg_to_inst_len = cfg->vreg_to_inst_len ? cfg->vreg_to_inst_len * 2 : 32;
+-		cfg->vreg_to_inst = (MonoInst **)mono_mempool_alloc0 (cfg->mempool, sizeof (MonoInst*) * cfg->vreg_to_inst_len);
++		cfg->vreg_to_inst = (MonoInst **)mono_mempool_alloc (cfg->mempool, sizeof (MonoInst*) * cfg->vreg_to_inst_len);
+ 		if (size)
+ 			memcpy (cfg->vreg_to_inst, tmp, size * sizeof (MonoInst*));
++		memset (cfg->vreg_to_inst + size, 0, (cfg->vreg_to_inst_len - size) * sizeof (MonoInst*));
+ 	}
+ 	cfg->vreg_to_inst [vreg] = inst;
+ }
+@@ -988,12 +993,12 @@ mono_allocate_stack_slots2 (MonoCompile *cfg, gboolean backward, guint32 *stack_
+ 	StackSlotInfo *scalar_stack_slots, *vtype_stack_slots, *slot_info;
+ 	MonoType *t;
+ 	int nvtypes;
+-	int vtype_stack_slots_size = 256;
++	/* One bucket per distinct value type, not per local. Grow on demand. */
++	int vtype_stack_slots_size = MIN (cfg->num_varinfo, 16);
+ 	gboolean reuse_slot;
+ 
+ 	LSCAN_DEBUG (printf ("Allocate Stack Slots 2 for %s:\n", mono_method_full_name (cfg->method, TRUE)));
+ 
+-	scalar_stack_slots = (StackSlotInfo *)mono_mempool_alloc0 (cfg->mempool, sizeof (StackSlotInfo) * MONO_TYPE_PINNED);
+ 	vtype_stack_slots = NULL;
+ 	nvtypes = 0;
+ 
+@@ -1011,6 +1016,11 @@ mono_allocate_stack_slots2 (MonoCompile *cfg, gboolean backward, guint32 *stack_
+ 		vars = g_list_prepend (vars, vmv);
+ 	}
+ 
++	if (!vars) {
++		*stack_size = *stack_align = 0;
++		return offsets;
++	}
++	scalar_stack_slots = (StackSlotInfo *)mono_mempool_alloc0 (cfg->mempool, sizeof (StackSlotInfo) * MONO_TYPE_PINNED);
+ 	vars = g_list_sort (vars, compare_by_interval_start_pos_func);
+ 
+ 	/* Sanity check */
+@@ -1309,13 +1319,13 @@ mono_allocate_stack_slots (MonoCompile *cfg, gboolean backward, guint32 *stack_s
+ 	StackSlotInfo *scalar_stack_slots, *vtype_stack_slots, *slot_info;
+ 	MonoType *t;
+ 	int nvtypes;
+-	int vtype_stack_slots_size = 256;
++	/* One bucket per distinct value type, not per local. Grow on demand. */
++	int vtype_stack_slots_size = MIN (cfg->num_varinfo, 16);
+ 	gboolean reuse_slot;
+ 
+ 	if ((cfg->num_varinfo > 0) && MONO_VARINFO (cfg, 0)->interval)
+ 		return mono_allocate_stack_slots2 (cfg, backward, stack_size, stack_align);
+ 
+-	scalar_stack_slots = (StackSlotInfo *)mono_mempool_alloc0 (cfg->mempool, sizeof (StackSlotInfo) * MONO_TYPE_PINNED);
+ 	vtype_stack_slots = NULL;
+ 	nvtypes = 0;
+ 
+@@ -1333,6 +1343,12 @@ mono_allocate_stack_slots (MonoCompile *cfg, gboolean backward, guint32 *stack_s
+ 		vars = g_list_prepend (vars, vmv);
+ 	}
+ 
++	if (!vars) {
++		*stack_size = 0;
++		*stack_align = sizeof (target_mgreg_t);
++		return offsets;
++	}
++	scalar_stack_slots = (StackSlotInfo *)mono_mempool_alloc0 (cfg->mempool, sizeof (StackSlotInfo) * MONO_TYPE_PINNED);
+ 	vars = mono_varlist_sort (cfg, vars, 0);
+ 	offset = 0;
+ 	*stack_align = sizeof (target_mgreg_t);
+@@ -3458,8 +3474,6 @@ mini_method_compile (MonoMethod *method, guint32 opts, JitFlags flags, int parts
+ 		}
+ 	}
+ 
+-	cfg->intvars = (guint16 *)mono_mempool_alloc0 (cfg->mempool, sizeof (guint16) * STACK_MAX * header->max_stack);
+-
+ 	if (cfg->verbose_level > 0) {
+ 		char *method_name;
+ 
+@@ -3507,7 +3521,7 @@ mini_method_compile (MonoMethod *method, guint32 opts, JitFlags flags, int parts
+ 	mono_cfg_dump_begin_group (cfg);
+ 
+ 	int inline_cost;
+-	MONO_TIME_TRACK (mono_jit_stats.jit_method_to_ir, inline_cost = mono_method_to_ir (cfg, method_to_compile, NULL, NULL, NULL, NULL, 0, FALSE));
++	MONO_TIME_TRACK (mono_jit_stats.jit_method_to_ir, inline_cost = mono_method_to_ir (cfg, method_to_compile, header, NULL, NULL, NULL, NULL, 0, FALSE));
+ 	mono_cfg_dump_ir (cfg, "method-to-ir");
+ 
+ 	if (cfg->gdump_ctx != NULL) {
+@@ -4149,10 +4163,29 @@ mono_jit_compile_method_inner (MonoMethod *method, int opt, MonoError *error)
+ 
+ 	error_init (error);
+ 
++#ifdef __ANDROID__
++	const gboolean trace_jit = ATrace_isEnabled ();
++	if (trace_jit) {
++		// Never format user method names or trigger managed metadata loading.
++		// A token alone doesn't identify a closed generic or generated wrapper.
++		const char *assembly = m_class_get_image (method->klass)->assembly_name;
++		if (!method->wrapper_type && !method->is_inflated && method->token && assembly && !strcmp (assembly, "sts2")) {
++			char section [32];
++			snprintf (section, sizeof (section), "sts2.jit:%08x", method->token);
++			ATrace_beginSection (section);
++		} else {
++			ATrace_beginSection ("sts2.jit");
++		}
++	}
++#endif
+ 	start = mono_time_track_start ();
+ 	cfg = mini_method_compile (method, opt, JIT_FLAG_RUN_CCTORS, 0, -1);
+ 	gint64 jit_time = 0;
+ 	mono_time_track_end (&jit_time, start);
++#ifdef __ANDROID__
++	if (trace_jit)
++		ATrace_endSection ();
++#endif
+ 	UnlockedAdd64 (&mono_jit_stats.jit_time, jit_time);
+ 
+ 	prof_method = cfg->method;
+diff --git a/src/mono/mono/mini/mini.h b/src/mono/mono/mini/mini.h
+index 97196e7e1..5a6089a5d 100644
+--- a/src/mono/mono/mini/mini.h
++++ b/src/mono/mono/mini/mini.h
+@@ -2381,7 +2381,7 @@ void              mono_tramp_info_register (MonoTrampInfo *info, MonoMemoryManag
+ int               mini_exception_id_by_name (const char *name);
+ gboolean          mini_type_is_hfa (MonoType *t, int *out_nfields, int *out_esize);
+ 
+-int               mono_method_to_ir (MonoCompile *cfg, MonoMethod *method, MonoBasicBlock *start_bblock, MonoBasicBlock *end_bblock,
++int               mono_method_to_ir (MonoCompile *cfg, MonoMethod *method, MonoMethodHeader *header, MonoBasicBlock *start_bblock, MonoBasicBlock *end_bblock,
+ 									 MonoInst *return_var, MonoInst **inline_args,
+ 									 guint inline_offset, gboolean is_virtual_call);
+ 
+@@ -2830,6 +2830,15 @@ void mono_cfg_set_exception_invalid_program (MonoCompile *cfg, const char *msg);
+ 		(phase) ; \
+ 		a = 0; \
+ 	}
++#elif defined(__ANDROID__)
++/* The Android VM has no per-pass counter consumer without --stats. Keep the
++ * per-method JIT total (including discarded code) independent of this switch. */
++#define MONO_TIME_TRACK(a, phase) \
++	{ \
++		gint64 start = mono_atomic_load_i32 ((gint32*)&mono_jit_stats.enabled) ? mono_time_track_start () : 0; \
++		(phase); \
++		if (start) mono_time_track_end (&(a), start); \
++	}
+ #else
+ #define MONO_TIME_TRACK(a, phase) \
+ 	{ \
+diff --git a/src/mono/mono/sgen/sgen-gc.c b/src/mono/mono/sgen/sgen-gc.c
+index 8ca983771..c3a7a7913 100644
+--- a/src/mono/mono/sgen/sgen-gc.c
++++ b/src/mono/mono/sgen/sgen-gc.c
+@@ -180,6 +180,9 @@
+ #include <glib.h>
+ 
+ #include "mono/sgen/sgen-gc.h"
++#ifdef __ANDROID__
++#include <android/trace.h>
++#endif
+ #include "mono/sgen/sgen-cardtable.h"
+ #include "mono/sgen/sgen-protocol.h"
+ #include "mono/sgen/sgen-memory-governor.h"
+@@ -962,7 +965,12 @@ precisely_scan_objects_from (void** start_root, void** end_root, char* n_start,
+ 	case ROOT_DESC_VECTOR: {
+ 		void **p;
+ 
++		/* Large vectors of precise roots point into scattered heap pages. In
++		 * a stopped serial major, overlap a later header fetch with scanning
++		 * this slot. Always re-read each slot when forwarding its reference. */
+ 		for (p = start_root; p < end_root; p++) {
++			if (ctx.ops == &sgen_major_collector.major_ops_serial && end_root - p > 8 && p [8])
++				PREFETCH_READ (p [8]);
+ 			if (*p)
+ 				scan_field_func (NULL, (GCObject**)p, queue);
+ 		}
+@@ -2633,6 +2641,12 @@ sgen_perform_collection_inner (size_t requested_size, int generation_to_collect,
+ 
+ 	SGEN_ASSERT (0, generation_to_collect == GENERATION_NURSERY || generation_to_collect == GENERATION_OLD, "What generation is this?");
+ 
++#ifdef __ANDROID__
++	// Do not enter the Android tracing library while mutators are suspended.
++	const gboolean trace_gc = stw && ATrace_isEnabled ();
++	if (trace_gc)
++		ATrace_beginSection (generation_to_collect == GENERATION_OLD || finish_concurrent ? "sts2.gc_major" : "sts2.gc_minor");
++#endif
+ 	if (stw)
+ 		sgen_stop_world (generation_to_collect, forced_serial || !sgen_major_collector.is_concurrent);
+ 	else
+@@ -2711,6 +2725,10 @@ sgen_perform_collection_inner (size_t requested_size, int generation_to_collect,
+ 
+ 	if (stw)
+ 		sgen_restart_world (oldest_generation_collected, forced_serial || !sgen_major_collector.is_concurrent);
++#ifdef __ANDROID__
++	if (trace_gc)
++		ATrace_endSection ();
++#endif
+ }
+ 
+ #ifdef HOST_BROWSER
+@@ -3232,6 +3250,35 @@ sgen_gc_collect (int generation)
+ 	UNLOCK_GC;
+ }
+ 
++#ifdef __ANDROID__
++// Loading screens can yield to the renderer between SGen's normal concurrent
++// start and finishing pauses. No change to GC.Collect, allocation-triggered
++// collections, barriers or the heap governor. Called in GC-unsafe mode.
++int
++sgen_sts2_collect_step (int ticket, int finish)
++{
++	int result = 0;
++	LOCK_GC;
++	if (!ticket) {
++		if (!sgen_major_collector.is_concurrent || disable_major_collections || sgen_concurrent_collection_in_progress) {
++			result = -1; // Preserve the original synchronous request.
++		} else {
++			sgen_perform_collection (0, GENERATION_OLD, "asset boundary", FALSE, TRUE);
++			if (sgen_concurrent_collection_in_progress)
++				result = sgen_gc_collection_count (GENERATION_OLD);
++		}
++	} else if (sgen_concurrent_collection_in_progress && ticket == sgen_gc_collection_count (GENERATION_OLD)) {
++		if (finish || major_should_finish_concurrent_collection ())
++			// forced_serial=TRUE would request a second full collection.
++			sgen_perform_collection (0, GENERATION_OLD, "asset finish", FALSE, TRUE);
++		else
++			result = ticket;
++	}
++	UNLOCK_GC;
++	return result;
++}
++#endif
++
+ int
+ sgen_gc_collection_count (int generation)
+ {
+diff --git a/src/mono/mono/sgen/sgen-gc.h b/src/mono/mono/sgen/sgen-gc.h
+index 3e4d2086b..52411d9d8 100644
+--- a/src/mono/mono/sgen/sgen-gc.h
++++ b/src/mono/mono/sgen/sgen-gc.h
+@@ -930,6 +930,10 @@ void sgen_perform_collection (size_t requested_size, int generation_to_collect,
+ 	MONO_PERMIT (need (sgen_gc_locked, sgen_stop_world));
+ 
+ int sgen_gc_collection_count (int generation);
++#ifdef __ANDROID__
++int sgen_sts2_collect_step (int ticket, int finish)
++	MONO_PERMIT (need (sgen_lock_gc, sgen_stop_world));
++#endif
+ /* FIXME: what exactly does this return? */
+ size_t sgen_gc_get_used_size (void)
+ 	MONO_PERMIT (need (sgen_lock_gc));
+diff --git a/src/mono/mono/sgen/sgen-marksweep-drain-gray-stack.h b/src/mono/mono/sgen/sgen-marksweep-drain-gray-stack.h
+index f926ee6d3..1d28bfb5b 100644
+--- a/src/mono/mono/sgen/sgen-marksweep-drain-gray-stack.h
++++ b/src/mono/mono/sgen/sgen-marksweep-drain-gray-stack.h
+@@ -344,6 +344,12 @@ DRAIN_GRAY_STACK_FUNCTION_NAME (SgenGrayQueue *queue)
+ 		if (!obj)
+ 			return TRUE;
+ 
++#if !defined(COPY_OR_MARK_PARALLEL) && !defined(COPY_OR_MARK_CONCURRENT) && !defined(COPY_OR_MARK_CONCURRENT_WITH_EVACUATION)
++		/* Only the stopped serial collector owns the whole stack. Look
++		 * ahead inside this live section, without changing pop order. */
++		if (queue->first && queue->cursor >= GRAY_FIRST_CURSOR_POSITION (queue->first) + 2)
++			PREFETCH_READ (queue->cursor [-2].obj);
++#endif
+ 		SCAN_OBJECT_FUNCTION_NAME (obj, desc, queue);
+ 	}
+ 	return FALSE;
+diff --git a/src/mono/mono/sgen/sgen-marksweep.c b/src/mono/mono/sgen/sgen-marksweep.c
+index a8160dbee..41adbdd70 100644
+--- a/src/mono/mono/sgen/sgen-marksweep.c
++++ b/src/mono/mono/sgen/sgen-marksweep.c
+@@ -2467,6 +2467,23 @@ extern guint64 remarked_cards;
+ #endif
+ 
+ #define CARD_WORDS_PER_BLOCK (CARDS_PER_BLOCK / SIZEOF_VOID_P)
++
++static inline gboolean
++block_has_dirty_cards (const guint8 *cards)
++{
++	/* The usual 16 KiB block has 32 card bytes. Test them without a branch per word. */
++	if (CARDS_PER_BLOCK == 32) {
++		guint64 words [4];
++		memcpy (words, cards, sizeof (words));
++		return (words [0] | words [1] | words [2] | words [3]) != 0;
++	}
++	for (guint i = 0; i < CARD_WORDS_PER_BLOCK; ++i) {
++		if (((const mword*)cards) [i])
++			return TRUE;
++	}
++	return FALSE;
++}
++
+ /*
+  * MS blocks are 16K aligned.
+  * Cardtables are 4K aligned, at least.
+@@ -2489,7 +2506,7 @@ initial_skip_card (guint8 *card_data)
+ 
+ #if defined(__i386__) && defined(__GNUC__)
+ 	return card_data + i * 4 +  (__builtin_ffs (card) - 1) / 8;
+-#elif defined(__x86_64__) && defined(__GNUC__)
++#elif (defined(__x86_64__) || defined(__AARCH64EL__)) && defined(__GNUC__)
+ 	return card_data + i * 8 +  (__builtin_ffsll (card) - 1) / 8;
+ #elif defined(__s390x__) && defined(__GNUC__)
+ 	return card_data + i * 8 +  (__builtin_ffsll (GUINT64_TO_LE(card)) - 1) / 8;
+@@ -2684,15 +2701,8 @@ MONO_RESTORE_WARNING
+ 		skip_scan = FALSE;
+ 
+ 		if (scan_type == CARDTABLE_SCAN_GLOBAL) {
+-			gpointer *card_start = (gpointer*) sgen_card_table_get_card_scan_address ((mword)MS_BLOCK_FOR_BLOCK_INFO (block));
+-			gboolean has_dirty_cards = FALSE;
+-			for (guint i = 0; i < CARDS_PER_BLOCK / sizeof(gpointer); i++) {
+-				if (card_start [i]) {
+-					has_dirty_cards = TRUE;
+-					break;
+-				}
+-			}
+-			if (!has_dirty_cards) {
++			guint8 *card_start = sgen_card_table_get_card_scan_address ((mword)MS_BLOCK_FOR_BLOCK_INFO (block));
++			if (!block_has_dirty_cards (card_start)) {
+ 				skip_scan = TRUE;
+ 			} else {
+ 				/*
+@@ -2752,15 +2762,8 @@ update_cardtable_mod_union (void)
+ 	MSBlockInfo *block;
+ 
+ 	FOREACH_BLOCK_NO_LOCK (block) {
+-		gpointer *card_start = (gpointer*) sgen_card_table_get_card_address ((mword)MS_BLOCK_FOR_BLOCK_INFO (block));
+-		gboolean has_dirty_cards = FALSE;
+-		for (guint i = 0; i < CARDS_PER_BLOCK / sizeof(gpointer); i++) {
+-			if (card_start [i]) {
+-				has_dirty_cards = TRUE;
+-				break;
+-			}
+-		}
+-		if (has_dirty_cards) {
++		guint8 *card_start = sgen_card_table_get_card_address ((mword)MS_BLOCK_FOR_BLOCK_INFO (block));
++		if (block_has_dirty_cards (card_start)) {
+ 			size_t num_cards;
+ 			guint8 *mod_union = get_cardtable_mod_union_for_block (block, TRUE);
+ 			sgen_card_table_update_mod_union (mod_union, MS_BLOCK_FOR_BLOCK_INFO (block), ms_block_size, &num_cards);
+diff --git a/src/mono/mono/utils/memfuncs.c b/src/mono/mono/utils/memfuncs.c
+index 5d4b2dccb..95300444c 100644
+--- a/src/mono/mono/utils/memfuncs.c
++++ b/src/mono/mono/utils/memfuncs.c
+@@ -283,28 +283,25 @@ mono_determine_physical_ram_size (void)
+ 
+ 	return (guint64)value;
+ #elif defined (HAVE_SYSCONF)
+-	guint64 page_size = 0, num_pages = 0, memsize;
++	long page_size = 0, num_pages = 0;
++	guint64 memsize;
+ 
+ 	/* sysconf works on most *NIX operating systems, if your system doesn't have it or if it
+ 	 * reports invalid values, please add your OS specific code below. */
+ #ifdef _SC_PAGESIZE
+-	page_size = (guint64)sysconf (_SC_PAGESIZE);
++	page_size = sysconf (_SC_PAGESIZE);
+ #endif
+ 
+ #ifdef _SC_PHYS_PAGES /* non-POSIX should work on: Linux, Solaris2, cygwin */
+-	num_pages = (guint64)sysconf (_SC_PHYS_PAGES);
++	num_pages = sysconf (_SC_PHYS_PAGES);
+ #endif
+ 
+-	if (!page_size || !num_pages) {
++	if (page_size <= 0 || num_pages <= 0) {
+ 		g_warning ("Your operating system's sysconf (3) function doesn't correctly report physical memory size!");
+ 		return _DEFAULT_MEM_SIZE;
+ 	}
+ 
+-#if defined(_SC_AVPHYS_PAGES)
+-	memsize = sysconf(_SC_AVPHYS_PAGES) * page_size;
+-#else
+-	memsize = page_size * num_pages;	/* Calculate physical memory size */
+-#endif
++	memsize = (guint64)page_size * num_pages;
+ 
+ #if HAVE_CGROUP_SUPPORT
+ 	gint64 restricted_limit = mono_get_restricted_memory_limit();	/* Check for any cgroup limit */

@@ -28,7 +28,7 @@ import java.util.List;
 
 /** Panel wiring: floating switcher, key hit testing and modifier highlighting. */
 @RunWith(RobolectricTestRunner.class)
-@Config(manifest = Config.NONE, sdk = 35)
+@Config(manifest = Config.NONE, sdk = 35, shadows = AndroidLinuxTestShadow.class)
 public class BuiltinKeyboardViewTest {
 	private Activity activity;
 	private FakeListener listener;

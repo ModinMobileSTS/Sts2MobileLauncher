@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="editor_search_find">查找</string>
+    <string name="editor_search_match_case">区分大小写</string>
+    <string name="editor_search_replacement">替换为</string>
+    <string name="editor_search_replace">替换</string>
+    <string name="editor_search_replace_all">全部替换</string>
+    <string name="editor_search_confirm_all">替换全部 %1$d 处匹配项？</string>
+    <string name="editor_search_too_large">替换后的内容过大，请缩短替换文本。</string>
+</resources>

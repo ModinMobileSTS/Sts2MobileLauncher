@@ -173,6 +173,10 @@ public final class PayloadManager {
 	}
 
 	public Status importPayloadZip(Uri uri, ProgressListener progressListener, ImportControl control) throws Exception {
+		return importPayloadZip(uri, progressListener, control, null);
+	}
+
+	Status importPayloadZip(Uri uri, ProgressListener progressListener, ImportControl control, ZipImport.PasswordPrompt passwords) throws Exception {
 		ensureDirectory(getImportRootDir());
 		String displayName = queryDisplayName(uri);
 		if (displayName == null || displayName.trim().isEmpty()) {
@@ -197,7 +201,7 @@ public final class PayloadManager {
 			throw new IOException("Selected payload is not a supported archive.");
 		}
 		SourceInfo source = new SourceInfo(format == ArchiveFormatDetector.Format.ZIP ? "saf_zip" : "saf_archive", displayName, sourceSize, sha256);
-		return installFromArchive(sourceArchive, source, progressListener, control);
+		return installFromArchive(sourceArchive, source, progressListener, control, passwords);
 	}
 
 	public Status extractBundledPayload() throws Exception {
@@ -216,7 +220,7 @@ public final class PayloadManager {
 			sha256 = copyToFileWithSha256(inputStream, sourceZip, -1, progressListener, control, 1, 35);
 		}
 		SourceInfo source = new SourceInfo("bundled_zip", "SlayTheSpire2.zip", sourceZip.length(), sha256);
-		return installFromZip(sourceZip, source, progressListener, control);
+		return installFromArchive(sourceZip, source, progressListener, control, null);
 	}
 
 	public void clearPayload() {
@@ -236,19 +240,17 @@ public final class PayloadManager {
 		return new LaunchProfileManager(context).getSelectedManifestFile();
 	}
 
+	/** The caller owns the download directory until it is renamed into the payload store. */
 	public Status importPayloadDirectory(File sourceDirectory, SourceInfo source, ProgressListener progressListener, ImportControl control) throws Exception {
 		checkCancelled(control);
 		if (sourceDirectory == null || !sourceDirectory.isDirectory()) {
 			throw new IOException("Downloaded payload directory is missing.");
 		}
-		return installPreparedDirectory(sourceDirectory, source, progressListener, control, true);
+		return installPreparedDirectory(sourceDirectory, source, progressListener, control);
 	}
 
-	private Status installFromZip(File sourceZip, SourceInfo source, ProgressListener progressListener, ImportControl control) throws Exception {
-		return installFromArchive(sourceZip, source, progressListener, control);
-	}
-
-	private Status installFromArchive(File sourceArchive, SourceInfo source, ProgressListener progressListener, ImportControl control) throws Exception {
+	private Status installFromArchive(File sourceArchive, SourceInfo source, ProgressListener progressListener, ImportControl control,
+			ZipImport.PasswordPrompt passwords) throws Exception {
 		checkCancelled(control);
 		File importRoot = getImportRootDir();
 		ensureDirectory(importRoot);
@@ -258,15 +260,15 @@ public final class PayloadManager {
 		try {
 			ensureDirectory(staging);
 			reportProgress(progressListener, 36, "extract");
-			extractArchiveSafely(sourceArchive, staging, progressListener, control, source.displayName);
-			return installPreparedDirectory(staging, source, progressListener, control, true);
+			extractArchiveSafely(sourceArchive, staging, progressListener, control, source.displayName, passwords);
+			return installPreparedDirectory(staging, source, progressListener, control);
 		} finally {
 			deleteIfExists(sourceArchive);
 			deleteRecursively(staging);
 		}
 	}
 
-	private Status installPreparedDirectory(File staging, SourceInfo source, ProgressListener progressListener, ImportControl control, boolean deleteStagingOnFailure) throws Exception {
+	private Status installPreparedDirectory(File staging, SourceInfo source, ProgressListener progressListener, ImportControl control) throws Exception {
 		ensureDirectory(getImportRootDir());
 		File backup = new File(getImportRootDir(), "payload-backup-" + UUID.randomUUID());
 		File targetGameDir = null;
@@ -276,14 +278,15 @@ public final class PayloadManager {
 			checkCancelled(control);
 			reportProgress(progressListener, 86, "validate");
 			normalizePayloadRootIfNeeded(staging);
-			Validation validation = validateGameDir(staging);
+			validateGameDir(staging);
 			reportProgress(progressListener, 91, "patch");
+			checkCancelled(control);
 			PckPatcher.PatchResult patchResult = patchPayloadPck(staging);
 			checkCancelled(control);
-			validation = validateGameDir(staging);
-			writeManifest(staging, source, validation, patchResult);
-
+			Validation validation = validateGameDir(staging);
 			reportProgress(progressListener, 96, "install");
+			checkCancelled(control);
+			writeManifest(staging, source, validation, patchResult);
 			LaunchProfileManager launchProfiles = new LaunchProfileManager(context);
 			JSONObject manifest = new JSONObject(readTextFile(new File(staging, MANIFEST_FILE_NAME)));
 			String payloadId = launchProfiles.buildPayloadId(manifest);
@@ -314,9 +317,6 @@ public final class PayloadManager {
 			return getStatusForGameDir(targetGameDir);
 		} finally {
 			if (!installed) {
-				if (deleteStagingOnFailure) {
-					deleteRecursively(staging);
-				}
 				if (targetMovedToBackup && backup.exists() && targetGameDir != null && !targetGameDir.exists()) {
 					backup.renameTo(targetGameDir);
 				}
@@ -327,17 +327,14 @@ public final class PayloadManager {
 		}
 	}
 
-	private void extractArchiveSafely(File sourceArchive, File targetRoot, ProgressListener progressListener, ImportControl control, String displayName) throws Exception {
+	private void extractArchiveSafely(File sourceArchive, File targetRoot, ProgressListener progressListener, ImportControl control,
+			String displayName, ZipImport.PasswordPrompt passwords) throws Exception {
 		ArchiveFormatDetector.Format format = ArchiveFormatDetector.detect(sourceArchive, displayName);
 		if (format == ArchiveFormatDetector.Format.UNKNOWN) {
 			throw new ArchiveExtractor.UnsupportedArchiveException("Unsupported or unrecognized archive format.");
 		}
-		if (format == ArchiveFormatDetector.Format.ZIP) {
-			extractZipSafely(sourceArchive, targetRoot, progressListener, control);
-			return;
-		}
 		ArchiveExtractor.Cancellation cancellation = control == null ? null : control::throwIfCancelled;
-		ArchiveExtractor.extract(sourceArchive, targetRoot, (processedBytes, totalBytes) -> {
+		ArchiveExtractor.ProgressListener progress = (processedBytes, totalBytes) -> {
 			long denominator = totalBytes > 0L ? totalBytes : sourceArchive.length();
 			int percent = 36;
 			if (denominator > 0L && processedBytes > 0L) {
@@ -345,11 +342,20 @@ public final class PayloadManager {
 				percent += (int) Math.min(49L, span);
 			}
 			reportProgress(progressListener, percent, "extract");
-		}, cancellation);
+		};
+		if (format != ArchiveFormatDetector.Format.ZIP) {
+			ArchiveExtractor.extract(sourceArchive, targetRoot, progress, cancellation);
+			return;
+		}
+		String canonicalRoot = targetRoot.getCanonicalPath();
+		if (ZipImport.extractIfEncrypted(sourceArchive, displayName, passwords,
+				(name, directory) -> resolveZipEntry(targetRoot, canonicalRoot, name, directory), progress, cancellation)) {
+			return;
+		}
+		extractZipSafely(sourceArchive, targetRoot, canonicalRoot, progressListener, control);
 	}
 
-	private void extractZipSafely(File zipFile, File targetRoot, ProgressListener progressListener, ImportControl control) throws Exception {
-		String canonicalRoot = targetRoot.getCanonicalPath();
+	private void extractZipSafely(File zipFile, File targetRoot, String canonicalRoot, ProgressListener progressListener, ImportControl control) throws Exception {
 		try {
 			extractWithZipFile(zipFile, targetRoot, canonicalRoot, progressListener, control);
 		} catch (Exception zipFileException) {
@@ -413,29 +419,27 @@ public final class PayloadManager {
 	}
 
 	private void extractEntry(File targetRoot, String canonicalRoot, ZipEntry entry, InputStream entryInputStream, ByteProgress progress, ImportControl control) throws Exception {
-		String entryName = normalizeEntryName(entry.getName());
-		if (entryName.isEmpty() || shouldSkipEntry(entryName)) {
-			return;
-		}
-		if (isDangerousEntry(entryName)) {
-			throw new IOException("Blocked invalid zip entry: " + entry.getName());
-		}
-		File outputFile = new File(targetRoot, entryName);
-		String outputPath = outputFile.getCanonicalPath();
-		if (!outputPath.equals(canonicalRoot) && !outputPath.startsWith(canonicalRoot + File.separator)) {
-			throw new IOException("Blocked invalid zip entry: " + entry.getName());
-		}
-		if (entry.isDirectory()) {
-			ensureDirectory(outputFile);
-			return;
-		}
-		File parent = outputFile.getParentFile();
-		if (parent != null) {
-			ensureDirectory(parent);
-		}
+		File outputFile = resolveZipEntry(targetRoot, canonicalRoot, entry.getName(), entry.isDirectory());
+		if (outputFile == null) return;
 		try (OutputStream outputStream = new BufferedOutputStream(new FileOutputStream(outputFile))) {
 			copy(entryInputStream, outputStream, entry.getSize(), progress, control);
 		}
+	}
+
+	private File resolveZipEntry(File targetRoot, String canonicalRoot, String name, boolean directory) throws IOException {
+		String entryName = normalizeEntryName(name);
+		if (entryName.isEmpty() || shouldSkipEntry(entryName)) return null;
+		File outputFile = new File(targetRoot, entryName);
+		String outputPath = outputFile.getCanonicalPath();
+		if (isDangerousEntry(entryName) || (!outputPath.equals(canonicalRoot) && !outputPath.startsWith(canonicalRoot + File.separator))) {
+			throw new IOException("Blocked invalid zip entry: " + name);
+		}
+		if (directory) {
+			ensureDirectory(outputFile);
+			return null;
+		}
+		ensureDirectory(outputFile.getParentFile());
+		return outputFile;
 	}
 
 	private void normalizePayloadRootIfNeeded(File staging) throws IOException {

@@ -584,8 +584,8 @@ android/src/com/godot/game/steam/core/SteamClientIdentity.kt
 
 - 下载仍需要拥有游戏的 Steam 账号；可选择 `public`、`public-beta` 或“自定义”卡片。选中自定义后展开“分支名 / Manifest”切换；Manifest 内再切换“当前清单 / 手动输入”，共用页面底部下载按钮，切换模式保留已填文本，但只采用当前模式的数据。
 - “并发下载分块”提供 1 / 2 / 4 三档，默认 2。1 适合内存/网络较弱设备，2 是吞吐与资源占用的默认平衡，4 适合连接与设备资源较好的环境。
-- 下载进行中会锁定并发设置，显示文件/chunk/字节进度和停止按钮；停止通过 `PayloadManager.ImportControl` 传播到 coroutine，并取消正在执行的 OkHttp Call。
-- 当前 payload worker 由 Steam 中心 Activity 启动的后台线程持有；它不阻塞 UI 主线程，但还不是跨 Activity/进程恢复的独立 foreground download service。
+- 点“停止并保留进度”或遇到断网、进程退出后，回到“游戏下载”，在未完成任务下点“继续下载”。先按原版本重新请求 Steam 授权并校验本地数据，再补缺失或损坏的分块。可更改并发数后续传。旧版留下的分块没有任务卡片时，重新选择同一分支和清单也能复用。
+- 任务卡片显示上次记录的大小。实际进度以重新校验的结果为准，校验不计入网络速度。Windows 单仓库按原 ManifestID 续传，原清单不可用时不会自动改下最新版。
 - 当前清单通过已登录 Steam CM 的 appinfo 获取 Windows x64 depot `2868841` 的可见分支 Manifest，展示分支、ManifestID 和分支更新时间；只在进入列表时自动查询，并提供刷新。它不是完整历史目录，不抓取 SteamDB，也不把发行商密钥嵌入客户端。列表异步 single-flight，Activity 销毁、账号切换或开始下载时取消旧查询，generation 拦住迟到 UI 回调；刷新后原 ID 已不在列表中时清除选择，不静默改选新版本。
 - 手动输入接受 `1..18446744073709551615` 的十进制 ID，规范化前后空白和前导零；授权请求分支可选，空白按 `public` 请求。ManifestID 不是 BuildID 或 Workshop item ID。精确模式要求返回的 depot/manifest 身份一致并包含所有必需文件；授权失败、ID 不可用或缺少文件时明确失败，不回退当前版本、不混合其他快照。
 - 下载后仍按 `release_info.json` 与 DLL SHA 识别版本和匹配兼容包；旧版本不保证 Android 可运行。安装会创建或选择启动配置，新配置仍按既有行为共用全局存档/MOD，运行旧本体前应在版本页改用隔离配置。
@@ -680,9 +680,9 @@ fingerprint 包含下载布局版本、规范化 branch 和已选 app/depot/mani
 
 ### 9.5 下载任务生命周期
 
-当前本体下载由 `SteamAccountActivity` 创建命名后台线程，UI 主线程只接收合并后的进度；停止按钮通过 `PayloadManager.ImportControl` 取消下载。网络层的 cancellable coroutine 会继续取消活动 OkHttp Call，稳定 fingerprint 目录和 `*.steam.part` 则保留已校验数据，重新进入 Steam 中心后可重新发起同一 branch/manifest 组合完成续传。
+进程内只保留一个活动的本体下载任务。重新打开 Steam 中心或旋转屏幕时，页面重新观察该任务，不另起下载。停止会通过 `PayloadManager.ImportControl` 取消网络请求。下载不是前台服务，系统回收进程后需手动续传。
 
-当前实现不是跨 Activity/进程长期持有的 payload foreground service；离开/销毁 Steam 中心期间不承诺下载继续。若后续把本体任务迁移为独立服务，仍应复用现有 fingerprint、prepared manifest、有界 pipeline 与取消协议，并处理本项目 targetSdk 对通知权限和 `foregroundServiceType=dataSync` 的要求，不能另建一套随机 staging 下载器。
+下载和安装中断均保留原任务目录，成功安装才将目录移至本体库并移除续传记录。任务记录不保存账号凭据或下载密钥，不作为文件校验依据。多仓库下载重新解析后必须匹配原任务指纹；不同清单的文件不会混用。
 
 ### 9.6 PayloadManager 目录导入
 

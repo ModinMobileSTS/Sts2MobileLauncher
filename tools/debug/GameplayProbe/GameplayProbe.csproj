@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="GodotSharp" HintPath="$(STS2_ORIGINAL_V1150_REFERENCE_DIR)/GodotSharp.dll" Private="false" />
+    <Reference Include="0Harmony" HintPath="$(STS2_ORIGINAL_V1150_REFERENCE_DIR)/0Harmony.dll" Private="false" />
+    <Reference Include="sts2" HintPath="$(STS2_ORIGINAL_V1150_REFERENCE_DIR)/sts2.dll" Private="false" />
+    <None Update="GameplayProbe.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

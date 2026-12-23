@@ -42,6 +42,7 @@ dependencies {
     implementation "androidx.documentfile:documentfile:1.0.1"
     implementation "cat.ereza:customactivityoncrash:2.4.0"
     implementation "com.google.android.material:material:1.12.0"
+    implementation 'io.github.rosemoe:editor:0.23.7'
     implementation 'io.noties.markwon:core:4.6.2'
     implementation 'io.noties.markwon:ext-tables:4.6.2'
     implementation project(':steam-protocol')
@@ -56,6 +57,7 @@ dependencies {
     implementation 'org.bouncycastle:bcprov-jdk18on:1.78.1'
     implementation 'org.slf4j:slf4j-nop:2.0.17'
     implementation 'org.tukaani:xz:1.9'
+    implementation 'net.lingala.zip4j:zip4j:2.12.0'
     implementation 'me.zhanghai.android.libarchive:library:1.1.6'
     implementation 'com.fpliu.ndk.pkg.prefab.android.21:zstd:1.5.2'
     debugImplementation 'com.github.L-JINBIN:MTDataFilesProvider:v1.0.0'
@@ -170,6 +172,13 @@ android {
         exclude 'META-INF/versions/**'
         exclude 'OSGI-INF/**'
 
+        // Keep the historical compressed DEX packaging for a smaller importer
+        // download. Runtime optimization is provided by the native libraries;
+        // DEX page mapping is not worth adding tens of MiB to the APK here.
+        dex {
+            useLegacyPackaging = true
+        }
+
         // Debug symbols are kept for development within Android Studio.
         if (shouldNotStrip()) {
             jniLibs {
@@ -185,10 +194,8 @@ android {
             useLegacyPackaging shouldUseLegacyPackaging()
         }
 
-        pickFirst 'lib/armeabi-v7a/libzstd.so'
-        pickFirst 'lib/arm64-v8a/libzstd.so'
-        pickFirst 'lib/x86/libzstd.so'
-        pickFirst 'lib/x86_64/libzstd.so'
+        // Prefab also ships a 4 KiB-aligned shared library. The JNI wrapper links libzstd.a.
+        exclude 'lib/*/libzstd.so'
 
         // Always select Godot's version of libc++_shared.so in case deps have their own
         pickFirst 'lib/x86/libc++_shared.so'

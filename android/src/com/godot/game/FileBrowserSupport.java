@@ -11,6 +11,9 @@ import android.webkit.MimeTypeMap;
 
 import androidx.core.content.FileProvider;
 
+import io.github.rosemoe.sora.text.Content;
+import io.github.rosemoe.sora.text.ContentIO;
+
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
@@ -20,7 +23,9 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -60,12 +65,20 @@ final class FileBrowserSupport {
 		}
 	}
 
-	static void saveEditedText(File file, String content) throws IOException {
+	static void saveEditedText(File file, Content snapshot, boolean bom) throws IOException {
+		// Encode and close before replacing the original: a failed write must not truncate a save.
+		File pending = File.createTempFile(".editor-", ".tmp", file.getParentFile());
 		try {
-			writeTextFile(file, content);
-		} finally {
-			// Opening a destination can truncate it even if the write or close fails.
+			try (OutputStreamWriter writer = new OutputStreamWriter(new FileOutputStream(pending), StandardCharsets.UTF_8.newEncoder())) {
+				if (bom) writer.write('\ufeff');
+				ContentIO.writeTo(snapshot, writer, false);
+			}
+			if (!file.isFile() || !pending.renameTo(file)) {
+				throw new IOException("Cannot replace " + file.getName());
+			}
 			ModManifestCache.invalidatePath(file);
+		} finally {
+			pending.delete();
 		}
 	}
 
@@ -242,6 +255,29 @@ final class FileBrowserSupport {
 		grantUriPermissions(activity, baseIntent, uri, baseIntent.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
 		activity.startActivity(Intent.createChooser(baseIntent, chooserTitle));
 		return writable;
+	}
+
+	static void shareFiles(Activity activity, List<File> files) throws IOException {
+		if (files.isEmpty()) throw new IOException("No files selected");
+		ArrayList<Uri> uris = new ArrayList<>(files.size());
+		for (File file : files) {
+			if (!file.isFile() || !isSameOrDescendant(file, activity.getFilesDir())) {
+				throw new IOException("Only private files can be shared");
+			}
+			uris.add(FileProvider.getUriForFile(activity, BuildConfig.APPLICATION_ID + ".fileprovider", file));
+		}
+		File first = files.get(0);
+		boolean single = uris.size() == 1;
+		Intent send = new Intent(single ? Intent.ACTION_SEND : Intent.ACTION_SEND_MULTIPLE);
+		send.setType(single ? resolveMimeType(first, isProbablyText(first)) : "*/*");
+		if (single) send.putExtra(Intent.EXTRA_STREAM, uris.get(0));
+		else send.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+		ClipData clip = ClipData.newRawUri(first.getName(), uris.get(0));
+		for (int i = 1; i < uris.size(); i++) clip.addItem(new ClipData.Item(uris.get(i)));
+		send.setClipData(clip);
+		// The system grants the selected recipient temporary read access. Never grant every handler.
+		send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+		activity.startActivity(Intent.createChooser(send, activity.getText(R.string.file_browser_sheet_share)));
 	}
 
 	private static Intent buildIntent(File file, Uri uri, String action, String mimeType, int permissionFlags) {

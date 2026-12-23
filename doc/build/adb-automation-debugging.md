@@ -161,6 +161,71 @@ adb shell dumpsys display > .agent/debug/runs/issue31-current-dumpsys-display.tx
 tools/debug/sts2-adb-debug.sh --help
 ```
 
+从旧设置升级时默认启用「使用底层优化」。显式传 `--preload` 会切回旧模式以便对照，单独设置 `--mode preload` 不切换；最终以 `--settings-json` 中明确给出的键为准。测试新模式时可传 `--settings-json '{"android_low_level_optimization_enabled":true}'`，四个独立细项与日志标记见[启动说明](../runtime/compat-pack-loading-flow.md#performance-preloading)。
+
+<a id="performance-recording"></a>
+## 无需 ADB 的性能记录
+
+「设置 → 系统 → 性能记录」默认关闭，只对本机生效，与性能面板、日志等级及存档独立。打开后启动或返回游戏，复现问题，返回设置关闭开关。点「查看性能记录」打开内置文件浏览器的 `performance-records` 目录，点文件右侧菜单选「导出」或「分享所选文件」。也可以长按多选文件后从「更多」分享。不会自动上传。反馈时请注明复现步骤及大致时间。
+
+每次进入前台新建一份 JSONL，后台约每秒写入，约 16 MiB 分段，保留最近 8 份。暂停结束当前段；崩溃或被杀时末尾可能不完整。文件头包括设备、系统、渲染设置、时钟基准和列名，不包含存档正文或账号。`frames.samples` 依次是开机以来的时间、与上次返回的间隔、渲染耗时、渲染线程 CPU 耗时、EGL 交换耗时（均为纳秒）。首帧、交换失败后的首帧没有有效间隔，记为 `-1`。`fps` 按有效间隔总时长计算，`p99_ms` 是本批次的第 99 百分位，`max_ms` 为最大间隔；`dropped_samples` 指写盘跟不上时丢失的样本，不是屏幕掉帧。`system` 包括进程 CPU 时间、内存、显示刷新率和设备可提供的电池、温控状态；电流不能直接当作游戏功耗。
+
+仅当间隔严格超过 16.67 ms 时，`frames.slow_attribution` 才有该帧记录，按 `elapsed_ns` 对应原样本；没有慢帧的批次不写这个字段。没有有效间隔时使用本帧墙钟 `frame_wall_ns` 判定，帧间等待 `inter_frame_wait_ns` 记作 `-1`。`cpu_gap_ns` 为本帧墙钟减去渲染线程 CPU 时间（下限为零），可能包含交换阻塞、锁等待和调度延迟，不代表 GPU 时间。
+
+- 文件头 `frame_trace_available` 表示原生采集器可用；具体游戏阶段还需要匹配的性能兼容包。`context` 是最近的场景标记（如 `combat` 和遭遇类型），不是耗时证据。
+- `phases` 只统计该渲染线程本帧实际执行的区间。每项 `exclusive_ns` 已扣掉嵌套区间，`count` 是调用次数，`slowest_ns` 和可选 `detail` 是最慢的一次及其资源路径、卡牌类型或阶段。`asset.miss` 是同步缓存未命中，`warmup.load` 是转场补载，`gc.start/step/full` 是显式回收，`scene.attach` 是场景挂载，`game_over.*` 是结算，`godot.draw` 是引擎绘制信号之间扣除嵌套探针后的时间。异步函数按同步执行段计时，不计等待其他帧的时间。
+- 配套自编引擎记录 `engine.message_queue`、`engine.instantiate`、`engine.text_shape`、`engine.particles_update`、`engine.particles_preprocess`、`engine.shader_compile`、`engine.shader_binary`、`engine.texture_upload` 等；`full` 另有 `mono.jit`、`mono.gc_minor`、`mono.gc_major`。只计当前渲染线程发起的工作，不含其他线程发起的暂停或后台编译。图鉴按页面记录，各次续步不包含让帧等待。
+- `measured_ns` 为独占耗时合计；`unattributed_ns` 为剩余渲染时间。`dropped_spans` 表示超出容量或未闭合的计时段，不是丢帧。最多保留 40 类，详情截断到 192 个 UTF-16 单位。后台 JIT、异步读盘和驱动内部等待不能由这些时间直接推断。
+- `dominant` 比较各时间段，取 `measured`、`swap`、`inter_frame_wait`、`cpu_gap` 或 `unknown`。先比较 `phases` 中的独占耗时，再看未覆盖时间；`cpu_gap` 与现有时间段有重叠，不能再次相加。首次开启记录安装探针的开销单列 `trace.install`。不抓调用栈，不记录存档内容。
+
+例：按时长列出超过 100 ms 的帧及最耗时的实测阶段：
+
+```bash
+jq -s '[.[] | .slow_attribution[]? | select(.duration_ns > 100000000) | {elapsed_ns,duration_ns,context,dominant,top:(.phases | max_by(.exclusive_ns)),unattributed_ns}] | sort_by(-.duration_ns)' performance-*.jsonl
+```
+
+GLES 以成功的 EGL swap 返回为边界，渲染耗时从渲染回调前算到交换前，交换等待单列，交换后限帧等待只计入下次间隔。Vulkan 以 Godot 引擎 step 返回为边界，渲染耗时包含引擎内等待，`swap_ns=-1`。CPU 耗时覆盖渲染与交换，不能和墙钟耗时相加。两种口径都不是 GPU 执行时间或屏幕实际呈现 FPS；定位合成器、系统调度或 GPU 完成延迟仍需下方真机追踪。
+
+<a id="gameplay-benchmark"></a>
+## 两层实战基准（独立测试包）
+
+为避免误跑日常存档，实战基准脚本默认只面向独立侧载包名 `com.megacrit.sts2re.perf`（在隔离工作树或临时打包中单独配置）。安装本地 matrix 导入版，单独导入 v0.115.0，创建并选中**存档和 MOD 都隔离的空测试配置**，确认首次游戏提示已完成。测试会启用测试 MOD、写入该配置、创建真实对局并退出；不会自动覆盖既有 modded 存档。不要用日常配置。使用转发 ADB 时先设置 `ADB_SERVER_SOCKET` 和 `ANDROID_SERIAL`。
+
+```bash
+COMPAT_PACK_BUILD_MODE=matrix tools/package/build_importer_apk.sh
+adb install -r dist/sts2-re-importer.apk
+# 确认导入、隔离与提示后，传入所选配置 ID。可选 TRACE_PROCESSOR_SHELL 提供 RSS、交换量和断电整机功率。
+TRACE_PROCESSOR_SHELL=/path/to/trace_processor_shell tools/debug/benchmark-gameplay.sh PROFILE_ID 110
+```
+
+`GameplayProbe` 用本地 PC 引用单独编译，不随 APK 发布；只有一次性授权文件与当前隔离配置匹配才运行。标准模式种子 `1`，等加载结束再留 12 秒菜单样本。原版 AutoSlay 负责选角、路线、奖励，战斗改走 `TryManualPlay`、能量和正常回合结束，不使用测试增益或免费出牌。这不是触屏输入延时测试。两场战斗后检查 `game.godot` 的楼层、实际出牌序列和 `complete` 标记。重复时换一个同条件的空配置，并保持缓存、渲染器、亮度和热状态可比。
+
+首战冷缓存对照：停掉性能包，先备份隔离存档、设置和 MOD，移走性能包私有 `files/shader_cache`（应用级，不是单配置级），不要清应用数据。每包每角色分别从同一份空测试配置和空着色器目录开始；脚本默认拒绝非空缓存，不代为删除。原版选角界面选择指定角色，正常抽牌和换回合，先打打击、防御，再打战士的痛击或猎手的中和。只统计收到实际出牌完成事件的动作。二次进程冷启动复用首次缓存、同一测试配置和相同 MOD 文件，仅还原空存档与设置，再指定 `repeat`。
+
+```bash
+# 每条命令前按上文准备测试状态，不要连续覆盖同一个存档。
+tools/debug/benchmark-gameplay.sh PROFILE_ID 180 ironclad
+tools/debug/benchmark-gameplay.sh PROFILE_ID 100 ironclad repeat
+tools/debug/benchmark-gameplay.sh PROFILE_ID 180 silent
+```
+
+比较 `stats.json` 中各牌从调用前至确认完成后约 2.1 秒的实显间隔、`game.cache` 的文件时间和大小、日志中同窗口的资源漏载。`source` 为源码编译次数，`binary` 为驱动接受的程序数，不是缓存文件数；旧引擎没有这些字段。`request_to_menu_s` 从设备端发起自动化前算起，包含启动准备；提供 trace processor 时另给启动 RSS 采样峰值。冷启动时进程名可能仍是 `zygote64`，优先按实际游戏 SurfaceView 的 FrameTimeline 归属取 RSS；未记录该图层时才按唯一测试包进程名匹配。对照只清 Godot 磁盘缓存，不能声称清空了厂商驱动缓存。测完还原隔离数据和原有缓存，移除测试 MOD 与一次性授权。
+
+性能版本与主应用不共用数据。复测结束后切回主应用即可；若不再使用，先导出想保留的测试数据，卸载 `com.megacrit.sts2re.perf` 会删除测试包的本体副本、隔离存档和设置。不要卸载 `com.megacrit.sts2re`。
+
+`tools/debug/game-frame-stats.py <结果目录>/game` 读取 `game.surf` 和 `game.godot`，可用 `--processor` 读取 `game.pftrace` 的进程 RSS。SurfaceView 的实际呈现时间来自 SurfaceFlinger `--latency` 第二列，不用面板 Hz、`FramePostDraw` 或系统合成帧代替；按启动时钟和单调时钟配对，历史窗口断档或缺少完整两战时报错。`run` 包括开局、转场、奖励和两战，`idle_tail` 只取开始前 5 秒。KGSL 忙碌比是设备计数器；CPU 秒、GPU 忙碌比和渲染器内存都不是瓦数，USB 充电中的电池读数不能当作应用耗电。部分 ROM 不提供该图层或 KGSL 计数器。
+
+`game.power` 记录采集前后的供电状态。提供 trace processor 且两端都在放电、没有外接供电、采样电量没有回升并且窗口内功率采样连续时，`device_battery_w` 为 Perfetto 电池功率的时间加权均值（瓦），包含屏幕和系统，不是应用独占功耗。保持亮度与温度相近，短窗口不宜推断续航。`swap_mean_mib` / `swap_peak_mib` 是进程换出量，不是压缩后占用；同时阅读 RSS。探针不在出牌时遍历 Mono 堆。
+
+`windows.combat` 合并两段战斗的真实呈现间隔，FPS 按总帧数和两段总时长计算，百分位从两段合并样本计算，不将奖励和地图的时间算成一帧。通常先跑上述无详细追踪基准。另用[配套原生构建](building-and-packaging.md#native-perf) `full` 的 GLES 版本和独立空测试配置诊断慢帧：
+
+```bash
+STS2_TRACE_FRAMES=1 TRACE_PROCESSOR_SHELL=/path/to/trace_processor_shell \
+  tools/debug/benchmark-gameplay.sh PROFILE_ID 110
+```
+
+`game.counters` 在采样结束后一次性写入。`game-frame-stats.py <结果目录>/game --native --processor /path/to/trace_processor_shell` 可离线重算 `game.frames.csv`。每行是相邻两次 EGL 返回之间的 GLThread 时间，按开局、战斗、奖励和出牌进度定位，包含托管线程分配增量、绘制调用数、编译次数与各阶段独占墙钟时间。动作标记仅覆盖提交调用，不包含其后整个异步动作。跨线程 GC 的重叠单列，不能再加到帧时长上。`native` 摘要统计超过 12.5 ms 的区间及其中耗时最多的游戏方法令牌；令牌只对同一程序集有效。缺交换、缺帧或时序不一致时不做归因。**EGL 返回不是 GPU 完成或屏幕呈现**；开启追踪会增加开销，不混入普通对照组。
+
 ## 产物位置
 
 本地结果默认写入：

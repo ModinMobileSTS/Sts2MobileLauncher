@@ -25,8 +25,9 @@ class PublishedFileResolver(
         publishedFileId: ULong,
         branch: String = "public",
         selectedVariant: WorkshopResolvedVariant? = null,
+        knownDetails: PublishedFileWebApiDetails? = null,
     ): ResolvedWorkshopItem = withContext(Dispatchers.IO) {
-        val details = loadDetails(appId, publishedFileId)
+        val details = knownDetails ?: loadDetails(appId, publishedFileId)
         val title = details.title.takeIf(String::isNotBlank) ?: "Workshop $publishedFileId"
         val filename = details.filename.substringAfterLast('/').ifBlank { "${publishedFileId}.bin" }
         val requestedBranch = normalizeWorkshopBranch(selectedVariant?.branch ?: branch)

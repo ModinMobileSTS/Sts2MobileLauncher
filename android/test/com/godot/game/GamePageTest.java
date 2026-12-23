@@ -37,7 +37,7 @@ import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(manifest = Config.NONE, application = Application.class, sdk = 35, qualifiers = "en-rUS-w360dp-h400dp-mdpi")
+@Config(manifest = Config.NONE, application = Application.class, sdk = 35, qualifiers = "en-rUS-w360dp-h400dp-mdpi", shadows = AndroidLinuxTestShadow.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 public class GamePageTest {

@@ -7,6 +7,7 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.LinkedHashMap
 import java.util.Locale
+import java.util.zip.Adler32
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -96,6 +97,7 @@ class SteamDepotDirectoryDownloader(
     private val sessionFactory: () -> SteamCmSession,
     private val sessionConnector: suspend (SteamCmSession, List<CmServer>) -> SessionContext,
 ) {
+    private val cdnTransport = SteamCdnTransport.shared(client)
     suspend fun loadManifest(
         request: SteamDepotManifestRequest,
         waitIfPaused: suspend () -> Unit = {},
@@ -103,7 +105,6 @@ class SteamDepotDirectoryDownloader(
         withCancellationPolling(waitIfPaused) {
             waitIfPaused()
             val cmServers = directoryClient.loadServers()
-            val cdnTransport = SteamCdnTransport(client)
             sessionFactory().use { session ->
                 waitIfPaused()
                 sessionConnector(session, cmServers)
@@ -124,6 +125,7 @@ class SteamDepotDirectoryDownloader(
                 require(contentServers.isNotEmpty()) { "No CDN servers available for SteamPipe" }
                 val serverPool = cdnTransport.buildServerPool(request.appId, contentServers)
                 require(serverPool.downloadServers.isNotEmpty()) { "No CDN download servers available for app=${request.appId}" }
+                val downloadServers = cdnTransport.rankServers(serverPool.downloadServers)
                 val tokenCache = SteamCdnAuthTokenCache()
                 val manifest = downloadManifest(
                     appId = request.appId,
@@ -132,7 +134,7 @@ class SteamDepotDirectoryDownloader(
                     branch = request.branch,
                     manifestRequestCode = manifestRequestCode,
                     depotKey = request.depotKey,
-                    contentServers = serverPool.downloadServers,
+                    contentServers = downloadServers,
                     proxyServer = serverPool.proxyServer,
                     contentClient = contentClient,
                     cdnTransport = cdnTransport,
@@ -152,7 +154,6 @@ class SteamDepotDirectoryDownloader(
         withCancellationPolling(waitIfPaused) {
             waitIfPaused()
             val cmServers = directoryClient.loadServers()
-            val cdnTransport = SteamCdnTransport(client)
             sessionFactory().use { session ->
                 waitIfPaused()
                 sessionConnector(session, cmServers)
@@ -162,6 +163,7 @@ class SteamDepotDirectoryDownloader(
                 require(contentServers.isNotEmpty()) { "No CDN servers available for SteamPipe" }
                 val serverPool = cdnTransport.buildServerPool(request.appId, contentServers)
                 require(serverPool.downloadServers.isNotEmpty()) { "No CDN download servers available for app=${request.appId}" }
+                val downloadServers = cdnTransport.rankServers(serverPool.downloadServers)
                 val tokenCache = SteamCdnAuthTokenCache()
                 val preparedManifest = request.preparedManifest?.also { prepared ->
                     requirePreparedManifestMatches(request, prepared)
@@ -185,7 +187,7 @@ class SteamDepotDirectoryDownloader(
                         branch = request.branch,
                         manifestRequestCode = manifestRequestCode,
                         depotKey = request.depotKey,
-                        contentServers = serverPool.downloadServers,
+                        contentServers = downloadServers,
                         proxyServer = serverPool.proxyServer,
                         contentClient = contentClient,
                         cdnTransport = cdnTransport,
@@ -198,21 +200,20 @@ class SteamDepotDirectoryDownloader(
                     .filter(request.includePredicate)
                     .sortedBy { it.path.lowercase(Locale.ROOT) }
                     .toList()
-                downloadFiles(
-                    appId = request.appId,
-                    depotId = request.depotId,
-                    depotKey = request.depotKey,
-                    outputRoot = request.outputRoot,
-                    files = files,
-                    maxConcurrentChunks = request.maxConcurrentChunks,
-                    contentServers = serverPool.downloadServers,
-                    proxyServer = serverPool.proxyServer,
-                    contentClient = contentClient,
-                    cdnTransport = cdnTransport,
-                    cdnAuthTokenCache = tokenCache,
-                    emitProgress = emitProgress,
-                    waitIfPaused = waitIfPaused,
-                )
+                downloadFiles(request.outputRoot, files, request.maxConcurrentChunks, emitProgress, waitIfPaused) { chunk ->
+                    downloadChunkWithRetries(
+                        appId = request.appId,
+                        depotId = request.depotId,
+                        depotKey = request.depotKey,
+                        contentServers = downloadServers,
+                        proxyServer = serverPool.proxyServer,
+                        contentClient = contentClient,
+                        cdnTransport = cdnTransport,
+                        cdnAuthTokenCache = tokenCache,
+                        chunk = chunk,
+                        waitIfPaused = waitIfPaused,
+                    )
+                }
             }
         }
     }
@@ -232,7 +233,7 @@ class SteamDepotDirectoryDownloader(
         waitIfPaused: suspend () -> Unit,
     ): DepotManifest {
         var lastError: Throwable? = null
-        for (server in distinctPhysicalServers(contentServers)) {
+        for (server in distinctPhysicalServers(cdnTransport.rankServers(contentServers))) {
             waitIfPaused()
             try {
                 val bytes = requestBytes(
@@ -256,20 +257,13 @@ class SteamDepotDirectoryDownloader(
         throw WorkshopDownloadException("Unable to download Steam depot manifest for depot=$depotId manifest=$manifestId branch=$branch", lastError)
     }
 
-    private suspend fun downloadFiles(
-        appId: UInt,
-        depotId: UInt,
-        depotKey: ByteArray,
+    internal suspend fun downloadFiles(
         outputRoot: File,
         files: List<ManifestFile>,
         maxConcurrentChunks: Int,
-        contentServers: List<CdnServer>,
-        proxyServer: CdnServer?,
-        contentClient: SteamContentClient,
-        cdnTransport: SteamCdnTransport,
-        cdnAuthTokenCache: SteamCdnAuthTokenCache,
         emitProgress: suspend (SteamDepotDirectoryDownloadProgress) -> Unit,
         waitIfPaused: suspend () -> Unit,
+        fetchChunk: suspend (ManifestChunk) -> ByteArray,
     ): List<File> {
         val totalBytes = files.sumOf { it.size.coerceAtLeast(0L) }
         val outputs = mutableListOf<DepotOutputFile>()
@@ -277,6 +271,8 @@ class SteamDepotDirectoryDownloader(
         val outputWriter = DepotOutputWriter(MAX_OPEN_OUTPUT_FILES)
         var completedDestinationBytes = 0L
         var completedFiles = 0
+        var lastVerifiedBytes = 0L
+        val verifier by lazy(LazyThreadSafetyMode.NONE) { PartVerifier() }
 
         try {
             for (manifestFile in files) {
@@ -288,16 +284,20 @@ class SteamDepotDirectoryDownloader(
                 ensureParentDirectory(target)
                 val reusable = isReusableCompleteFile(target, manifestFile, waitIfPaused)
                 val part = File(target.parentFile, "${target.name}$PART_FILE_SUFFIX")
-                val hasResumeData = if (reusable) false else preparePartFile(target, part)
-                val output = if (reusable) {
-                    completedFiles += 1
-                    DepotOutputFile(manifestFile, target, part, reused = true)
+                if (reusable) {
+                    completedFiles++
+                    if (part.exists() && !part.deleteRecursively()) {
+                        throw WorkshopDownloadException("Failed to clear stale partial output: ${part.absolutePath}")
+                    }
                 } else {
-                    DepotOutputFile(manifestFile, target, part, reused = false)
+                    preparePartFile(target, part)
                 }
+                val output = DepotOutputFile(manifestFile, target, part, reusable)
                 outputs += output
 
-                val resumeFile = if (output.reused) null else RandomAccessFile(part, "rw")
+                // Concurrent downloads can leave holes; length is only an upper bound on readable offsets.
+                val resumeLength = if (reusable) 0L else part.length()
+                val resumeFile = if (resumeLength > 0L) RandomAccessFile(part, "r") else null
                 try {
                     for (chunk in manifestFile.chunks.sortedBy(ManifestChunk::offset)) {
                         waitIfPaused()
@@ -306,13 +306,17 @@ class SteamDepotDirectoryDownloader(
                         val group = chunkGroups.getOrPut(chunk.idHex) { DepotChunkGroup(chunk) }
                         requireMatchingChunkDefinition(group.chunk, chunk)
                         val destinationBytes = chunk.uncompressedLength.toLong()
-                        if (output.reused ||
-                            (hasResumeData && resumeFile != null && validateChunkAtOffset(resumeFile, chunk))
-                        ) {
-                            completedDestinationBytes = saturatingAddDownloadBytes(
-                                completedDestinationBytes,
-                                destinationBytes,
-                            )
+                        if (reusable || (resumeFile != null && chunk.offset <= resumeLength - destinationBytes &&
+                                verifier.matches(resumeFile, chunk))) {
+                            completedDestinationBytes = saturatingAddDownloadBytes(completedDestinationBytes, destinationBytes)
+                            if (completedDestinationBytes - lastVerifiedBytes >= PARTIAL_SYNC_THRESHOLD_BYTES) {
+                                lastVerifiedBytes = completedDestinationBytes
+                                emitProgress(SteamDepotDirectoryDownloadProgress(
+                                    phase = "verify", currentFile = manifestFile.path,
+                                    writtenBytes = completedDestinationBytes.coerceAtMost(totalBytes), totalBytes = totalBytes,
+                                    completedFiles = completedFiles, totalFiles = files.size,
+                                ))
+                            }
                         } else {
                             group.destinations += DepotChunkDestination(output, chunk.offset)
                             group.pendingProgressBytes = saturatingAddDownloadBytes(
@@ -366,18 +370,7 @@ class SteamDepotDirectoryDownloader(
                         fetch = { plan ->
                             waitIfPaused()
                             try {
-                                downloadChunkWithRetries(
-                                    appId = appId,
-                                    depotId = depotId,
-                                    depotKey = depotKey,
-                                    contentServers = contentServers,
-                                    proxyServer = proxyServer,
-                                    contentClient = contentClient,
-                                    cdnTransport = cdnTransport,
-                                    cdnAuthTokenCache = cdnAuthTokenCache,
-                                    chunk = plan.chunk,
-                                    waitIfPaused = waitIfPaused,
-                                )
+                                fetchChunk(plan.chunk)
                             } catch (error: Throwable) {
                                 rethrowCancellation(error)
                                 throw WorkshopDownloadException(
@@ -500,12 +493,12 @@ class SteamDepotDirectoryDownloader(
         if (contentServers.isEmpty()) {
             throw WorkshopDownloadException("No distinct Steam CDN server is available")
         }
-        val weightedOffset = (chunk.idHex.hashCode() and Int.MAX_VALUE) % contentServers.size
-        val servers = distinctPhysicalServers(rotateServers(contentServers, weightedOffset))
+        val servers = distinctPhysicalServers(contentServers)
         for (attempt in 1..MAX_CHUNK_DOWNLOAD_ATTEMPTS) {
             currentCoroutineContext().ensureActive()
             waitIfPaused()
-            for (server in rotateServers(servers, attempt - 1).take(MAX_CHUNK_SERVER_CANDIDATES)) {
+            val attemptServers = cdnTransport.rankServers(servers)
+            for (server in attemptServers.take(MAX_CHUNK_SERVER_CANDIDATES)) {
                 currentCoroutineContext().ensureActive()
                 waitIfPaused()
                 try {
@@ -589,7 +582,7 @@ class SteamDepotDirectoryDownloader(
         manifestFile: ManifestFile,
         waitIfPaused: suspend () -> Unit,
     ): Boolean {
-        if (!target.isFile || target.length() != manifestFile.size) return false
+        if (!target.isFile || target.length() != manifestFile.size || manifestFile.shaContent.isEmpty()) return false
         return WorkshopFileIntegrityVerifier.assessCancellable(
             target,
             manifestFile,
@@ -597,19 +590,35 @@ class SteamDepotDirectoryDownloader(
         ) is AssembledFileValidation.Verified
     }
 
-    private fun preparePartFile(target: File, part: File): Boolean {
+    private fun preparePartFile(target: File, part: File) {
         if (part.isDirectory && !part.deleteRecursively()) {
             throw WorkshopDownloadException("Failed to replace invalid partial directory: ${part.absolutePath}")
         }
-        if (target.exists()) {
-            if (target.isFile && !part.exists() && target.renameTo(part)) {
-                return part.length() > 0L
-            }
-            if (!target.deleteRecursively()) {
-                throw WorkshopDownloadException("Failed to clear incomplete output: ${target.absolutePath}")
-            }
+        if (!target.exists()) return
+        // A cancelled install may have patched only a few chunks of an otherwise complete file.
+        if (target.isFile && part.length() == 0L) {
+            if (!target.renameTo(part)) throw WorkshopDownloadException("Failed to recover output: ${target.absolutePath}")
+        } else if (!target.deleteRecursively()) {
+            throw WorkshopDownloadException("Failed to clear incomplete output: ${target.absolutePath}")
         }
-        return part.isFile && part.length() > 0L
+    }
+
+    private class PartVerifier {
+        private val buffer = ByteArray(64 * 1024)
+        private val checksum = Adler32()
+
+        fun matches(file: RandomAccessFile, chunk: ManifestChunk): Boolean {
+            checksum.reset()
+            file.seek(chunk.offset)
+            var remaining = chunk.uncompressedLength
+            while (remaining > 0) {
+                val count = file.read(buffer, 0, minOf(buffer.size, remaining))
+                if (count < 0) return false
+                checksum.update(buffer, 0, count)
+                remaining -= count
+            }
+            return checksum.steamValue(chunk.uncompressedLength.toLong()) == chunk.checksum
+        }
     }
 
     private fun validateChunkRange(manifestFile: ManifestFile, chunk: ManifestChunk) {
@@ -631,18 +640,6 @@ class SteamDepotDirectoryDownloader(
             expected.uncompressedLength != actual.uncompressedLength
         ) {
             throw WorkshopDownloadException("Conflicting depot metadata for chunk ${actual.idHex}")
-        }
-    }
-
-    private fun validateChunkAtOffset(output: RandomAccessFile, chunk: ManifestChunk): Boolean {
-        if (chunk.offset > output.length() - chunk.uncompressedLength.toLong()) return false
-        val bytes = ByteArray(chunk.uncompressedLength)
-        return try {
-            output.seek(chunk.offset)
-            output.readFully(bytes)
-            steamAdler32(bytes) == chunk.checksum
-        } catch (_: IOException) {
-            false
         }
     }
 
@@ -713,6 +710,8 @@ class SteamDepotDirectoryDownloader(
     ) {
         private val openFiles = LinkedHashMap<File, RandomAccessFile>(maxOpenFiles, 0.75f, true)
 
+        private var unsyncedBytes = 0L
+
         fun write(destination: DepotChunkDestination, payload: ByteArray) {
             val target = destination.output.part
             val output = openFiles[target] ?: RandomAccessFile(target, "rw").also { opened ->
@@ -721,21 +720,24 @@ class SteamDepotDirectoryDownloader(
             }
             output.seek(destination.offset)
             output.write(payload)
+            unsyncedBytes += payload.size
+            if (unsyncedBytes >= PARTIAL_SYNC_THRESHOLD_BYTES) {
+                syncOpenFiles()
+            }
         }
 
         fun syncAndClose() {
             var firstError: IOException? = null
+            try {
+                syncOpenFiles()
+            } catch (error: IOException) {
+                firstError = error
+            }
             for (output in openFiles.values) {
                 try {
-                    output.fd.sync()
+                    output.close()
                 } catch (error: IOException) {
                     if (firstError == null) firstError = error
-                } finally {
-                    try {
-                        output.close()
-                    } catch (error: IOException) {
-                        if (firstError == null) firstError = error
-                    }
                 }
             }
             openFiles.clear()
@@ -743,8 +745,17 @@ class SteamDepotDirectoryDownloader(
         }
 
         fun closeQuietly() {
-            openFiles.values.forEach { output -> runCatching { output.close() } }
+            openFiles.values.forEach { output ->
+                runCatching { output.fd.sync() }
+                runCatching { output.close() }
+            }
             openFiles.clear()
+            unsyncedBytes = 0L
+        }
+
+        private fun syncOpenFiles() {
+            openFiles.values.forEach { output -> output.fd.sync() }
+            unsyncedBytes = 0L
         }
 
         private fun evictIfNeeded() {
@@ -775,11 +786,6 @@ class SteamDepotDirectoryDownloader(
             zip.closeEntry()
             return output.toByteArray()
         }
-    }
-
-    private fun rotateServers(servers: List<CdnServer>, offset: Int): List<CdnServer> {
-        if (servers.isEmpty()) return emptyList()
-        return List(servers.size) { index -> servers[(index + offset) % servers.size] }
     }
 
     private fun resolveSafeOutputFile(root: File, rawPath: String): File {
@@ -840,5 +846,6 @@ class SteamDepotDirectoryDownloader(
         private const val MIN_CHUNK_MEMORY_BUDGET_BYTES = 16L * 1024L * 1024L
         private const val MAX_CHUNK_MEMORY_BUDGET_BYTES = 64L * 1024L * 1024L
         private const val PART_FILE_SUFFIX = ".steam.part"
+        private const val PARTIAL_SYNC_THRESHOLD_BYTES = 16L * 1024L * 1024L
     }
 }

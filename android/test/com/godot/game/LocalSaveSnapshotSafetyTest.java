@@ -21,7 +21,7 @@ import java.util.zip.ZipOutputStream;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(manifest = Config.NONE, sdk = 35)
+@Config(manifest = Config.NONE, sdk = 35, shadows = AndroidLinuxTestShadow.class)
 public class LocalSaveSnapshotSafetyTest {
 	private LocalSaveSnapshotManager manager;
 	private File account;
@@ -115,12 +115,7 @@ public class LocalSaveSnapshotSafetyTest {
 		};
 		Files.createDirectories(staging.toPath());
 		File rollback = new File(snapshots, "fault-rollback");
-		java.lang.reflect.Method commit = LocalSaveSnapshotManager.class.getDeclaredMethod(
-			"installRestoredSaves", File.class, File.class, File.class);
-		commit.setAccessible(true);
-		java.lang.reflect.InvocationTargetException error = assertThrows(java.lang.reflect.InvocationTargetException.class,
-			() -> commit.invoke(null, staging, account, rollback));
-		assertTrue(error.getCause() instanceof IOException);
+		assertThrows(IOException.class, () -> LocalSaveSnapshotManager.installRestoredSaves(staging, account, rollback));
 		assertEquals("current-progress", new String(Files.readAllBytes(save.toPath()), StandardCharsets.UTF_8));
 		assertFalse(rollback.exists());
 	}

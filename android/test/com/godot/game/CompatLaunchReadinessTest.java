@@ -8,6 +8,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
+import com.godot.game.steam.auth.SteamAuthPreferencesShadow;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
@@ -115,15 +117,87 @@ public class CompatLaunchReadinessTest {
 		File root = settings.getModsRootDir();
 		prep.prepareForLaunch();
 		Intent game = prep.preparedIntent(new Intent(context, GodotApp.class));
-		assertNull(host.takePreparedRoot(new Intent().putExtra("launch_prepared", true)));
-		assertEquals(root, host.takePreparedRoot(game));
-		assertNull(host.takePreparedRoot(game));
+		assertNull(host.takePreparedLaunch(new Intent().putExtra("launch_prepared", true)));
+		assertEquals(root, host.takePreparedLaunch(game).modsRoot());
+		assertNull(host.takePreparedLaunch(game));
 
 		prep.prepareForLaunch();
 		Intent previousProfile = prep.preparedIntent(new Intent(context, GodotApp.class));
 		profiles.createProfile("fixture-payload", "Other", "global", "global", "fixture-working", "", LaunchProfileManager.COMPAT_SELECTION_MANUAL, true);
 		assertEquals(root, settings.getModsRootDir());
-		assertNull(host.takePreparedRoot(previousProfile));
+		assertNull(host.takePreparedLaunch(previousProfile));
+	}
+
+	@Test public void steamOnAnotherProfileDoesNotBlockLocalPreparationWithTheSameModsAndSaves() throws Exception {
+		String local = profiles.getSelectedProfileId();
+		String steam = profiles.createProfile("fixture-payload", "Steam", "global", "global", "fixture-working", "",
+			LaunchProfileManager.COMPAT_SELECTION_MANUAL, true).id;
+		ExtraSettingsPreferences.setBionicSteamId(context, steam, "12345");
+		profiles.selectProfile(local);
+		GameLaunchPreparationManager prep = new GameLaunchPreparationManager(context);
+		prep.prepareForLaunch();
+		Intent intent = prep.preparedIntent(new Intent(context, GodotApp.class));
+		assertNull(prep.takePreparedLaunch(intent).steamId());
+		profiles.selectProfile(steam);
+		assertEquals(R.string.bionic_steam_need_compat, assertThrows(BionicSteamMode.Failure.class, prep::prepareForLaunch).reason);
+	}
+
+	@Test public void localTicketCannotStartSteamAfterModeChanged() throws Exception {
+		GameLaunchPreparationManager preparation = new GameLaunchPreparationManager(context);
+		preparation.prepareForLaunch();
+		Intent local = preparation.preparedIntent(new Intent(context, GodotApp.class));
+		try {
+			ExtraSettingsPreferences.setBionicSteamId(context, profiles.getSelectedProfileId(), "12345");
+			assertNull(new GameLaunchPreparationManager(context).takePreparedLaunch(local));
+		} finally {
+			ExtraSettingsPreferences.setBionicSteamId(context, profiles.getSelectedProfileId(), null);
+		}
+	}
+
+	@Test
+	@Config(shadows = {AndroidLinuxTestShadow.class, SteamAuthPreferencesShadow.class}, instrumentedPackages = "com.godot.game.steam.auth")
+	public void steamRequiresEnabledMatchingFullPackAndIntegerRootCapabilityBeforeLogin() throws Exception {
+		GameLaunchPreparationManager preparation = new GameLaunchPreparationManager(context);
+		ExtraSettingsPreferences.setBionicSteamId(context, profiles.getSelectedProfileId(), "12345");
+		try {
+			assertEquals(R.string.bionic_steam_need_compat,
+				assertThrows(BionicSteamMode.Failure.class, preparation::verifyPreparedFiles).reason);
+			File manifest = new File(selectedPack, "compat_manifest.json");
+			JSONObject target = new JSONObject().put("target_id", "fixture").put("version", "fixture-version")
+				.put("bionic_steam_api", 1);
+			JSONObject family = new JSONObject().put("pack_id", "fixture-selected").put("schema", 2)
+				.put("compat_version", "fixture-2").put("targets", new JSONArray().put(target));
+			put(manifest, family.toString());
+			put(new File(selectedPack, "variants/fixture/STS2Mobile.dll"), "fixture");
+			put(new File(selectedPack, "variants/fixture/port_compat.pck"), "GDPCfixture");
+			packs.selectPack("fixture-selected", "fixture", LaunchProfileManager.COMPAT_SELECTION_MANUAL);
+			for (Object bad : new Object[] {null, true, "1", 0, 2}) {
+				put(manifest, family.put("bionic_steam_api", bad).toString());
+				assertEquals(R.string.bionic_steam_need_compat,
+					assertThrows(BionicSteamMode.Failure.class, preparation::verifyPreparedFiles).reason);
+			}
+			family.put("bionic_steam_api", 1).put("pack_kind", "offline-bootstrap");
+			put(manifest, family.toString());
+			assertEquals(R.string.bionic_steam_need_compat,
+				assertThrows(BionicSteamMode.Failure.class, preparation::verifyPreparedFiles).reason);
+			family.remove("pack_kind");
+			target.put("version", "incompatible-version");
+			put(manifest, family.toString());
+			assertEquals(R.string.bionic_steam_need_compat,
+				assertThrows(BionicSteamMode.Failure.class, preparation::verifyPreparedFiles).reason);
+			target.put("version", "fixture-version");
+			put(manifest, family.toString());
+			settings.saveSetting(json -> json.put(ExtraSettingsRepository.KEY_ANDROID_COMPAT_PACK_ENABLED, false));
+			assertEquals(R.string.bionic_steam_need_compat,
+				assertThrows(BionicSteamMode.Failure.class, preparation::verifyPreparedFiles).reason);
+			assertEquals("old-compat", text(stagedDll));
+			settings.saveSetting(json -> json.put(ExtraSettingsRepository.KEY_ANDROID_COMPAT_PACK_ENABLED, true));
+			assertEquals(R.string.bionic_steam_need_login,
+				assertThrows(BionicSteamMode.Failure.class, preparation::prepareForLaunch).reason);
+			assertThrows(IllegalStateException.class, () -> preparation.preparedIntent(new Intent()));
+		} finally {
+			ExtraSettingsPreferences.setBionicSteamId(context, profiles.getSelectedProfileId(), null);
+		}
 	}
 
 	@Test public void explicitDisabledCompatibilityStillRemovesBothStagedArtifacts() throws Exception {
@@ -135,6 +209,27 @@ public class CompatLaunchReadinessTest {
 		assertEquals("already-prepared-game", text(new File(stagedDll.getParentFile(), "sts2.dll")));
 	}
 
+	@Test public void republishingLeavesAlreadyOpenedGameCompatBclAndOverlayIntact() throws Exception {
+		File game = new File(stagedDll.getParentFile(), "sts2.dll");
+		File bcl = new File(stagedDll.getParentFile(), "GodotSharp.dll");
+		put(bcl, "prior-bridge");
+		try (var oldGame = Files.newInputStream(game.toPath());
+			 var oldCompat = Files.newInputStream(stagedDll.toPath());
+			 var oldBridge = Files.newInputStream(bcl.toPath());
+			 var oldOverlay = Files.newInputStream(stagedOverlay.toPath())) {
+			new GameLaunchPreparationManager(context).prepareAssembliesAndOverlay();
+			assertEquals("synthetic-game-assembly", text(game));
+			assertEquals("synthetic-compat", text(stagedDll));
+			assertEquals("GDPCsynthetic-overlay", text(stagedOverlay));
+			try (var packaged = context.getAssets().open("dotnet_bcl/GodotSharp.dll")) {
+				assertArrayEquals(packaged.readAllBytes(), Files.readAllBytes(bcl.toPath()));
+			}
+			assertEquals("already-prepared-game", new String(oldGame.readAllBytes(), StandardCharsets.UTF_8));
+			assertEquals("old-compat", new String(oldCompat.readAllBytes(), StandardCharsets.UTF_8));
+			assertEquals("prior-bridge", new String(oldBridge.readAllBytes(), StandardCharsets.UTF_8));
+			assertEquals("old-overlay", new String(oldOverlay.readAllBytes(), StandardCharsets.UTF_8));
+		}
+	}
 	@Test public void sameVersionPreparationRepairsRuntimeWithoutReplacingOtherCachedBcl() throws Exception {
 		byte[] packaged;
 		try (java.io.InputStream input = context.getAssets().open("dotnet_bcl/MonoMod.Utils.dll")) {

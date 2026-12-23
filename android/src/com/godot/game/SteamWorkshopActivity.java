@@ -19,10 +19,18 @@ import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
 import android.text.InputType;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.format.Formatter;
+import android.text.style.ForegroundColorSpan;
+import android.util.Log;
 import android.util.LruCache;
 import android.view.Gravity;
+import android.view.Menu;
+import android.view.MenuItem;
+import android.view.MotionEvent;
+import android.view.SubMenu;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
@@ -36,7 +44,10 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.PopupMenu;
+import androidx.core.view.OneShotPreDrawListener;
 import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.AsyncListDiffer;
 import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.RecyclerView;
@@ -44,6 +55,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import com.godot.game.WorkshopDownloads.WorkshopInstallState;
 import com.godot.game.steam.auth.SteamAuthStore;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.card.MaterialCardView;
@@ -64,14 +76,14 @@ import java.util.concurrent.Executors;
 import java.text.DateFormat;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -85,6 +97,8 @@ import top.apricityx.workshop.workshop.SpireSupplyStationClient;
 import top.apricityx.workshop.workshop.DownloadFailureMessagesKt;
 
 public class SteamWorkshopActivity extends AppCompatActivity {
+	static final String EXTRA_PUBLISHED_FILE_ID = "workshop.published_file_id";
+	static final String EXTRA_SHOW_DOWNLOADS = "workshop.show_downloads";
 	private static final String WORKSHOP_WEB_URL = "https://steamcommunity.com/app/2868840/workshop/";
 	private static final long AUTO_UPDATE_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L;
 	private static final int SCREEN_LIST = 0;
@@ -92,9 +106,8 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private static final int SCREEN_DOWNLOADS = 2;
 	private static final int SCREEN_SETTINGS = 3;
 	private static final int WORKSHOP_PAGE_SIZE = 30;
-	private static final long DOWNLOAD_PROGRESS_DRAIN_INTERVAL_MS = 100L;
 	private static final long DOWNLOAD_UI_REFRESH_INTERVAL_MS = 300L;
-	private static final int MAX_CONCURRENT_DOWNLOADS = 5;
+	private static final int WORKSHOP_NOTIFICATION_PERMISSION = 4302;
 	private static final Pattern WORKSHOP_ID_QUERY_PATTERN = Pattern.compile("(?i)(?:id|publishedfileid)(?:=|%3d)(\\d{1,20})");
 	private static final Pattern WORKSHOP_URL_NUMBER_PATTERN = Pattern.compile("\\b(\\d{5,20})\\b");
 
@@ -107,6 +120,8 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private LinearLayout drawer;
 	private boolean drawerOpen;
 	private RecyclerView searchList;
+	private MaterialButton previewNotice;
+	private boolean previewTouched;
 	private TextView workshopListTitle;
 	private MaterialButton workshopListSearchButton;
 	private WorkshopListAdapter searchAdapter;
@@ -114,6 +129,20 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private LinearLayout detailActions;
 	private RecyclerView downloadsList;
 	private DownloadedLibraryAdapter downloadsAdapter;
+	private final WorkshopDownloads downloads = new WorkshopDownloads();
+	private LinearLayout downloadsBar;
+	private LinearLayout selectionBar;
+	private TextView selectionCount;
+	private MaterialButton downloadSelected;
+	private MaterialButton deleteSelected;
+	private TextView downloadsTitle;
+	private int detailReturnScreen = SCREEN_LIST;
+	private String detailRecordKey;
+	private boolean openedFromMods;
+	private long authorId;
+	private long requestedAuthor;
+	private String authorLabel = "";
+	private Set<String> blockedTags = Collections.emptySet();
 	private LinearLayout settingsContainer;
 	private LinearLayout drawerContent;
 	private TextInputEditText searchInput;
@@ -126,10 +155,10 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private TextView settingsBranchValue;
 	private ProgressBar progressBar;
 	private final Handler mainHandler = new Handler(Looper.getMainLooper());
-	private final Map<String, DownloadTask> downloadTasks = new LinkedHashMap<>();
+	private WorkshopTransfers transfers;
+	private Map<String, DownloadTask> downloadTasks = new LinkedHashMap<>();
 	private final Map<String, List<DownloadProgressBinding>> downloadProgressBindings = new LinkedHashMap<>();
-	private final ConcurrentHashMap<String, SteamWorkshopDownloader.Progress> pendingProgressUpdates = new ConcurrentHashMap<>();
-	private final AtomicBoolean progressDrainPosted = new AtomicBoolean(false);
+	private boolean requestedTransferNotifications;
 	private final ExecutorService libraryExecutor = Executors.newSingleThreadExecutor(runnable -> {
 		Thread thread = new Thread(() -> {
 			Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
@@ -168,14 +197,11 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private boolean reloadSubscriptions;
 	private String subscriptionsAccountKey = "";
 	private String observedSteamAccountKey = "";
-	private final ArrayList<PendingDownload> pendingDownloadQueue = new ArrayList<>();
-	private final ArrayDeque<PendingImport> pendingImportQueue = new ArrayDeque<>();
-	private static final ExecutorService MOD_IMPORT_EXECUTOR = Executors.newSingleThreadExecutor(runnable -> new Thread(runnable, "sts2-workshop-mod-import"));
-	private PendingImport activeImport;
-	private boolean importCommitRunning;
+	private ArrayList<PendingDownload> pendingDownloadQueue = new ArrayList<>();
+	static final ExecutorService MOD_IMPORT_EXECUTOR = Executors.newSingleThreadExecutor(runnable -> new Thread(runnable, "sts2-workshop-mod-import"));
+	private PendingDownload choosingBranch;
 	private androidx.appcompat.app.AlertDialog modImportDialog;
 	private boolean busy;
-	private boolean importBusy;
 	private boolean loadingMoreResults;
 	private boolean hasMoreResults = true;
 	private boolean autoUpdateCheckStarted;
@@ -196,8 +222,74 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		// The public catalog has no dependency on the MOD store or the selected profile.
 		catalog = new SteamWorkshopCatalog(this);
 		imageLoader = new WorkshopImageLoader(this);
+		currentSortOption = SteamWorkshopPreferences.choice(this, "browse_sort", currentSortOption);
+		currentTimeWindow = SteamWorkshopPreferences.choice(this, "browse_time", currentTimeWindow);
+		blockedTags = SteamWorkshopPreferences.blockedTags(this);
+		downloads.restore(this);
 		setContentView(buildContent());
-		requestFirstPage("", false);
+		if (savedInstanceState != null) {
+			downloads.query = savedInstanceState.getString("downloads_query", "");
+			downloads.filter = (WorkshopDownloads.Filter) savedInstanceState.getSerializable("downloads_filter");
+			if (downloads.filter == null) downloads.filter = WorkshopDownloads.Filter.ALL;
+			authorId = savedInstanceState.getLong("author_id");
+			authorLabel = savedInstanceState.getString("author_label", "");
+			currentQuery = savedInstanceState.getString("public_query", "");
+			if (savedInstanceState.getBoolean(EXTRA_SHOW_DOWNLOADS)) showDownloads();
+			String itemId = savedInstanceState.getString(EXTRA_PUBLISHED_FILE_ID);
+			if (isValidWorkshopPublishedFileId(itemId)) {
+				openedFromMods = savedInstanceState.getBoolean("from_mods");
+				detailRecordKey = savedInstanceState.getString("detail_record");
+				pendingDetail = workshopItemShell(itemId);
+			}
+		} else {
+			routeWorkshopIntent(getIntent());
+		}
+		if (!openedFromMods) requestFirstPage(currentQuery, false);
+		SteamWorkshopRouteWarmup.INSTANCE.start(getApplicationContext());
+	}
+
+	@Override protected void onSaveInstanceState(Bundle out) {
+		super.onSaveInstanceState(out);
+		out.putString("downloads_query", downloads.query);
+		out.putSerializable("downloads_filter", downloads.filter);
+		boolean inDetail = Integer.valueOf(SCREEN_DETAIL).equals(screenHost.getTag());
+		out.putBoolean(EXTRA_SHOW_DOWNLOADS, libraryVisible || inDetail && detailReturnScreen == SCREEN_DOWNLOADS);
+		if (!showingSubscriptions) {
+			out.putString("public_query", currentQuery);
+			out.putLong("author_id", authorId);
+			out.putString("author_label", authorLabel);
+			if (inDetail && detailContainer.getTag() instanceof SteamWorkshopCatalog.Item item) {
+				out.putString(EXTRA_PUBLISHED_FILE_ID, item.getPublishedFileId());
+				out.putBoolean("from_mods", openedFromMods);
+				out.putString("detail_record", detailRecordKey);
+			}
+		}
+	}
+
+	@Override protected void onNewIntent(Intent intent) {
+		super.onNewIntent(intent);
+		setIntent(intent);
+		routeWorkshopIntent(intent);
+	}
+
+	private void routeWorkshopIntent(Intent intent) {
+		if (intent == null) return;
+		if (drawerOpen) toggleDrawer(false);
+		if (intent.getBooleanExtra(EXTRA_SHOW_DOWNLOADS, false)) {
+			if (openedFromMods) requestFirstPage("", false);
+			openedFromMods = false;
+			intent.removeExtra(EXTRA_SHOW_DOWNLOADS);
+			showDownloads();
+		} else {
+			String id = intent.getStringExtra(EXTRA_PUBLISHED_FILE_ID);
+			if (isValidWorkshopPublishedFileId(id)) {
+				openedFromMods = true;
+				detailRecordKey = null;
+				intent.removeExtra(EXTRA_PUBLISHED_FILE_ID);
+				if (resumed) openWorkshopItemById(id);
+				else pendingDetail = workshopItemShell(id);
+			}
+		}
 	}
 
 	@Override
@@ -224,7 +316,11 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		resumed = false;
 		if (!showingSubscriptions && (loadingFirstPage || loadingMoreResults)) {
 			listGeneration++;
-			resumePublicPage = loadingFirstPage;
+			resumePublicPage = loadingFirstPage && lastSearchResult == null;
+			if (lastSearchResult != null) {
+				if (previewNotice.getVisibility() == View.VISIBLE) offerPreviewRefresh();
+				searchAdapter.notifyDataSetChanged(); // Rebind retained controls to the new generation.
+			}
 			loadingFirstPage = false;
 			loadingMoreResults = false;
 			updateLoadMoreView();
@@ -247,9 +343,13 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			localActionDialog.dismiss();
 			localActionDialog = null;
 		}
+		if (choosingBranch != null) {
+			pendingDownloadQueue.add(0, choosingBranch);
+			choosingBranch = null;
+		}
 		branchDialogActive = false;
 		downloadTasks.values().removeIf(task -> !task.downloadStarted);
-		suspendUncommittedImport();
+		detachTransfers();
 	}
 
 	private void checkLocalReadiness() {
@@ -329,13 +429,17 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		snapshot.automaticBranch = inferAutomaticWorkshopBranch();
 		for (SteamWorkshopLibrary.Entry entry : snapshot.entries) {
 			if (generation != libraryGeneration.get()) return null;
-			SteamWorkshopLibrary.Entry previous = snapshot.byId.get(entry.publishedFileId);
-			if (previous == null || prefersEntry(entry, previous, snapshot.currentScope)) {
-				snapshot.byId.put(entry.publishedFileId, entry);
-			}
 			snapshot.oldestCheckAtMs = Math.min(snapshot.oldestCheckAtMs, entry.lastCheckedAtMs);
 			List<ExtraSettingsRepository.ModEntry> installed = findInstalledModsForWorkshop(entry, snapshot.currentScope);
+			snapshot.byKey.put(entry.key(), entry);
+			SteamWorkshopLibrary.Entry previous = snapshot.byId.get(entry.publishedFileId);
+			// The catalog has no branch. Prefer a usable install over a newer missing record.
+			if (previous == null || (snapshot.installedMods(previous).isEmpty() && (!installed.isEmpty()
+				|| snapshot.currentScope.key.equals(entry.scopeKey) && !snapshot.currentScope.key.equals(previous.scopeKey)))) {
+				snapshot.byId.put(entry.publishedFileId, entry);
+			}
 			snapshot.installed.put(entry.key(), installed);
+			snapshot.searchText.put(entry.key(), WorkshopDownloads.searchText(entry));
 			snapshot.installStates.put(entry.key(), resolveInstallState(entry, installed, snapshot.currentScope));
 		}
 		return snapshot;
@@ -353,20 +457,26 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			return;
 		}
 		if (librarySnapshot.currentScope != null && !sameScope(librarySnapshot.currentScope, snapshot.currentScope)) {
-			pendingDownloadQueue.clear(); // These requests were made for a different MOD root.
+			downloads.endSelection();
 			autoUpdateCheckStarted = false;
 		}
 		librarySnapshot = snapshot;
+		downloads.replace(snapshot.entries, snapshot.installStates, snapshot.searchText);
 		libraryReady = true;
+		transfers = WorkshopTransfers.get(this);
+		downloadTasks = transfers.tasks;
+		pendingDownloadQueue = transfers.queue;
+		transfers.attach(this, snapshot.currentScope);
 		refreshLocalControls();
 		maybeAutoCheckTrackedUpdates();
-		startNextImport();
-		if (!pendingDownloadQueue.isEmpty()) pumpDownloadQueue();
 	}
 
 	private void refreshLocalControls() {
 		checkUpdatesButton.setEnabled(libraryReady);
-		if (!libraryReady) downloadsAdapter.submitRows(null); // Drop the previous scope, including any pending diff.
+		if (!libraryReady) {
+			downloads.endSelection();
+			downloadsAdapter.submitRows(null); // Drop the previous scope, including any pending diff.
+		}
 		markDownloadUiStructureChanged();
 		refreshDownloadUi();
 		if (Integer.valueOf(SCREEN_SETTINGS).equals(screenHost.getTag())) {
@@ -379,7 +489,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		return libraryReady && session == localSession && !isUiUnavailable();
 	}
 
-	private static boolean sameScope(SteamWorkshopLibrary.Scope first, SteamWorkshopLibrary.Scope second) {
+	static boolean sameScope(SteamWorkshopLibrary.Scope first, SteamWorkshopLibrary.Scope second) {
 		return first.key.equals(second.key) && first.rootDir.equals(second.rootDir);
 	}
 
@@ -394,8 +504,10 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		String automaticBranch = "";
 		long oldestCheckAtMs = Long.MAX_VALUE;
 		final Map<String, SteamWorkshopLibrary.Entry> byId = new LinkedHashMap<>();
+		final Map<String, SteamWorkshopLibrary.Entry> byKey = new HashMap<>();
 		final Map<String, List<ExtraSettingsRepository.ModEntry>> installed = new LinkedHashMap<>();
 		final Map<String, WorkshopInstallState> installStates = new LinkedHashMap<>();
+		final Map<String, String> searchText = new LinkedHashMap<>();
 		List<ExtraSettingsRepository.ModEntry> installedMods(SteamWorkshopLibrary.Entry entry) {
 			return entry == null ? Collections.emptyList() : installed.getOrDefault(entry.key(), Collections.emptyList());
 		}
@@ -404,37 +516,30 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		}
 	}
 
-	private enum WorkshopInstallState {
-		INSTALLED,
-		MISSING,
-		OTHER_SCOPE,
-		INVALID_MANIFEST,
-		UNRESOLVED
-	}
-
-	private boolean prefersEntry(SteamWorkshopLibrary.Entry candidate, SteamWorkshopLibrary.Entry current, SteamWorkshopLibrary.Scope scope) {
-		if (candidate == null || current == null || scope == null) return false;
-		return scope.key.equals(candidate.scopeKey) && !scope.key.equals(current.scopeKey);
-	}
-
 	private WorkshopInstallState resolveInstallState(SteamWorkshopLibrary.Entry entry, List<ExtraSettingsRepository.ModEntry> installed, SteamWorkshopLibrary.Scope currentScope) {
 		if (entry == null || currentScope == null) return WorkshopInstallState.UNRESOLVED;
 		if (!entryBelongsToScope(entry, currentScope)) return WorkshopInstallState.OTHER_SCOPE;
 		File installRoot = resolveInstallRoot(entry, currentScope);
 		if (installed != null && !installed.isEmpty()) return WorkshopInstallState.INSTALLED;
-		if (installRoot == null || !installRoot.isDirectory()) return WorkshopInstallState.MISSING;
-		return WorkshopInstallState.INVALID_MANIFEST;
+		if (installRoot == null || !isValidWorkshopPublishedFileId(entry.publishedFileId) || !installRoot.getName().equals(entry.publishedFileId)
+			|| !installRoot.equals(firstInstalledRoot(entry.installedRootPath)) || entry.installedRootPath.contains("\n")) return WorkshopInstallState.UNRESOLVED;
+		try {
+			int mode = ModInstallStore.modeNoFollow(installRoot);
+			if (mode == 0) return WorkshopInstallState.MISSING;
+			if (!android.system.OsConstants.S_ISDIR(mode)) return WorkshopInstallState.UNRESOLVED;
+			String[] children = installRoot.list();
+			if (children == null) return WorkshopInstallState.UNRESOLVED;
+			return children.length == 0 ? WorkshopInstallState.MISSING : WorkshopInstallState.INVALID_MANIFEST;
+		} catch (IOException inaccessible) {
+			return WorkshopInstallState.UNRESOLVED;
+		}
 	}
 
 	@Override
 	protected void onDestroy() {
 		destroyed = true;
 		if (cancelReadiness != null) cancelReadiness.run();
-		for (DownloadTask task : downloadTasks.values()) task.cancel();
-		if (modImportDialog != null) modImportDialog.dismiss();
-		for (PendingImport pending : pendingImportQueue) discardWorkshopImport(pending.prepared);
-		pendingImportQueue.clear();
-		if (activeImport != null && !importCommitRunning) discardWorkshopImport(activeImport.prepared);
+		detachTransfers();
 		listGeneration++;
 		libraryGeneration.incrementAndGet();
 		libraryExecutor.shutdown(); // Don't interrupt an index migration already in progress.
@@ -453,6 +558,23 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			return;
 		}
 		Object tag = screenHost == null ? null : screenHost.getTag();
+		if (libraryVisible && downloads.selecting) {
+			downloads.endSelection();
+			renderDownloads();
+			return;
+		}
+		if (Integer.valueOf(SCREEN_DETAIL).equals(tag) && detailReturnScreen == SCREEN_DOWNLOADS) {
+			showDownloads();
+			return;
+		}
+		if (Integer.valueOf(SCREEN_DETAIL).equals(tag) && openedFromMods) {
+			finish();
+			return;
+		}
+		if (Integer.valueOf(SCREEN_LIST).equals(tag) && authorId != 0) {
+			loadWorkshopList("", false);
+			return;
+		}
 		if (tag instanceof Integer && ((Integer) tag) != SCREEN_LIST) {
 			showScreen(SCREEN_LIST);
 			return;
@@ -507,8 +629,11 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		progressWrap.setGravity(Gravity.CENTER);
 		progressWrap.addView(progressBar, new LinearLayout.LayoutParams(ExtraSettingsUi.dp(this, 36), ExtraSettingsUi.dp(this, 36)));
 		screen.addView(progressWrap, fullWidthTopMargin(8));
+		previewNotice = ExtraSettingsUi.textButton(this, "", R.drawable.ic_sync_24);
+		previewNotice.setMinHeight(ExtraSettingsUi.dp(this, 48));
+		previewNotice.setVisibility(View.GONE);
+		progressWrap.addView(previewNotice);
 		searchList = new RecyclerView(this);
-		searchList.setLayoutManager(new LinearLayoutManager(this));
 		searchList.setItemAnimator(null);
 		searchList.setClipToPadding(false);
 		int padding = ExtraSettingsUi.pageHorizontalPadding(this);
@@ -516,6 +641,13 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		SystemBarInsetsHelper.applySystemBarPadding(searchList, false, true, true, true);
 		searchAdapter = new WorkshopListAdapter();
 		searchList.setAdapter(searchAdapter);
+		configureGrid(searchList, "browse");
+		searchList.addOnItemTouchListener(new RecyclerView.SimpleOnItemTouchListener() {
+			@Override public boolean onInterceptTouchEvent(RecyclerView view, MotionEvent event) {
+				if (event.getActionMasked() == MotionEvent.ACTION_DOWN) previewTouched = true;
+				return false;
+			}
+		});
 		searchList.addOnScrollListener(new RecyclerView.OnScrollListener() {
 			@Override public void onScrolled(RecyclerView view, int dx, int dy) { maybeLoadMoreSearchResults(); }
 		});
@@ -526,7 +658,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private View buildDetailScreen() {
 		LinearLayout screen = ExtraSettingsUi.vertical(this);
 		screen.setBackgroundColor(ExtraSettingsUi.COLOR_BACKGROUND);
-		screen.addView(buildAppBar(true, R.string.workshop_detail_title, () -> showScreen(SCREEN_LIST), false));
+		screen.addView(buildAppBar(true, R.string.workshop_detail_title, this::onBackPressed, false));
 		ScrollView scroll = contentScrollView();
 		detailContainer = contentRoot();
 		scroll.addView(detailContainer, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -537,9 +669,8 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private View buildDownloadsScreen() {
 		LinearLayout screen = ExtraSettingsUi.vertical(this);
 		screen.setBackgroundColor(ExtraSettingsUi.COLOR_BACKGROUND);
-		screen.addView(buildAppBar(true, R.string.workshop_downloads_title, () -> showScreen(SCREEN_LIST), false));
+		screen.addView(buildAppBar(true, R.string.workshop_downloads_title, this::onBackPressed, false));
 		downloadsList = new RecyclerView(this);
-		downloadsList.setLayoutManager(new LinearLayoutManager(this));
 		downloadsList.setItemAnimator(null);
 		downloadsList.setClipToPadding(false);
 		int padding = ExtraSettingsUi.pageHorizontalPadding(this);
@@ -547,8 +678,48 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		SystemBarInsetsHelper.applySystemBarPadding(downloadsList, false, true, true, true);
 		downloadsAdapter = new DownloadedLibraryAdapter();
 		downloadsList.setAdapter(downloadsAdapter);
+		configureGrid(downloadsList, "downloads");
 		screen.addView(downloadsList, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 		return screen;
+	}
+
+	private void configureGrid(RecyclerView list, String surface) {
+		GridLayoutManager grid = new GridLayoutManager(this, gridColumns(list, surface));
+		grid.setSpanSizeLookup(new GridLayoutManager.SpanSizeLookup() {
+			@Override public int getSpanSize(int position) {
+				int type = list.getAdapter().getItemViewType(position);
+				boolean card = list == searchList ? type == WorkshopListAdapter.ITEM || type == WorkshopListAdapter.TILE
+					: type == DownloadRow.TYPE_ENTRY || type == DownloadRow.TYPE_ACTIVE;
+				return card ? 1 : grid.getSpanCount();
+			}
+		});
+		list.setLayoutManager(grid);
+		list.addItemDecoration(new RecyclerView.ItemDecoration() {
+			@Override public void getItemOffsets(android.graphics.Rect out, View child, RecyclerView parent, RecyclerView.State state) {
+				if (grid.getSpanCount() > 1) out.left = out.right = ExtraSettingsUi.dp(parent.getContext(), 4);
+			}
+		});
+		list.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+			if (r - l != oldR - oldL) list.post(() -> updateGrid(list, surface));
+		});
+	}
+
+	private int gridColumns(RecyclerView list, String surface) {
+		int width = list.getWidth() > 0 ? list.getWidth() : ExtraSettingsUi.dp(this, getResources().getConfiguration().screenWidthDp);
+		return WorkshopLayouts.columns(this, width - list.getPaddingLeft() - list.getPaddingRight(), surface);
+	}
+
+	private void updateGrid(RecyclerView list, String surface) {
+		GridLayoutManager grid = (GridLayoutManager) list.getLayoutManager();
+		int columns = gridColumns(list, surface);
+		if (columns == grid.getSpanCount()) return;
+		grid.setSpanCount(columns);
+		list.invalidateItemDecorations();
+		list.getAdapter().notifyDataSetChanged();
+	}
+
+	private boolean tiled(RecyclerView list) {
+		return ((GridLayoutManager) list.getLayoutManager()).getSpanCount() > 1;
 	}
 
 	private View buildSettingsScreen() {
@@ -599,10 +770,6 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		if (!backMode) workshopListTitle = title;
 
 		if (!backMode) {
-			MaterialButton steam = ExtraSettingsUi.iconButton(this, R.drawable.ic_steam_24);
-			steam.setContentDescription(getString(R.string.steam_account_open));
-			steam.setOnClickListener(v -> startActivity(new Intent(this, SteamAccountActivity.class)));
-			row.addView(steam);
 			MaterialButton downloads = ExtraSettingsUi.iconButton(this, R.drawable.ic_download_24);
 			downloads.setContentDescription(getString(R.string.workshop_downloads_title));
 			downloads.setOnClickListener(v -> showDownloads());
@@ -612,12 +779,23 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			settings.setOnClickListener(v -> showSettings());
 			row.addView(settings);
 		} else if (titleRes == R.string.workshop_downloads_title) {
+			downloadsTitle = title;
+			downloadsBar = row;
+			selectionBar = buildSelectionBar();
+			selectionBar.setVisibility(View.GONE);
+			bar.addView(selectionBar, new FrameLayout.LayoutParams(rowParams));
+			MaterialButton search = libraryIconButton(R.drawable.ic_search_24, R.string.workshop_search_downloads);
+			search.setOnClickListener(v -> showSearchDialog());
+			row.addView(search);
 			MaterialButton refresh = ExtraSettingsUi.iconButton(this, R.drawable.ic_sync_24);
 			checkUpdatesButton = refresh;
 			refresh.setEnabled(libraryReady);
 			refresh.setContentDescription(getString(R.string.workshop_check_updates));
 			refresh.setOnClickListener(v -> checkTrackedUpdates());
 			row.addView(refresh);
+			MaterialButton options = libraryIconButton(R.drawable.ic_tune_24, R.string.workshop_manage_downloads);
+			options.setOnClickListener(this::showDownloadOptions);
+			row.addView(options);
 		} else if (titleRes == R.string.workshop_detail_title) {
 			MaterialButton web = ExtraSettingsUi.iconButton(this, R.drawable.ic_open_in_new_24);
 			web.setContentDescription(getString(R.string.workshop_open_item));
@@ -686,13 +864,19 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		if (screen != SCREEN_DETAIL) {
 			detailGeneration++;
 			pendingDetail = null;
+			detailRecordKey = null;
 		}
+		if (screen == SCREEN_DETAIL && !Integer.valueOf(SCREEN_DETAIL).equals(screenHost.getTag())) {
+			detailReturnScreen = libraryVisible ? SCREEN_DOWNLOADS : SCREEN_LIST;
+		}
+		if (screen != SCREEN_DOWNLOADS) downloads.endSelection();
 		libraryVisible = screen == SCREEN_DOWNLOADS;
 		for (int i = 0; i < screenHost.getChildCount(); i++) {
 			screenHost.getChildAt(i).setVisibility(i == screen ? View.VISIBLE : View.GONE);
 		}
 		screenHost.setTag(screen);
 		refreshFilterLabels();
+		if (screen == SCREEN_LIST && lastSearchResult != null) searchList.post(this::maybeLoadMoreSearchResults);
 		if (screen == SCREEN_LIST && listDownloadUiStale) {
 			refreshDownloadUi();
 		} else {
@@ -832,12 +1016,13 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		if (drawerContent == null) {
 			return;
 		}
-		if (workshopListTitle != null) workshopListTitle.setText(showingSubscriptions ? R.string.workshop_subscribed_mods : R.string.workshop_title);
+		if (workshopListTitle != null) workshopListTitle.setText(authorId != 0 ? authorLabel
+			: getString(showingSubscriptions ? R.string.workshop_subscribed_mods : R.string.workshop_title));
 		if (workshopListSearchButton != null) workshopListSearchButton.setVisibility(showingSubscriptions ? View.GONE : View.VISIBLE);
 		drawerContent.removeAllViews();
 		int screen = screenHost != null && screenHost.getTag() instanceof Integer ? (Integer) screenHost.getTag() : SCREEN_LIST;
 		addDrawerSection(drawerContent, R.string.workshop_drawer_view_section);
-		drawerContent.addView(drawerItem(R.drawable.ic_steam_24, R.string.workshop_all_mods, screen == SCREEN_LIST && !showingSubscriptions, () -> {
+		drawerContent.addView(drawerItem(R.drawable.ic_steam_24, R.string.workshop_all_mods, screen == SCREEN_LIST && !showingSubscriptions && authorId == 0, () -> {
 			toggleDrawer(false);
 			loadWorkshopList(currentQuery, false);
 		}));
@@ -851,13 +1036,25 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			toggleDrawer(false);
 			showDownloads();
 		}));
-		if (!showingSubscriptions) {
-			addDrawerSection(drawerContent, R.string.workshop_drawer_sort_section);
+		drawerContent.addView(drawerItem(R.drawable.ic_ms_grid_view_24, R.string.workshop_layout, false, () -> {
+			toggleDrawer(false);
+			WorkshopLayouts.choose(this, "browse", () -> updateGrid(searchList, "browse"));
+		}));
+		drawerContent.addView(drawerTextOption(R.drawable.ic_tune_24, getString(R.string.workshop_blocked_tags, blockedTags.size()), false, () -> {
+			toggleDrawer(false);
+			showBlockedTags();
+		}));
+		drawerContent.addView(drawerItem(R.drawable.ic_article_24, R.string.workshop_language, false, () -> {
+			toggleDrawer(false);
+			showLanguageChoice();
+		}));
+		if (!showingSubscriptions && authorId == 0) {
+			addDrawerSection(drawerContent, R.string.workshop_default_sort);
 			drawerContent.addView(drawerSortOption(SteamWorkshopCatalog.SortOption.MOST_POPULAR, R.drawable.ic_sort_24));
 			drawerContent.addView(drawerSortOption(SteamWorkshopCatalog.SortOption.MOST_RECENT, R.drawable.ic_sort_24));
 			drawerContent.addView(drawerSortOption(SteamWorkshopCatalog.SortOption.LAST_UPDATED, R.drawable.ic_sync_24));
 			drawerContent.addView(drawerSortOption(SteamWorkshopCatalog.SortOption.MOST_SUBSCRIBED, R.drawable.ic_steam_24));
-			addDrawerSection(drawerContent, R.string.workshop_drawer_time_section);
+			addDrawerSection(drawerContent, R.string.workshop_default_time);
 			drawerContent.addView(drawerTimeOption(SteamWorkshopCatalog.TimeWindow.ONE_WEEK, R.drawable.ic_sync_24));
 			drawerContent.addView(drawerTimeOption(SteamWorkshopCatalog.TimeWindow.THIRTY_DAYS, R.drawable.ic_sync_24));
 			drawerContent.addView(drawerTimeOption(SteamWorkshopCatalog.TimeWindow.THREE_MONTHS, R.drawable.ic_sync_24));
@@ -880,9 +1077,57 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		}));
 	}
 
+	private void showBlockedTags() {
+		TextInputEditText input = new TextInputEditText(this);
+		input.setHint(R.string.workshop_tags);
+		input.setMinLines(2);
+		input.setText(TextUtils.join(", ", blockedTags));
+		ExtraSettingsUi.scrollableDialog(this, getString(R.string.workshop_blocked_tags_hint), input)
+			.setTitle(getString(R.string.workshop_blocked_tags, blockedTags.size()))
+			.setNegativeButton(android.R.string.cancel, null)
+			.setNeutralButton(R.string.workshop_clear_search, (dialog, which) -> applyBlockedTags(""))
+			.setPositiveButton(android.R.string.ok, (dialog, which) -> applyBlockedTags(String.valueOf(input.getText())))
+			.show();
+	}
+
+	private void applyBlockedTags(String text) {
+		SteamWorkshopPreferences.setBlockedTags(this, text);
+		blockedTags = SteamWorkshopPreferences.blockedTags(this);
+		rebuildDrawerContent();
+		if (lastSearchResult == null) return;
+		searchAdapter.replace(visibleItems(lastSearchResult.getItems()), !hasMoreResults);
+		updateLoadMoreView();
+		searchList.post(this::maybeLoadMoreSearchResults);
+	}
+
+	private List<SteamWorkshopCatalog.Item> visibleItems(List<SteamWorkshopCatalog.Item> source) {
+		if (blockedTags.isEmpty()) return source;
+		List<SteamWorkshopCatalog.Item> visible = new ArrayList<>();
+		outer: for (SteamWorkshopCatalog.Item item : source) {
+			for (String tag : item.getTags()) {
+				if (blockedTags.contains(tag.trim().toLowerCase(Locale.ROOT))) continue outer;
+			}
+			visible.add(item);
+		}
+		return visible;
+	}
+
+	private void showLanguageChoice() {
+		SteamWorkshopPreferences.Language current = SteamWorkshopPreferences.choice(this, "language", SteamWorkshopPreferences.Language.AUTO);
+		String[] names = { getString(R.string.workshop_language_auto), "English", "简体中文", "繁體中文" };
+		new MaterialAlertDialogBuilder(this).setTitle(R.string.workshop_language)
+			.setSingleChoiceItems(names, current.ordinal(), (dialog, which) -> {
+				dialog.dismiss();
+				if (which == current.ordinal()) return;
+				SteamWorkshopPreferences.setChoice(this, "language", SteamWorkshopPreferences.Language.values()[which]);
+				loadingFirstPage = false;
+				requestFirstPage(currentQuery, showingSubscriptions);
+			}).setNegativeButton(android.R.string.cancel, null).show();
+	}
+
 	private void showSearchDialog() {
 		TextInputLayout searchLayout = new TextInputLayout(this);
-		searchLayout.setHint(getString(R.string.workshop_search_hint));
+		searchLayout.setHint(getString(libraryVisible ? R.string.workshop_search_downloads_hint : R.string.workshop_search_hint));
 		searchLayout.setStartIconDrawable(MaterialSymbols.drawable(this, R.drawable.ic_search_24, ExtraSettingsUi.COLOR_ON_SURFACE_VARIANT, 24));
 		searchLayout.setBoxBackgroundColor(ExtraSettingsUi.COLOR_SURFACE);
 		searchInput = new TextInputEditText(searchLayout.getContext());
@@ -890,13 +1135,16 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		searchInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
 		searchInput.setTextColor(ExtraSettingsUi.COLOR_ON_SURFACE);
 		searchInput.setHintTextColor(ExtraSettingsUi.COLOR_MUTED);
-		searchInput.setText(currentQuery);
+		searchInput.setText(libraryVisible ? downloads.query : currentQuery);
 		searchInput.setSelectAllOnFocus(true);
 		searchLayout.addView(searchInput);
 		MaterialAlertDialogBuilder builder = ExtraSettingsUi.scrollableDialog(this, searchLayout)
-			.setTitle(R.string.workshop_search)
+			.setTitle(libraryVisible ? R.string.workshop_search_downloads : R.string.workshop_search)
 			.setNegativeButton(android.R.string.cancel, null)
-			.setNeutralButton(R.string.workshop_clear_search, (dialog, which) -> loadWorkshopList("", false))
+			.setNeutralButton(R.string.workshop_clear_search, (dialog, which) -> {
+				searchInput.setText("");
+				submitSearchDialog();
+			})
 			.setPositiveButton(R.string.workshop_search, (dialog, which) -> submitSearchDialog());
 		final androidx.appcompat.app.AlertDialog dialog = builder.create();
 		searchInput.setOnEditorActionListener((v, actionId, event) -> {
@@ -916,6 +1164,11 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 
 	private void submitSearchDialog() {
 		String query = readSearchQuery();
+		if (libraryVisible) {
+			downloads.query = query;
+			applyDownloadFilters();
+			return;
+		}
 		String directId = parseWorkshopPublishedFileId(query);
 		if (!TextUtils.isEmpty(directId)) {
 			openWorkshopItemById(directId);
@@ -1021,7 +1274,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		return "";
 	}
 
-	private boolean isValidWorkshopPublishedFileId(String value) {
+	static boolean isValidWorkshopPublishedFileId(String value) {
 		if (TextUtils.isEmpty(value) || value.length() > 20) {
 			return false;
 		}
@@ -1035,7 +1288,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 				hasNonZero = true;
 			}
 		}
-		return hasNonZero;
+		return hasNonZero && (value.length() < 20 || value.compareTo("18446744073709551615") <= 0);
 	}
 
 	private void loadWorkshopList(String query, boolean subscriptions) {
@@ -1045,6 +1298,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			showMessage(getString(R.string.workshop_subscriptions_login_required));
 			return;
 		}
+		authorId = 0;
 		if (!Integer.valueOf(SCREEN_LIST).equals(screenHost.getTag())) showScreen(SCREEN_LIST);
 		requestFirstPage(query, subscriptions);
 	}
@@ -1053,8 +1307,9 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		if (catalog == null || isUiUnavailable()) return;
 		String normalizedQuery = query == null ? "" : query.trim();
 		String accountKey = subscriptions ? observedSteamAccountKey : "";
-		if (loadingFirstPage && showingSubscriptions == subscriptions && currentQuery.equals(normalizedQuery)
+		if (loadingFirstPage && requestedAuthor == authorId && showingSubscriptions == subscriptions && currentQuery.equals(normalizedQuery)
 			&& accountKey.equals(subscriptionsAccountKey) && requestedSort == currentSortOption && requestedWindow == currentTimeWindow) return;
+		requestedAuthor = authorId;
 		requestedSort = currentSortOption;
 		requestedWindow = currentTimeWindow;
 		final int generation = ++listGeneration;
@@ -1065,6 +1320,9 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		refreshFilterLabels();
 		currentPage = 1;
 		lastSearchResult = null;
+		previewTouched = false;
+		previewNotice.setVisibility(View.GONE);
+		previewNotice.setOnClickListener(null);
 		loadingFirstPage = true;
 		updateTopSpinner();
 		loadingMoreResults = false;
@@ -1084,14 +1342,14 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		currentPage = Math.max(1, result.getPage());
 		hasMoreResults = hasMoreSearchResults(result.getItems().size(), result);
 		loadingMoreResults = false;
-		searchAdapter.replace(result.getItems(), true);
+		searchAdapter.replace(visibleItems(result.getItems()), !hasMoreResults);
 		listDownloadUiStale = false;
 		searchList.post(this::maybeLoadMoreSearchResults);
 	}
 
 	private void appendSearchRows(List<SteamWorkshopCatalog.Item> items) {
 		searchAdapter.setLoading(false);
-		searchAdapter.append(items);
+		searchAdapter.append(visibleItems(items));
 	}
 
 	private void maybeLoadMoreSearchResults() {
@@ -1118,22 +1376,70 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		loadListPage(listGeneration, currentPage + 1);
 	}
 
+	private void offerPreviewRefresh() {
+		previewNotice.setText(R.string.workshop_preview_retry);
+		previewNotice.setEnabled(true);
+		previewNotice.setOnClickListener(v -> {
+			if (loadingFirstPage) return;
+			loadingFirstPage = true;
+			loadingMoreResults = false;
+			previewTouched = false;
+			previewNotice.setEnabled(false);
+			previewNotice.setText(R.string.workshop_preview_refreshing);
+			listGeneration++;
+			updateLoadMoreView();
+			searchAdapter.notifyDataSetChanged();
+			loadListPage(listGeneration, 1);
+		});
+	}
+
+	private void displayFirstPage(SteamWorkshopCatalog.SearchResult result, int generation, long started) {
+		showSearchResults(result);
+		OneShotPreDrawListener.add(searchList, () -> {
+			if (generation == listGeneration && searchList.isShown() && searchList.getChildCount() > 0) {
+				Log.i("STS2WorkshopPerf", "list_predraw elapsed_ms=" + (SystemClock.elapsedRealtime() - started));
+			}
+		});
+	}
+
 	private void loadListPage(int generation, int page) {
 		final String query = currentQuery;
 		final SteamWorkshopCatalog.SortOption sortOption = currentSortOption;
 		final SteamWorkshopCatalog.TimeWindow timeWindow = currentTimeWindow;
 		final boolean subscriptions = showingSubscriptions;
+		final long creator = authorId;
 		final String accountKey = subscriptionsAccountKey;
+		final long started = SystemClock.elapsedRealtime();
 		startWorkshopBackgroundThread("sts2-workshop-page", () -> {
 			if (destroyed || generation != listGeneration) return;
 			SteamWorkshopCatalog.SearchResult result = null;
+			boolean cached = false;
 			Exception failure = null;
 			SteamAuthStore.AuthSnapshot identity = subscriptions ? SteamAuthStore.readSnapshot(this) : null;
 			if (destroyed || generation != listGeneration) return;
 			if (!subscriptions || accountKey.equals(steamAccountKey(identity))) {
 				try {
-					result = subscriptions ? catalog.loadSubscriptions(page, WORKSHOP_PAGE_SIZE)
-						: catalog.search(query, page, WORKSHOP_PAGE_SIZE, sortOption, timeWindow);
+					if (generation == 1 && page == 1 && !subscriptions && creator == 0 && query.isEmpty()) {
+						SteamWorkshopCatalog.FrontPage previous = catalog.cachedFrontPage(WORKSHOP_PAGE_SIZE, sortOption, timeWindow);
+						if (previous != null && previous.getStale()) {
+							runOnUiThreadIfActive(() -> {
+								if (generation != listGeneration) return;
+								previewNotice.setText(R.string.workshop_preview_refreshing);
+								previewNotice.setEnabled(false);
+								previewNotice.setVisibility(View.VISIBLE);
+								updateTopSpinner();
+								displayFirstPage(previous.getResult(), generation, started);
+							});
+						} else if (previous != null) {
+							result = previous.getResult();
+							cached = true;
+						}
+					}
+					if (!cached) {
+						result = subscriptions ? catalog.loadSubscriptions(page, WORKSHOP_PAGE_SIZE)
+							: creator != 0 ? catalog.searchByAuthor(creator, page, WORKSHOP_PAGE_SIZE)
+							: catalog.search(query, page, WORKSHOP_PAGE_SIZE, sortOption, timeWindow);
+					}
 				} catch (Exception exception) {
 					failure = exception;
 				}
@@ -1142,6 +1448,8 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 				if (destroyed || generation != listGeneration) return;
 				if (subscriptions) identity = SteamAuthStore.readSnapshot(this);
 			}
+			Log.i("STS2WorkshopPerf", "list page=" + page + " cached=" + cached + " success=" + (failure == null)
+				+ " elapsed_ms=" + (SystemClock.elapsedRealtime() - started));
 			SteamAuthStore.AuthSnapshot checkedIdentity = identity;
 			SteamWorkshopCatalog.SearchResult loaded = result;
 			Exception error = failure;
@@ -1151,8 +1459,27 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 				if (page == 1) {
 					loadingFirstPage = false;
 					updateTopSpinner();
-					if (error == null) showSearchResults(loaded);
-					else if (Integer.valueOf(SCREEN_LIST).equals(screenHost.getTag())) showError(error);
+					boolean preview = previewNotice.getVisibility() == View.VISIBLE;
+					if (error != null) {
+						if (preview) offerPreviewRefresh();
+						else if (Integer.valueOf(SCREEN_LIST).equals(screenHost.getTag())) showError(error);
+					} else if (preview && (previewTouched || searchList.canScrollVertically(-1) || !searchList.isShown())) {
+						// Never replace a row beneath a finger, or jump back to the top during a download.
+						previewNotice.setText(R.string.workshop_preview_ready);
+						previewNotice.setEnabled(true);
+						previewNotice.setOnClickListener(v -> {
+							if (generation != listGeneration) return;
+							listGeneration++; // Discard a late page from the preview.
+							previewNotice.setVisibility(View.GONE);
+							previewNotice.setOnClickListener(null);
+							searchList.scrollToPosition(0);
+							showSearchResults(loaded);
+						});
+						searchList.post(this::maybeLoadMoreSearchResults);
+					} else {
+						previewNotice.setVisibility(View.GONE);
+						displayFirstPage(loaded, generation, started);
+					}
 				} else if (error == null) {
 					appendLoadedSearchResults(query, sortOption, timeWindow, loaded);
 				} else {
@@ -1187,7 +1514,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		int total = Math.max(lastSearchResult == null ? 0 : lastSearchResult.getTotal(), result.getTotal());
 		currentPage = Math.max(currentPage, result.getPage());
 		lastSearchResult = new SteamWorkshopCatalog.SearchResult(total, currentPage, merged);
-		hasMoreResults = (showingSubscriptions || !added.isEmpty()) && hasMoreSearchResults(merged.size(), result);
+		hasMoreResults = (showingSubscriptions || authorId != 0 || !added.isEmpty()) && hasMoreSearchResults(merged.size(), result);
 		appendSearchRows(added);
 		searchList.post(this::maybeLoadMoreSearchResults);
 	}
@@ -1197,7 +1524,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			return false;
 		}
 		int total = latestPage.getTotal();
-		if (showingSubscriptions) return (long) latestPage.getPage() * WORKSHOP_PAGE_SIZE < total;
+		if (showingSubscriptions || authorId != 0) return (long) latestPage.getPage() * WORKSHOP_PAGE_SIZE < total;
 		if (total > 0 && loadedCount >= total) {
 			return false;
 		}
@@ -1225,19 +1552,25 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 
 	private static final class DownloadRow {
 		static final int TYPE_ACTIVE_HEADER = 0;
-		static final int TYPE_ACTIVE_EMPTY = 1;
+		static final int TYPE_NO_MATCH = 1;
 		static final int TYPE_ACTIVE = 2;
 		static final int TYPE_LOADING = 3;
 		static final int TYPE_DOWNLOADED_HEADER = 4;
 		static final int TYPE_LIBRARY_EMPTY = 5;
 		static final int TYPE_ENTRY = 6;
+		static final int TYPE_PENDING = 7;
 
 		final int type;
 		final String key;
 		final DownloadTask task;
 		final SteamWorkshopLibrary.Entry entry;
+		final boolean selecting, selected;
+		final PendingDownload request;
 
-		private DownloadRow(int type, String key, DownloadTask task, SteamWorkshopLibrary.Entry entry) {
+		private DownloadRow(int type, String key, DownloadTask task, SteamWorkshopLibrary.Entry entry, boolean selecting, boolean selected, PendingDownload request) {
+			this.request = request;
+			this.selecting = selecting;
+			this.selected = selected;
 			this.type = type;
 			this.key = key;
 			this.task = task;
@@ -1245,21 +1578,22 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		}
 
 		static DownloadRow simple(int type, String key) {
-			return new DownloadRow(type, key, null, null);
+			return new DownloadRow(type, key, null, null, false, false, null);
 		}
 
 		static DownloadRow active(DownloadTask task) {
-			return new DownloadRow(TYPE_ACTIVE, "active:" + task.publishedFileId, task, null);
+			return new DownloadRow(TYPE_ACTIVE, "active:" + task.publishedFileId, task, null, false, false, null);
 		}
 
-		static DownloadRow entry(SteamWorkshopLibrary.Entry entry) {
-			return new DownloadRow(TYPE_ENTRY, "entry:" + entry.key(), null, entry);
+		static DownloadRow pending(PendingDownload request) {
+			SteamWorkshopDownloader.BranchOption option = request.selectedOption;
+			String key = "waiting:" + requestKey(request) + ":" + option.getManifestId() + ":" + option.getDepotId();
+			return new DownloadRow(TYPE_PENDING, key, null, null, false, false, request);
 		}
 
-		long stableId() {
-			long hash = 1125899906842597L;
-			for (int i = 0; i < key.length(); i++) hash = 31L * hash + key.charAt(i);
-			return hash;
+		static DownloadRow entry(SteamWorkshopLibrary.Entry entry, WorkshopDownloads downloads) {
+			String key = entry.key();
+			return new DownloadRow(TYPE_ENTRY, "entry:" + key, null, entry, downloads.selecting, downloads.selected.containsKey(key), null);
 		}
 	}
 
@@ -1270,20 +1604,13 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			}
 			@Override public boolean areContentsTheSame(DownloadRow oldItem, DownloadRow newItem) {
 				return oldItem.type != DownloadRow.TYPE_DOWNLOADED_HEADER
-					&& (oldItem.type != DownloadRow.TYPE_ENTRY || oldItem.entry == newItem.entry);
+					&& oldItem.task == newItem.task && oldItem.entry == newItem.entry && oldItem.request == newItem.request
+					&& oldItem.selecting == newItem.selecting && oldItem.selected == newItem.selected;
 			}
 		});
 
-		DownloadedLibraryAdapter() {
-			setHasStableIds(true);
-		}
-
 		void submitRows(List<DownloadRow> rows) {
 			differ.submitList(rows); // buildDownloadRows returns a new list owned by the differ.
-		}
-
-		@Override public long getItemId(int position) {
-			return differ.getCurrentList().get(position).stableId();
 		}
 
 		@Override public int getItemCount() {
@@ -1311,23 +1638,26 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 				case DownloadRow.TYPE_ACTIVE_HEADER:
 					content = ExtraSettingsUi.sectionTitle(SteamWorkshopActivity.this, R.string.workshop_downloading_section);
 					break;
-				case DownloadRow.TYPE_ACTIVE_EMPTY:
-					content = ExtraSettingsUi.caption(SteamWorkshopActivity.this, getString(R.string.workshop_no_active_downloads));
+				case DownloadRow.TYPE_NO_MATCH:
+					content = buildEmptyCard(R.string.workshop_no_results, R.string.workshop_no_download_matches, R.drawable.ic_search_24);
 					break;
 				case DownloadRow.TYPE_ACTIVE:
 					content = buildActiveDownloadCard(row.task);
+					break;
+				case DownloadRow.TYPE_PENDING:
+					content = buildPendingDownloadRow(row.request);
 					break;
 				case DownloadRow.TYPE_LOADING:
 					content = buildLoadingView(R.string.workshop_status_loading_detail);
 					break;
 				case DownloadRow.TYPE_DOWNLOADED_HEADER:
-					content = buildDownloadedSectionHeader(librarySnapshot.entries);
+					content = buildDownloadedSectionHeader(downloads.visible);
 					break;
 				case DownloadRow.TYPE_LIBRARY_EMPTY:
 					content = buildEmptyCard(R.string.workshop_library_empty, R.string.workshop_library_empty_hint, R.drawable.ic_download_24);
 					break;
 				default:
-					content = buildLibraryEntryCard(row.entry);
+					content = buildLibraryEntryCard(row);
 					break;
 			}
 			FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1373,6 +1703,8 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		}
 	}
 	private final class WorkshopListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+		static final int ITEM = 0;
+		static final int TILE = 4;
 		private final List<SteamWorkshopCatalog.Item> items = new ArrayList<>();
 		private boolean loading;
 		private boolean showEmpty;
@@ -1389,6 +1721,10 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			int start = items.size();
 			items.addAll(next);
 			if (!next.isEmpty()) notifyItemRangeInserted(start, next.size());
+			else if (start == 0 && !hasMoreResults) {
+				showEmpty = true;
+				notifyItemInserted(0);
+			}
 		}
 
 		void setLoading(boolean value) {
@@ -1398,11 +1734,17 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		}
 
 		@Override public int getItemCount() { return items.size() + (loading || (showEmpty && items.isEmpty()) ? 1 : 0); }
-		@Override public int getItemViewType(int position) { return position < items.size() ? 0 : (loading ? 1 : (showingSubscriptions ? 3 : 2)); }
+		@Override public int getItemViewType(int position) {
+			if (position < items.size()) return tiled(searchList) ? TILE : ITEM;
+			if (loading) return 1;
+			if (lastSearchResult != null && !lastSearchResult.getItems().isEmpty()) return 5;
+			return showingSubscriptions ? 3 : 2;
+		}
 		@Override public RecyclerView.ViewHolder onCreateViewHolder(ViewGroup parent, int type) {
-			RecyclerView.ViewHolder holder = type == 0 ? new WorkshopItemHolder()
+			RecyclerView.ViewHolder holder = type == ITEM || type == TILE ? new WorkshopItemHolder(type == TILE)
 				: new RecyclerView.ViewHolder(type == 1 ? buildLoadMoreView()
 					: type == 3 ? buildEmptyCard(R.string.workshop_no_subscriptions, R.string.workshop_no_subscriptions_hint, R.drawable.ic_steam_24)
+					: type == 5 ? buildEmptyCard(R.string.workshop_no_results, R.string.workshop_all_hidden, R.drawable.ic_tune_24)
 					: buildEmptyCard(R.string.workshop_no_results, R.string.workshop_no_results_hint, R.drawable.ic_search_24)) {};
 			RecyclerView.LayoutParams params = new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
 			params.bottomMargin = ExtraSettingsUi.dp(SteamWorkshopActivity.this, 12);
@@ -1427,44 +1769,52 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 
 	private final class WorkshopItemHolder extends RecyclerView.ViewHolder {
 		final ImageView thumb;
-		final TextView title, author, meta, description;
+		final TextView title, author, meta, description, dates;
 		final LinearLayout download;
 		SteamWorkshopCatalog.Item item;
 		int boundGeneration;
 
-		WorkshopItemHolder() {
+		WorkshopItemHolder(boolean tile) {
 			super(ExtraSettingsUi.clickableCard(SteamWorkshopActivity.this));
 			SteamWorkshopActivity context = SteamWorkshopActivity.this;
 			MaterialCardView card = (MaterialCardView) itemView;
 			card.setRadius(ExtraSettingsUi.dp(context, 16));
 			card.setStrokeWidth(0);
-			card.setCardBackgroundColor(ExtraSettingsUi.COLOR_SURFACE_CONTAINER);
-			LinearLayout row = ExtraSettingsUi.horizontal(context);
-			row.setGravity(Gravity.CENTER_VERTICAL);
-			row.setPadding(ExtraSettingsUi.dp(context, 12), ExtraSettingsUi.dp(context, 12), ExtraSettingsUi.dp(context, 10), ExtraSettingsUi.dp(context, 12));
-			card.addView(row, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-			thumb = imageView(80, 80, 12);
-			row.addView(thumb);
+			LinearLayout content = ExtraSettingsUi.cardContent(context, card);
+			int pad = ExtraSettingsUi.dp(context, tile ? 8 : 12);
+			content.setPadding(pad, pad, pad, ExtraSettingsUi.dp(context, 6));
+			LinearLayout hero = tile ? ExtraSettingsUi.vertical(context) : ExtraSettingsUi.horizontal(context);
+			content.addView(hero);
+			thumb = imageView(72, 72, 12);
+			if (tile) hero.addView(thumb, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ExtraSettingsUi.dp(context, 108)));
+			else hero.addView(thumb);
 			LinearLayout texts = ExtraSettingsUi.vertical(context);
-			LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-			textParams.setMarginStart(ExtraSettingsUi.dp(context, 14));
-			row.addView(texts, textParams);
+			hero.addView(texts, tile ? fullWidthTopMargin(8) : weightedButtonParams(12));
 			title = ExtraSettingsUi.text(context, "", 16, ExtraSettingsUi.COLOR_ON_SURFACE, Typeface.BOLD);
 			title.setMaxLines(2);
 			title.setEllipsize(TextUtils.TruncateAt.END);
 			texts.addView(title);
 			author = ExtraSettingsUi.caption(context, "");
-			texts.addView(author, fullWidthTopMargin(3));
-			meta = ExtraSettingsUi.text(context, "", 12, ExtraSettingsUi.COLOR_PRIMARY, Typeface.NORMAL);
+			author.setSingleLine(true);
+			author.setEllipsize(TextUtils.TruncateAt.END);
+			author.setPadding(0, ExtraSettingsUi.dp(context, 5), 0, ExtraSettingsUi.dp(context, 5));
+			texts.addView(author);
+			meta = ExtraSettingsUi.caption(context, "");
 			meta.setSingleLine(true);
 			meta.setEllipsize(TextUtils.TruncateAt.END);
-			texts.addView(meta, fullWidthTopMargin(6));
+			texts.addView(meta);
 			description = ExtraSettingsUi.body(context, "");
 			description.setMaxLines(2);
 			description.setEllipsize(TextUtils.TruncateAt.END);
-			texts.addView(description, fullWidthTopMargin(4));
+			content.addView(description, fullWidthTopMargin(6));
+			LinearLayout footer = tile ? ExtraSettingsUi.vertical(context) : ExtraSettingsUi.horizontal(context);
+			footer.setGravity(Gravity.CENTER_VERTICAL);
+			dates = ExtraSettingsUi.text(context, "", 12, ExtraSettingsUi.COLOR_MUTED, Typeface.NORMAL);
+			footer.addView(dates, tile ? fullWidthTopMargin(0) : weightedButtonParams(0));
 			download = ExtraSettingsUi.horizontal(context);
-			row.addView(download);
+			download.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+			footer.addView(download, new LinearLayout.LayoutParams(tile ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+			content.addView(footer, fullWidthTopMargin(6));
 			card.setOnClickListener(v -> { if (item != null && boundGeneration == listGeneration) showItemDetails(item); });
 		}
 
@@ -1473,7 +1823,8 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			boundGeneration = listGeneration;
 			imageLoader.load(value.getPreviewUrl(), thumb);
 			title.setText(value.getTitle());
-			author.setText(byline(value));
+			bindAuthor(author, value);
+			dates.setText(getString(R.string.workshop_item_dates, shortDate(value.getTimeCreatedEpochSeconds()), shortDate(value.getTimeUpdatedEpochSeconds())));
 			meta.setText(itemMetaLine(value));
 			description.setText(TextUtils.isEmpty(value.getDescription()) ? getString(R.string.workshop_no_description) : value.getDescription());
 			refreshControl();
@@ -1481,7 +1832,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 
 		void refreshControl() {
 			download.removeAllViews();
-			if (item != null && boundGeneration == listGeneration) download.addView(buildDownloadControl(item, false));
+			if (item != null && boundGeneration == listGeneration) addItemActions(download, item, false);
 		}
 	}
 
@@ -1532,10 +1883,13 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		detailContainer.addView(buildLoadingView(R.string.workshop_status_loading_detail), fullWidthTopMargin(24));
 		startWorkshopBackgroundThread("sts2-workshop-detail", () -> {
 			if (destroyed || generation != detailGeneration) return;
+			long started = SystemClock.elapsedRealtime();
 			try {
 				finishDetailLoad(generation, privateAccount, catalog.loadDetail(item), null);
 			} catch (Exception exception) {
 				finishDetailLoad(generation, privateAccount, null, exception);
+			} finally {
+				Log.i("STS2WorkshopPerf", "detail elapsed_ms=" + (SystemClock.elapsedRealtime() - started));
 			}
 		});
 	}
@@ -1548,7 +1902,16 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			if (generation != detailGeneration) return;
 			pendingDetail = null;
 			if (privateAccount != null && !acceptsSteamIdentity(privateAccount, identity)) return;
-			if (error == null) showDetailResult(detail); else showError(error);
+			if (error == null) {
+				showDetailResult(detail);
+			} else {
+				SteamWorkshopCatalog.Item item = (SteamWorkshopCatalog.Item) detailContainer.getTag();
+				detailContainer.removeAllViews();
+				detailContainer.addView(ExtraSettingsUi.body(this, userFacingErrorMessage(error)));
+				MaterialButton retry = ExtraSettingsUi.tonalButton(this, R.string.mod_install_retry, R.drawable.ic_sync_24);
+				retry.setOnClickListener(v -> showItemDetails(item));
+				detailContainer.addView(retry, fullWidthTopMargin(12));
+			}
 		});
 	}
 
@@ -1570,11 +1933,17 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		TextView title = ExtraSettingsUi.text(this, item.getTitle(), 22, ExtraSettingsUi.COLOR_ON_SURFACE, Typeface.NORMAL);
 		title.setLineSpacing(ExtraSettingsUi.dp(this, 2), 1f);
 		texts.addView(title);
-		texts.addView(ExtraSettingsUi.text(this, byline(item), 14, ExtraSettingsUi.COLOR_PRIMARY, Typeface.BOLD), fullWidthTopMargin(4));
+		TextView author = ExtraSettingsUi.text(this, "", 14, ExtraSettingsUi.COLOR_PRIMARY, Typeface.BOLD);
+		author.setMinimumHeight(ExtraSettingsUi.dp(this, 36));
+		author.setGravity(Gravity.CENTER_VERTICAL);
+		bindAuthor(author, item);
+		texts.addView(author, fullWidthTopMargin(4));
 		texts.addView(ExtraSettingsUi.caption(this, "#" + item.getPublishedFileId()), fullWidthTopMargin(2));
 		detailContainer.addView(hero);
 		ExtraSettingsUi.addCardSpacing(detailContainer, buildStatsRow(item));
-		ExtraSettingsUi.addCardSpacing(detailContainer, buildDetailActions(item));
+		detailActions = ExtraSettingsUi.vertical(this);
+		refreshDetailActions(item);
+		ExtraSettingsUi.addCardSpacing(detailContainer, detailActions);
 		if (!detail.getScreenshotUrls().isEmpty()) {
 			ExtraSettingsUi.addCardSpacing(detailContainer, buildScreenshotGallery(detail.getScreenshotUrls()));
 		}
@@ -1606,15 +1975,76 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		return column;
 	}
 
-	private View buildDetailActions(SteamWorkshopCatalog.Item item) {
-		LinearLayout row = ExtraSettingsUi.horizontal(this);
-		detailActions = row;
-		View download = buildDownloadControl(item, true);
-		MaterialButton web = ExtraSettingsUi.outlineButton(this, R.string.workshop_open_item, R.drawable.ic_open_in_new_24);
-		web.setOnClickListener(v -> openUrl(itemUrl(item)));
-		row.addView(download, weightedButtonParams(0));
-		row.addView(web, weightedButtonParams(10));
-		return row;
+	private void refreshDetailActions(SteamWorkshopCatalog.Item item) {
+		detailActions.removeAllViews();
+		if (!TextUtils.isEmpty(item.getModVersion())) {
+			detailActions.addView(detailLine(R.string.mod_detail_version, item.getModVersion()));
+		}
+		if (libraryReady) {
+			List<ExtraSettingsRepository.ModEntry> mods = librarySnapshot.installedMods(findLibraryEntry(item.getPublishedFileId(), true));
+			for (ExtraSettingsRepository.ModEntry mod : mods) {
+				if (!TextUtils.isEmpty(mod.version)) detailActions.addView(detailLine(R.string.workshop_installed_version,
+					mods.size() == 1 ? mod.version : mod.modId + " · " + mod.version));
+			}
+		}
+		LinearLayout actions = ExtraSettingsUi.horizontal(this);
+		actions.setGravity(Gravity.CENTER_VERTICAL);
+		addItemActions(actions, item, true);
+		detailActions.addView(actions, fullWidthTopMargin(6));
+	}
+
+	private void addItemActions(LinearLayout actions, SteamWorkshopCatalog.Item item, boolean wide) {
+		SteamWorkshopLibrary.Entry entry = libraryReady ? findLibraryEntry(item.getPublishedFileId(), wide) : null;
+		boolean installed = librarySnapshot.installState(entry) == WorkshopInstallState.INSTALLED;
+		View download = buildDownloadControl(item, wide);
+		boolean compact = !wide && tiled(searchList);
+		if (wide) actions.addView(download, weightedButtonParams(0));
+		addCardButton(actions, notesButton(item.getPublishedFileId()), compact);
+		if (installed) {
+			MaterialButton delete = libraryIconButton(R.drawable.ic_delete_24, R.string.workshop_delete_record_title);
+			delete.setOnClickListener(localClick(true, () -> showDeleteDialog(Collections.singletonList(entry), false)));
+			addCardButton(actions, delete, compact);
+		}
+		if (!wide) addCardButton(actions, download, compact);
+	}
+
+	private void addCardButton(LinearLayout actions, View button, boolean compact) {
+		if (compact && button instanceof MaterialButton icon) {
+			icon.setPadding(0, 0, 0, 0);
+			icon.setIconPadding(0);
+			actions.addView(icon, new LinearLayout.LayoutParams(0, ExtraSettingsUi.dp(this, 44), 1f));
+		} else {
+			actions.addView(button);
+		}
+	}
+
+	private MaterialButton notesButton(String id) {
+		MaterialButton notes = libraryIconButton(R.drawable.ic_ms_history_24, R.string.workshop_change_notes);
+		notes.setOnClickListener(v -> showChangeNotes(id));
+		return notes;
+	}
+
+	private void showChangeNotes(String id) {
+		if (!isValidWorkshopPublishedFileId(id)) return;
+		TextView body = ExtraSettingsUi.body(this, R.string.workshop_loading_notes);
+		body.setTextIsSelectable(true);
+		androidx.appcompat.app.AlertDialog dialog = ExtraSettingsUi.scrollableDialog(this, body)
+			.setTitle(R.string.workshop_change_notes)
+			.setNeutralButton(R.string.workshop_open_web, (d, which) -> openUrl("https://steamcommunity.com/sharedfiles/filedetails/changelog/"
+				+ id + "?l=" + SteamWorkshopPreferences.getLanguage(this)))
+			.setPositiveButton(android.R.string.ok, null).show();
+		startWorkshopBackgroundThread("sts2-workshop-notes", () -> {
+			try {
+				String notes = catalog.loadChangeNotes(id);
+				runOnUiThreadIfActive(() -> {
+					if (dialog.isShowing()) body.setText(emptyToFallback(notes, getString(R.string.workshop_no_notes)));
+				});
+			} catch (Exception e) {
+				runOnUiThreadIfActive(() -> {
+					if (dialog.isShowing()) body.setText(getString(R.string.workshop_notes_error, userFacingErrorMessage(e)));
+				});
+			}
+		});
 	}
 
 	private View buildDownloadControl(SteamWorkshopCatalog.Item item, boolean wide) {
@@ -1628,7 +2058,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		if (task != null && task.isActive()) {
 			return buildActiveDownloadControl(task, wide);
 		}
-		SteamWorkshopLibrary.Entry entry = findLibraryEntry(item.getPublishedFileId());
+		SteamWorkshopLibrary.Entry entry = findLibraryEntry(item.getPublishedFileId(), wide);
 		boolean localInstalled = !librarySnapshot.installedMods(entry).isEmpty();
 		boolean updateAvailable = entry != null && localInstalled && hasWorkshopUpdate(item, entry);
 		if (entry != null && localInstalled && !updateAvailable) {
@@ -1671,8 +2101,10 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		return v -> { if (localSessionReady(session) && (!catalogItem || generation == listGeneration)) action.run(); };
 	}
 
-	private SteamWorkshopLibrary.Entry findLibraryEntry(String publishedFileId) {
-		return librarySnapshot.byId.get(publishedFileId);
+	private SteamWorkshopLibrary.Entry findLibraryEntry(String publishedFileId, boolean detail) {
+		if (!detail || detailRecordKey == null) return librarySnapshot.byId.get(publishedFileId);
+		SteamWorkshopLibrary.Entry entry = librarySnapshot.byKey.get(detailRecordKey);
+		return entry != null && publishedFileId.equals(entry.publishedFileId) ? entry : null;
 	}
 
 	private void showInstalledWorkshopModDetails(SteamWorkshopCatalog.Item item, SteamWorkshopLibrary.Entry entry) {
@@ -1719,7 +2151,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private SteamWorkshopLibrary.Entry currentLibraryEntry(SteamWorkshopLibrary.Entry target) {
 		if (target != null) {
 			for (SteamWorkshopLibrary.Entry entry : library.listEntries()) {
-				if (entry.key().equals(target.key()) && entry.installedAtMs == target.installedAtMs) return entry;
+				if (entry.sameInstallation(target)) return entry;
 			}
 		}
 		return null;
@@ -1962,6 +2394,8 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		card.setStrokeWidth(0);
 		LinearLayout content = ExtraSettingsUi.cardContent(this, card);
 		content.addView(ExtraSettingsUi.sectionTitle(this, R.string.workshop_details_info_title));
+		content.addView(detailLine(R.string.workshop_created_label, formatDate(item.getTimeCreatedEpochSeconds() * 1000L)), fullWidthTopMargin(10));
+		if (!item.getTags().isEmpty()) content.addView(detailLine(R.string.workshop_tags, TextUtils.join(", ", item.getTags())), fullWidthTopMargin(8));
 		content.addView(detailLine(R.string.workshop_updated_label, formatDate(item.getTimeUpdatedEpochSeconds() * 1000L)), fullWidthTopMargin(10));
 		content.addView(detailLine(R.string.workshop_file_size_label, formatBytes(item.getFileSizeBytes())), fullWidthTopMargin(8));
 		content.addView(detailLine(R.string.workshop_published_file_id, item.getPublishedFileId()), fullWidthTopMargin(8));
@@ -1974,20 +2408,123 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		row.addView(ExtraSettingsUi.text(this, getString(labelRes), 13, ExtraSettingsUi.COLOR_MUTED, Typeface.NORMAL), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 		TextView text = ExtraSettingsUi.text(this, value, 13, ExtraSettingsUi.COLOR_ON_SURFACE, Typeface.BOLD);
 		text.setGravity(Gravity.END);
-		text.setSingleLine(true);
-		text.setEllipsize(TextUtils.TruncateAt.END);
 		row.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 		return row;
 	}
 
 	private void showDownloads() {
 		showScreen(SCREEN_DOWNLOADS);
+		applyDownloadFilters();
+	}
+
+	private LinearLayout buildSelectionBar() {
+		LinearLayout row = ExtraSettingsUi.horizontal(this);
+		row.setGravity(Gravity.CENTER_VERTICAL);
+		MaterialButton close = libraryIconButton(R.drawable.ic_close_24, R.string.mod_clear_selection);
+		close.setOnClickListener(v -> { downloads.endSelection(); renderDownloads(); });
+		row.addView(close);
+		selectionCount = ExtraSettingsUi.text(this, "", 17, ExtraSettingsUi.COLOR_PRIMARY, Typeface.BOLD);
+		row.addView(selectionCount, weightedButtonParams(6));
+		MaterialButton selectAll = libraryIconButton(R.drawable.ic_ms_select_all_24, R.string.mod_select_all);
+		selectAll.setOnClickListener(v -> { downloads.toggleAll(); renderDownloads(); });
+		row.addView(selectAll);
+		downloadSelected = libraryIconButton(R.drawable.ic_download_24, R.string.workshop_download_selected);
+		downloadSelected.setOnClickListener(v -> {
+			if (!libraryReady || downloads.selected.isEmpty()) return;
+			downloadSelection();
+		});
+		row.addView(downloadSelected);
+		deleteSelected = libraryIconButton(R.drawable.ic_delete_24, R.string.workshop_delete_selected);
+		deleteSelected.setOnClickListener(v -> showDeleteDialog(new ArrayList<>(downloads.selected.values()), false));
+		row.addView(deleteSelected);
+		return row;
+	}
+
+	private void showDownloadOptions(View anchor) {
+		PopupMenu popup = new PopupMenu(this, anchor, Gravity.END);
+		popup.setForceShowIcon(true);
+		Menu menu = popup.getMenu();
+		MenuItem select = menu.add(R.string.workshop_select);
+		MaterialSymbols.applyMenuIcon(this, select, R.drawable.ic_ms_select_all_24, ExtraSettingsUi.COLOR_ON_SURFACE_VARIANT, 24);
+		select.setOnMenuItemClickListener(item -> {
+			if (!libraryReady || downloads.visible.stream().noneMatch(downloads::selectable)) {
+				showMessage(getString(R.string.workshop_nothing_selectable));
+			} else {
+				downloads.selecting = true;
+				renderDownloads();
+			}
+			return true;
+		});
+		addDownloadChoices(menu, R.drawable.ic_tune_24, R.string.workshop_filter_status,
+			WorkshopDownloads.Filter.values(), downloads.filter, value -> getString(value.label), value -> {
+				downloads.filter = value;
+				applyDownloadFilters();
+			});
+		addDownloadChoices(menu, R.drawable.ic_sort_24, R.string.workshop_sort_title,
+			WorkshopDownloads.Sort.values(), downloads.sort, value -> getString(value.label), value -> {
+				downloads.sort = value;
+				SteamWorkshopPreferences.setChoice(this, "downloads_sort", value);
+				applyDownloadFilters();
+			});
+		addDownloadChoices(menu, R.drawable.ic_ms_history_24, R.string.workshop_installed_time,
+			SteamWorkshopCatalog.TimeWindow.values(), downloads.window, this::timeWindowLabel, value -> {
+				downloads.window = value;
+				SteamWorkshopPreferences.setChoice(this, "downloads_time", value);
+				applyDownloadFilters();
+			});
+		addDownloadChoices(menu, R.drawable.ic_ms_grid_view_24, R.string.workshop_layout,
+			WorkshopLayouts.Layout.values(), WorkshopLayouts.current(this, "downloads"), value -> getString(value.label), value -> {
+				WorkshopLayouts.save(this, "downloads", value);
+				updateGrid(downloadsList, "downloads");
+			});
+
+		List<SteamWorkshopLibrary.Entry> missing = new ArrayList<>();
+		if (libraryReady) {
+			for (SteamWorkshopLibrary.Entry entry : librarySnapshot.entries) {
+				if (librarySnapshot.installState(entry) == WorkshopInstallState.MISSING) missing.add(entry);
+			}
+		}
+		MenuItem clear = menu.add(getString(R.string.workshop_clear_missing, missing.size()));
+		MaterialSymbols.applyMenuIcon(this, clear, R.drawable.ic_delete_24,
+			missing.isEmpty() ? ExtraSettingsUi.COLOR_MUTED : ExtraSettingsUi.COLOR_ERROR, 24);
+		clear.setOnMenuItemClickListener(item -> {
+			if (missing.isEmpty()) showMessage(getString(R.string.workshop_nothing_missing));
+			else showDeleteDialog(missing, true);
+			return true;
+		});
+		popup.show();
+	}
+
+	private <T extends Enum<T>> void addDownloadChoices(Menu menu, int icon, int title, T[] options, T current,
+		java.util.function.Function<T, String> label, java.util.function.Consumer<T> apply) {
+		SpannableStringBuilder summary = new SpannableStringBuilder(getString(title))
+			.append(" · " + label.apply(current), new ForegroundColorSpan(ExtraSettingsUi.COLOR_PRIMARY), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+		SubMenu choices = menu.addSubMenu(summary).setHeaderTitle(title);
+		MaterialSymbols.applyMenuIcon(this, choices.getItem(), icon, ExtraSettingsUi.COLOR_ON_SURFACE_VARIANT, 24);
+		for (T option : options) {
+			choices.add(label.apply(option)).setChecked(option == current).setOnMenuItemClickListener(item -> {
+				if (option != current) apply.accept(option);
+				return true;
+			});
+		}
+		choices.setGroupCheckable(Menu.NONE, true, true);
+	}
+
+	private void applyDownloadFilters() {
+		downloads.refresh(System.currentTimeMillis());
 		renderDownloads();
 	}
 
 	private void renderDownloads() {
-		if (downloadsAdapter == null) {
-			return;
+		if (downloadsAdapter == null) return;
+		downloadsBar.setVisibility(downloads.selecting ? View.GONE : View.VISIBLE);
+		selectionBar.setVisibility(downloads.selecting ? View.VISIBLE : View.GONE);
+		if (downloads.selecting) {
+			selectionCount.setText(getString(R.string.mod_selected_count_format, downloads.selected.size()));
+			downloadSelected.setEnabled(!downloads.selected.isEmpty());
+			deleteSelected.setEnabled(!downloads.selected.isEmpty());
+		} else {
+			downloadsTitle.setText(downloads.query.isEmpty() ? getString(R.string.workshop_downloads_title) : downloads.query);
 		}
 		downloadsAdapter.submitRows(buildDownloadRows());
 	}
@@ -1998,22 +2535,19 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			rows.add(DownloadRow.simple(DownloadRow.TYPE_LOADING, "library-loading"));
 			return rows;
 		}
-		rows.add(DownloadRow.simple(DownloadRow.TYPE_ACTIVE_HEADER, "active-header"));
 		List<DownloadTask> active = activeDownloadTasks();
-		if (active.isEmpty()) {
-			rows.add(DownloadRow.simple(DownloadRow.TYPE_ACTIVE_EMPTY, "active-empty"));
-		} else {
-			for (DownloadTask task : active) {
-				rows.add(DownloadRow.active(task));
-			}
+		if (!active.isEmpty() || !pendingDownloadQueue.isEmpty()) {
+			rows.add(DownloadRow.simple(DownloadRow.TYPE_ACTIVE_HEADER, "active-header"));
+			for (DownloadTask task : active) rows.add(DownloadRow.active(task));
+			for (PendingDownload request : pendingDownloadQueue) rows.add(DownloadRow.pending(request));
 		}
 		rows.add(DownloadRow.simple(DownloadRow.TYPE_DOWNLOADED_HEADER, "downloaded-header"));
 		if (librarySnapshot.entries.isEmpty()) {
 			rows.add(DownloadRow.simple(DownloadRow.TYPE_LIBRARY_EMPTY, "library-empty"));
+		} else if (downloads.visible.isEmpty()) {
+			rows.add(DownloadRow.simple(DownloadRow.TYPE_NO_MATCH, "library-filtered"));
 		} else {
-			for (SteamWorkshopLibrary.Entry entry : librarySnapshot.entries) {
-				rows.add(DownloadRow.entry(entry));
-			}
+			for (SteamWorkshopLibrary.Entry entry : downloads.visible) rows.add(DownloadRow.entry(entry, downloads));
 		}
 		return rows;
 	}
@@ -2021,12 +2555,34 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private View buildDownloadedSectionHeader(List<SteamWorkshopLibrary.Entry> entries) {
 		LinearLayout row = ExtraSettingsUi.horizontal(this);
 		row.setGravity(Gravity.CENTER_VERTICAL);
+		LinearLayout summary = ExtraSettingsUi.vertical(this);
+		row.addView(summary, weightedButtonParams(0));
 		TextView title = ExtraSettingsUi.sectionTitle(this, R.string.workshop_downloaded_section);
-		row.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-		List<SteamWorkshopLibrary.Entry> updatable = updatableEntries(entries);
-		if (!updatable.isEmpty()) {
-			MaterialButton updateAll = ExtraSettingsUi.textButton(this, getString(R.string.workshop_update_all, updatable.size()), R.drawable.ic_sync_24);
-			updateAll.setOnClickListener(localClick(false, this::updateAllDownloaded));
+		title.setText(title.getText() + " · " + entries.size());
+		summary.addView(title);
+		if (downloads.filter != WorkshopDownloads.Filter.ALL || downloads.window != SteamWorkshopCatalog.TimeWindow.ALL_TIME || !downloads.query.isEmpty()) {
+			summary.addView(ExtraSettingsUi.caption(this, getString(downloads.filter.label) + " · " + timeWindowLabel(downloads.window)));
+			if (!downloads.selecting) {
+				MaterialButton clear = libraryIconButton(R.drawable.ic_close_24, R.string.workshop_reset_filters);
+				clear.setOnClickListener(v -> {
+					downloads.query = "";
+					downloads.filter = WorkshopDownloads.Filter.ALL;
+					downloads.window = SteamWorkshopCatalog.TimeWindow.ALL_TIME;
+					SteamWorkshopPreferences.setChoice(this, "downloads_time", downloads.window);
+					applyDownloadFilters();
+				});
+				row.addView(clear);
+			}
+		}
+		int updatable = 0;
+		if (!downloads.selecting) {
+			for (SteamWorkshopLibrary.Entry entry : entries) {
+				if (WorkshopDownloads.Filter.UPDATES.matches(entry, librarySnapshot.installState(entry))) updatable++;
+			}
+		}
+		if (updatable > 0) {
+			MaterialButton updateAll = ExtraSettingsUi.textButton(this, getString(R.string.workshop_update_all, updatable), R.drawable.ic_sync_24);
+			updateAll.setOnClickListener(localClick(false, () -> queueDownloads(updatableEntries(downloads.visible))));
 			row.addView(updateAll);
 		}
 		return row;
@@ -2035,35 +2591,149 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private List<SteamWorkshopLibrary.Entry> updatableEntries(List<SteamWorkshopLibrary.Entry> entries) {
 		List<SteamWorkshopLibrary.Entry> updatable = new ArrayList<>();
 		for (SteamWorkshopLibrary.Entry entry : entries) {
-			if ("available".equals(entry.updateStatus) && librarySnapshot.installState(entry) == WorkshopInstallState.INSTALLED) {
+			if (WorkshopDownloads.Filter.UPDATES.matches(entry, librarySnapshot.installState(entry))) {
 				updatable.add(entry);
 			}
 		}
 		return updatable;
 	}
 
-	private void updateAllDownloaded() {
-		if (!libraryReady) return;
-		List<SteamWorkshopLibrary.Entry> updatable = updatableEntries(librarySnapshot.entries);
-		if (updatable.isEmpty()) {
+	private void downloadSelection() {
+		List<SteamWorkshopLibrary.Entry> selected = new ArrayList<>(downloads.selected.values());
+		Set<SteamWorkshopLibrary.Entry> missing = new LinkedHashSet<>();
+		boolean stationEnabled = SteamWorkshopPreferences.isSupplyStationEnabled(this);
+		for (SteamWorkshopLibrary.Entry entry : selected) {
+			if (!stationEnabled && SpireSupplyStationClient.SOURCE.equals(entry.resolutionSource)) {
+				showError(new IOException(getString(R.string.workshop_supply_station_disabled_update)));
+				return;
+			}
+			if (librarySnapshot.installState(entry) != WorkshopInstallState.INSTALLED) missing.add(entry);
+		}
+		if (!missing.isEmpty() && busy) {
+			showMessage(getString(R.string.workshop_operation_busy));
 			return;
 		}
-		int added = 0;
-		for (SteamWorkshopLibrary.Entry entry : updatable) {
-			PendingDownload request = pendingWorkshopUpdate(entryToItem(entry), entry);
-			if (isDownloadRequested(request)) {
-				continue;
+		downloads.endSelection();
+		renderDownloads();
+		if (missing.isEmpty()) {
+			queueDownloads(selected);
+			return;
+		}
+		checkReinstallPrerequisites(selected, missing);
+	}
+
+	private void checkReinstallPrerequisites(List<SteamWorkshopLibrary.Entry> selected, Set<SteamWorkshopLibrary.Entry> missing) {
+		int session = localSession;
+		showMessage(getString(R.string.workshop_status_checking_prerequisites));
+		runOperation(() -> {
+			Map<String, SteamWorkshopCatalog.Item> itemsById = new LinkedHashMap<>();
+			for (SteamWorkshopLibrary.Entry entry : missing) {
+				if (!itemsById.containsKey(entry.publishedFileId)) itemsById.put(entry.publishedFileId, entryToItem(entry));
 			}
+			Map<String, List<SteamWorkshopCatalog.RequiredItem>> details = catalog.loadPrerequisiteBatch(
+				new ArrayList<>(itemsById.values()), () -> requireLocalSession(session));
+			requireLocalSession(session);
+			Map<String, SteamWorkshopCatalog.RequiredItem> dependencies = new LinkedHashMap<>();
+			for (List<SteamWorkshopCatalog.RequiredItem> items : details.values()) {
+				for (SteamWorkshopCatalog.RequiredItem required : items) dependencies.put(required.getPublishedFileId(), required);
+			}
+			Map<String, SteamWorkshopCatalog.RequiredItem> absent = new LinkedHashMap<>();
+			for (SteamWorkshopCatalog.RequiredItem required : findMissingRequiredItems(new ArrayList<>(dependencies.values()), session)) {
+				absent.put(required.getPublishedFileId(), required);
+			}
+			return (Runnable) () -> confirmDownloadSelection(selected, missing, details, absent, session);
+		}, Runnable::run, error -> showPrerequisiteFailure(session, () -> checkReinstallPrerequisites(selected, missing),
+			R.string.workshop_download_selected, () -> queueDownloads(selected)), false);
+	}
+
+	private void showPrerequisiteFailure(int session, Runnable retry, int overrideLabel, Runnable downloadOnly) {
+		boolean station = SteamWorkshopPreferences.isSupplyStationEnabled(this);
+		MaterialAlertDialogBuilder dialog = new MaterialAlertDialogBuilder(this)
+			.setTitle(R.string.workshop_supply_station_prerequisites_title)
+			.setMessage(station ? R.string.workshop_supply_station_prerequisites_failed : R.string.workshop_prerequisites_retry)
+			.setNegativeButton(android.R.string.cancel, null)
+			.setPositiveButton(R.string.mod_install_retry, (d, which) -> {
+				if (localSessionReady(session)) retry.run();
+			});
+		if (station) dialog.setNeutralButton(overrideLabel, (d, which) -> {
+			if (localSessionReady(session) && SteamWorkshopPreferences.isSupplyStationEnabled(this)) downloadOnly.run();
+		});
+		localActionDialog = dialog.show();
+	}
+
+	private static String requestKey(PendingDownload request) {
+		return request.item.getPublishedFileId() + ":" + usesSupplyStation(request.selectedOption) + ":" + request.selectedOption.getBranch();
+	}
+
+	private void confirmDownloadSelection(List<SteamWorkshopLibrary.Entry> selected, Set<SteamWorkshopLibrary.Entry> missing,
+		Map<String, List<SteamWorkshopCatalog.RequiredItem>> details, Map<String, SteamWorkshopCatalog.RequiredItem> absent, int session) {
+		Map<String, PendingDownload> prerequisites = new LinkedHashMap<>();
+		List<PendingDownload> requests = new ArrayList<>();
+		for (SteamWorkshopLibrary.Entry entry : selected) {
+			PendingDownload request = pendingWorkshopUpdate(entryToItem(entry), entry);
+			requests.add(request);
+			List<SteamWorkshopCatalog.RequiredItem> items = details.get(entry.publishedFileId);
+			if (items == null || !missing.contains(entry)) continue;
+			for (SteamWorkshopCatalog.RequiredItem required : items) {
+				SteamWorkshopCatalog.RequiredItem dependency = absent.get(required.getPublishedFileId());
+				if (dependency == null) continue;
+				PendingDownload prerequisite = new PendingDownload(dependency.toItem(), request.selectedOption, false);
+				prerequisites.put(requestKey(prerequisite), prerequisite);
+			}
+		}
+		for (PendingDownload request : requests) prerequisites.remove(requestKey(request));
+		if (prerequisites.isEmpty()) {
+			enqueueBatch(requests);
+			return;
+		}
+		StringBuilder names = new StringBuilder();
+		for (PendingDownload request : prerequisites.values()) names.append(request.item.getTitle()).append(" · ").append(request.selectedOption.getBranch()).append('\n');
+		localActionDialog = new MaterialAlertDialogBuilder(this).setTitle(R.string.workshop_required_missing_title)
+			.setMessage(names.toString().trim()).setNegativeButton(android.R.string.cancel, null)
+			.setNeutralButton(R.string.workshop_download_selected, (d, which) -> {
+				if (localSessionReady(session)) enqueueBatch(requests);
+			}).setPositiveButton(R.string.workshop_download_required_and_current, (d, which) -> {
+				if (!localSessionReady(session)) return;
+				requests.addAll(0, prerequisites.values());
+				enqueueBatch(requests);
+			}).show();
+	}
+
+	private void queueDownloads(List<SteamWorkshopLibrary.Entry> entries) {
+		List<PendingDownload> requests = new ArrayList<>(entries.size());
+		for (SteamWorkshopLibrary.Entry entry : entries) requests.add(pendingWorkshopUpdate(entryToItem(entry), entry));
+		enqueueBatch(requests);
+	}
+
+	private void enqueueBatch(List<PendingDownload> requests) {
+		if (!libraryReady) return;
+		int added = 0;
+		for (PendingDownload request : requests) {
+			if (isDownloadRequested(request)) continue;
 			pendingDownloadQueue.add(request);
 			added++;
 		}
-		if (added == 0) {
-			return;
-		}
-		showMessage(getString(R.string.workshop_update_all_started, added));
+		if (added == 0) return;
+		showMessage(getString(R.string.workshop_download_queue_started, added));
 		pumpDownloadQueue();
+		renderDownloads();
 	}
 
+
+	private View buildPendingDownloadRow(PendingDownload request) {
+		LinearLayout row = ExtraSettingsUi.horizontal(this);
+		row.setGravity(Gravity.CENTER_VERTICAL);
+		row.addView(ExtraSettingsUi.icon(this, R.drawable.ic_ms_history_24, ExtraSettingsUi.COLOR_MUTED, 20));
+		String branch = emptyToFallback(request.selectedOption.getBranch(), getString(R.string.workshop_download_branch_ask_short));
+		TextView title = ExtraSettingsUi.caption(this, getString(R.string.workshop_waiting, request.item.getTitle(), branch));
+		title.setMaxLines(2);
+		title.setEllipsize(TextUtils.TruncateAt.END);
+		row.addView(title, weightedButtonParams(12));
+		MaterialButton cancel = libraryIconButton(R.drawable.ic_close_24, R.string.workshop_cancel_download);
+		cancel.setOnClickListener(localClick(false, () -> cancelQueuedDownload(request)));
+		row.addView(cancel);
+		return row;
+	}
 
 	private View buildActiveDownloadCard(DownloadTask task) {
 		MaterialCardView card = ExtraSettingsUi.card(this);
@@ -2073,9 +2743,11 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		LinearLayout content = ExtraSettingsUi.cardContent(this, card);
 		LinearLayout row = ExtraSettingsUi.horizontal(this);
 		row.setGravity(Gravity.CENTER_VERTICAL);
-		ImageView thumb = imageView(64, 64, 12);
-		imageLoader.load(task.item.getPreviewUrl(), thumb);
-		row.addView(thumb);
+		if (!tiled(downloadsList)) {
+			ImageView thumb = imageView(56, 56, 12);
+			imageLoader.load(task.item.getPreviewUrl(), thumb);
+			row.addView(thumb);
+		}
 		LinearLayout texts = ExtraSettingsUi.vertical(this);
 		LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
 		textParams.setMarginStart(ExtraSettingsUi.dp(this, 12));
@@ -2092,69 +2764,136 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		return card;
 	}
 
-	private View buildLibraryEntryCard(SteamWorkshopLibrary.Entry entry) {
+	private View buildLibraryEntryCard(DownloadRow row) {
+		SteamWorkshopLibrary.Entry entry = row.entry;
+		boolean tile = tiled(downloadsList);
+		boolean selectable = downloads.selectable(entry);
+		WorkshopInstallState state = librarySnapshot.installState(entry);
+		boolean installed = state == WorkshopInstallState.INSTALLED;
+		boolean update = installed && "available".equals(entry.updateStatus);
 		MaterialCardView card = ExtraSettingsUi.clickableCard(this);
 		card.setRadius(ExtraSettingsUi.dp(this, 16));
-		card.setStrokeWidth(0);
-		card.setCardBackgroundColor(ExtraSettingsUi.COLOR_SURFACE_CONTAINER);
+		card.setStrokeWidth(row.selected ? ExtraSettingsUi.dp(this, 2) : 0);
+		card.setStrokeColor(ExtraSettingsUi.COLOR_PRIMARY);
+		card.setCardBackgroundColor(row.selected ? ExtraSettingsUi.COLOR_PRIMARY_CONTAINER : ExtraSettingsUi.COLOR_SURFACE_CONTAINER);
+		if (row.selecting && !selectable) card.setAlpha(0.5f);
 		LinearLayout content = ExtraSettingsUi.cardContent(this, card);
-		content.setPadding(ExtraSettingsUi.dp(this, 12), ExtraSettingsUi.dp(this, 12), ExtraSettingsUi.dp(this, 12), ExtraSettingsUi.dp(this, 12));
-		LinearLayout top = ExtraSettingsUi.horizontal(this);
-		ImageView thumb = imageView(72, 72, 12);
+		int pad = ExtraSettingsUi.dp(this, tile ? 8 : 12);
+		content.setPadding(pad, pad, pad, ExtraSettingsUi.dp(this, 6));
+		LinearLayout top = tile ? ExtraSettingsUi.vertical(this) : ExtraSettingsUi.horizontal(this);
+		top.setGravity(Gravity.CENTER_VERTICAL);
+		ImageView thumb = imageView(60, 60, 10);
+		if (tile) top.addView(thumb, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ExtraSettingsUi.dp(this, 96)));
+		else top.addView(thumb);
 		imageLoader.load(entry.previewUrl, thumb);
-		top.addView(thumb);
 		LinearLayout texts = ExtraSettingsUi.vertical(this);
-		LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-		textParams.setMarginStart(ExtraSettingsUi.dp(this, 12));
-		top.addView(texts, textParams);
+		top.addView(texts, tile ? fullWidthTopMargin(8) : weightedButtonParams(12));
 		TextView title = ExtraSettingsUi.text(this, entry.title, 16, ExtraSettingsUi.COLOR_ON_SURFACE, Typeface.BOLD);
 		title.setMaxLines(2);
 		title.setEllipsize(TextUtils.TruncateAt.END);
 		texts.addView(title);
-		texts.addView(ExtraSettingsUi.caption(this, getString(R.string.workshop_item_byline, entry.publishedFileId, formatDate(entry.installedRemoteUpdatedAtMs))), fullWidthTopMargin(4));
-		String branchLabel = SpireSupplyStationClient.SOURCE.equals(entry.resolutionSource)
-			&& SpireSupplyStationClient.LEGACY_DEFAULT_BRANCH.equals(entry.workshopBranch)
-			? workshopBranchSourceLabel(entry.resolutionSource)
-			: getString(R.string.workshop_branch_installed_label, emptyToDash(entry.workshopBranch), workshopBranchSourceLabel(entry.resolutionSource));
-		texts.addView(ExtraSettingsUi.caption(this, branchLabel), fullWidthTopMargin(2));
-		SteamWorkshopCatalog.Item item = entryToItem(entry);
-		List<ExtraSettingsRepository.ModEntry> installedMods = librarySnapshot.installedMods(entry);
-		WorkshopInstallState installState = librarySnapshot.installState(entry);
-		boolean localInstalled = installState == WorkshopInstallState.INSTALLED;
-		texts.addView(ExtraSettingsUi.body(this, workshopInstallStateLabel(installState, entry)), fullWidthTopMargin(6));
-		boolean updateAvailable = localInstalled && "available".equals(entry.updateStatus);
-		MaterialButton primary = libraryIconButton(
-			!localInstalled || updateAvailable ? R.drawable.ic_download_24 : R.drawable.ic_info_24,
-			!localInstalled ? R.string.workshop_download_again : (updateAvailable ? R.string.workshop_redownload : R.string.workshop_view_details)
-		);
-		MaterialButton web = libraryIconButton(R.drawable.ic_open_in_new_24, R.string.workshop_open_item);
-		MaterialButton delete = libraryIconButton(R.drawable.ic_delete_24, R.string.workshop_delete_record);
-		primary.setOnClickListener(localClick(false, () -> {
-			if (!localInstalled) {
-				downloadAndImport(item);
-			} else if (updateAvailable) {
-				downloadWorkshopUpdate(entry, item);
-			} else {
-				showInstalledWorkshopModDetails(item, entry);
-			}
-		}));
-		web.setOnClickListener(localClick(false, () -> showItemDetails(item)));
-		delete.setOnClickListener(localClick(false, () -> showDeleteWorkshopRecordDialog(entry, installedMods)));
-		content.addView(top);
-		String importedIds = entry.importedModIds.isEmpty() ? "-" : TextUtils.join(", ", entry.importedModIds);
-		String manifestInfo = TextUtils.isEmpty(entry.resolvedManifestId) ? "" : " · " + getString(R.string.workshop_branch_manifest, entry.resolvedManifestId);
-		TextView meta = ExtraSettingsUi.caption(this, getString(R.string.workshop_installed_size, formatBytes(entry.installedBytes)) + " · " + getString(R.string.workshop_imported_mod_ids, importedIds) + manifestInfo);
+		String branch = SpireSupplyStationClient.LEGACY_DEFAULT_BRANCH.equals(entry.workshopBranch)
+			? workshopBranchSourceLabel(entry.resolutionSource) : entry.workshopBranch;
+		TextView meta = ExtraSettingsUi.caption(this, branch + " · " + formatBytes(entry.installedBytes) + " · " + shortDate(entry.installedAtMs / 1000L));
 		meta.setMaxLines(2);
 		meta.setEllipsize(TextUtils.TruncateAt.END);
-		content.addView(meta, fullWidthTopMargin(10));
-		LinearLayout actions = ExtraSettingsUi.horizontal(this);
-		actions.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
-		actions.addView(primary);
-		actions.addView(web, compactIconButtonParams());
-		actions.addView(delete, compactIconButtonParams());
-		content.addView(actions, fullWidthTopMargin(8));
-		card.setOnClickListener(localClick(false, () -> showItemDetails(item)));
+		texts.addView(meta, fullWidthTopMargin(3));
+		content.addView(top);
+
+		LinearLayout footer = tile ? ExtraSettingsUi.vertical(this) : ExtraSettingsUi.horizontal(this);
+		footer.setGravity(Gravity.CENTER_VERTICAL);
+		int tone = update ? ExtraSettingsUi.COLOR_PRIMARY : !installed || "failed".equals(entry.updateStatus)
+			? ExtraSettingsUi.COLOR_ERROR : ExtraSettingsUi.COLOR_ON_SURFACE_VARIANT;
+		TextView status = ExtraSettingsUi.text(this, shortStatus(state, entry), 13, tone, Typeface.BOLD);
+		status.setMinimumHeight(ExtraSettingsUi.dp(this, 36));
+		status.setGravity(Gravity.CENTER_VERTICAL);
+		int inset = ExtraSettingsUi.dp(this, 10);
+		status.setPadding(inset, 0, inset, 0);
+		GradientDrawable badge = new GradientDrawable();
+		badge.setColor(Color.argb(28, Color.red(tone), Color.green(tone), Color.blue(tone)));
+		badge.setCornerRadius(ExtraSettingsUi.dp(this, 18));
+		status.setBackground(badge);
+		FrameLayout statusSlot = new FrameLayout(this);
+		statusSlot.addView(status, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+		footer.addView(statusSlot, tile ? fullWidthTopMargin(0) : weightedButtonParams(0));
+		if (row.selecting) {
+			CheckBox checked = new CheckBox(this);
+			checked.setEnabled(selectable);
+			checked.setChecked(row.selected);
+			checked.setClickable(false);
+			checked.setFocusable(false);
+			checked.setContentDescription(entry.title);
+			footer.addView(checked);
+		} else {
+			status.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null,
+				MaterialSymbols.drawable(this, R.drawable.ic_expand_more_24, tone, 18), null);
+			status.setCompoundDrawablePadding(ExtraSettingsUi.dp(this, 4));
+			status.setOnClickListener(localClick(false, () -> showRecordInfo(entry, state)));
+			ExtraSettingsUi.applyRipple(status);
+			LinearLayout actions = ExtraSettingsUi.horizontal(this);
+			actions.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+			MaterialButton primary = libraryIconButton(
+				!installed || update ? R.drawable.ic_download_24 : R.drawable.ic_info_24,
+				!installed ? R.string.workshop_download_again : (update ? R.string.workshop_redownload : R.string.workshop_view_details));
+			primary.setOnClickListener(localClick(false, () -> {
+				SteamWorkshopCatalog.Item item = entryToItem(entry);
+				if (installed && !update) showInstalledWorkshopModDetails(item, entry);
+				else if (update) downloadWorkshopUpdate(entry, item);
+				else downloadAndImport(item);
+			}));
+			MaterialButton delete = libraryIconButton(R.drawable.ic_delete_24, R.string.workshop_delete_record);
+			delete.setOnClickListener(localClick(false, () -> showDeleteDialog(Collections.singletonList(entry), false)));
+			addCardButton(actions, notesButton(entry.publishedFileId), tile);
+			addCardButton(actions, primary, tile);
+			addCardButton(actions, delete, tile);
+			footer.addView(actions, new LinearLayout.LayoutParams(tile ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+		}
+		content.addView(footer, fullWidthTopMargin(4));
+		card.setOnClickListener(localClick(false, () -> {
+			if (downloads.selecting) toggleDownloadSelection(entry);
+			else {
+				detailRecordKey = entry.key();
+				showItemDetails(entryToItem(entry));
+			}
+		}));
+		int session = localSession;
+		card.setOnLongClickListener(v -> {
+			if (!localSessionReady(session)) return false;
+			toggleDownloadSelection(entry);
+			return true;
+		});
 		return card;
+	}
+
+	private void toggleDownloadSelection(SteamWorkshopLibrary.Entry entry) {
+		if (!entry.sameInstallation(librarySnapshot.byKey.get(entry.key())) || !downloads.selectable(entry)) {
+			showMessage(getString(R.string.workshop_nothing_selectable));
+			return;
+		}
+		downloads.toggle(entry);
+		renderDownloads();
+	}
+
+	private String shortStatus(WorkshopInstallState state, SteamWorkshopLibrary.Entry entry) {
+		if (state == WorkshopInstallState.MISSING) return getString(R.string.workshop_missing);
+		if (state == WorkshopInstallState.OTHER_SCOPE) return getString(R.string.workshop_other_scope);
+		if (state != WorkshopInstallState.INSTALLED) return getString(R.string.workshop_incomplete);
+		if ("available".equals(entry.updateStatus)) return getString(R.string.workshop_updates);
+		if ("failed".equals(entry.updateStatus)) return getString(R.string.workshop_check_failed);
+		return getString(R.string.workshop_installed);
+	}
+
+	private void showRecordInfo(SteamWorkshopLibrary.Entry entry, WorkshopInstallState state) {
+		StringBuilder info = new StringBuilder(workshopInstallStateLabel(state, entry)).append("\n\n");
+		appendLine(info, getString(R.string.workshop_published_file_id), entry.publishedFileId);
+		info.append(getString(R.string.workshop_branch_installed_label, entry.workshopBranch, workshopBranchSourceLabel(entry.resolutionSource))).append('\n');
+		if (!entry.resolvedManifestId.isEmpty()) info.append(getString(R.string.workshop_branch_manifest, entry.resolvedManifestId)).append('\n');
+		info.append(getString(R.string.workshop_imported_mod_ids, TextUtils.join(", ", entry.importedModIds))).append('\n');
+		info.append(getString(R.string.workshop_installed_size, formatBytes(entry.installedBytes))).append('\n');
+		appendLine(info, getString(R.string.workshop_sort_installed), formatDate(entry.installedAtMs));
+		appendLine(info, getString(R.string.workshop_updated_label), formatDate(entry.installedRemoteUpdatedAtMs));
+		localActionDialog = new MaterialAlertDialogBuilder(this).setTitle(entry.title).setMessage(info)
+			.setPositiveButton(android.R.string.ok, null).show();
 	}
 
 	private String workshopInstallStateLabel(WorkshopInstallState state, SteamWorkshopLibrary.Entry entry) {
@@ -2200,55 +2939,85 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		return button;
 	}
 
-	private LinearLayout.LayoutParams compactIconButtonParams() {
-		LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-		params.setMarginStart(ExtraSettingsUi.dp(this, 4));
-		return params;
-	}
-
-	private void showDeleteWorkshopRecordDialog(SteamWorkshopLibrary.Entry entry, List<ExtraSettingsRepository.ModEntry> installedMods) {
-		if (!libraryReady) return;
+	private void showDeleteDialog(List<SteamWorkshopLibrary.Entry> entries, boolean missingOnly) {
+		if (!libraryReady || entries.isEmpty()) return;
 		int session = localSession;
-		boolean canDeleteLocal = librarySnapshot.installState(entry) == WorkshopInstallState.INSTALLED && !installedMods.isEmpty();
+		WorkshopLibrarySnapshot snapshot = librarySnapshot;
+		int files = 0;
+		StringBuilder names = new StringBuilder();
+		for (SteamWorkshopLibrary.Entry entry : entries) {
+			names.append(entry.title).append(" · ").append(entry.workshopBranch).append('\n');
+			if (!missingOnly) files += snapshot.installedMods(entry).size();
+		}
 		LinearLayout content = ExtraSettingsUi.vertical(this);
-		content.setPadding(0, ExtraSettingsUi.dp(this, 8), 0, 0);
-		content.addView(ExtraSettingsUi.body(this, getString(R.string.workshop_delete_record_message, entry.title)));
 		CheckBox deleteLocal = new CheckBox(this);
-		deleteLocal.setText(getString(R.string.workshop_delete_record_local_files, installedMods.size()));
-		deleteLocal.setTextColor(ExtraSettingsUi.COLOR_ON_SURFACE);
-		deleteLocal.setEnabled(canDeleteLocal);
-		content.addView(deleteLocal, fullWidthTopMargin(12));
-		localActionDialog = ExtraSettingsUi.scrollableDialog(this, content)
-			.setTitle(R.string.workshop_delete_record_title)
+		if (files > 0) {
+			deleteLocal.setText(getString(R.string.workshop_delete_record_local_files, files));
+			deleteLocal.setTextColor(ExtraSettingsUi.COLOR_ON_SURFACE);
+			content.addView(deleteLocal);
+		}
+		String prompt = missingOnly ? getString(R.string.workshop_clear_missing_hint, entries.size())
+			: getString(R.string.workshop_delete_records_hint, entries.size());
+		content.addView(ExtraSettingsUi.body(this, names.toString().trim()), fullWidthTopMargin(12));
+		localActionDialog = ExtraSettingsUi.scrollableDialog(this, prompt, content)
+			.setTitle(missingOnly ? getString(R.string.workshop_clear_missing, entries.size()) : getString(R.string.workshop_delete_record_title))
 			.setNegativeButton(android.R.string.cancel, null)
 			.setPositiveButton(R.string.delete, (dialog, which) -> {
 				if (!localSessionReady(session)) return;
-				boolean deleteFiles = deleteLocal.isChecked() && canDeleteLocal;
-				runOperation(() -> {
-					SteamWorkshopLibrary.Entry live = currentLibraryEntry(entry);
-					requireLocalSession(session);
-					if (live == null) throw new IOException(getString(R.string.workshop_installed_mod_missing));
-					if (deleteFiles) {
-						File root = resolveInstallRoot(live, library.getCurrentScope());
-						requireLocalSession(session);
-						List<ExtraSettingsRepository.ModEntry> mods = root == null ? Collections.emptyList() : repository.listInstalledModManifestsUnder(root);
-						if (mods.isEmpty()) throw new IOException(getString(R.string.workshop_installed_mod_missing));
-						requireLocalSession(session);
-						repository.deleteWorkshopItemInstall(root.getAbsolutePath(), live.publishedFileId, mods);
-					} else {
-						requireLocalSession(session);
-					}
-					library.removeEntry(live);
-					return null;
-				}, ignored -> {
+				if (busy) {
+					showMessage(getString(R.string.workshop_operation_busy));
+					return;
+				}
+				boolean removeFiles = !missingOnly && deleteLocal.isChecked();
+				runOperation(() -> deleteRecords(entries, snapshot, session, missingOnly, removeFiles), count -> {
+					downloads.endSelection();
 					requestLibraryRefresh();
-					showMessage(getString(R.string.workshop_delete_record_done));
+					showMessage(getString(R.string.workshop_records_removed, count, entries.size()));
 				}, error -> {
 					requestLibraryRefresh();
 					showError(error);
-				});
-			})
-			.show();
+				}, false, MOD_IMPORT_EXECUTOR);
+			}).show();
+	}
+
+	// Serialize with Workshop import commits. Never hold the library lock across a MOD transaction.
+	private int deleteRecords(List<SteamWorkshopLibrary.Entry> targets, WorkshopLibrarySnapshot snapshot, int session,
+		boolean missingOnly, boolean removeFiles) throws Exception {
+		Map<String, SteamWorkshopLibrary.Entry> live = new LinkedHashMap<>();
+		for (SteamWorkshopLibrary.Entry entry : library.listEntries()) live.put(entry.key(), entry);
+		SteamWorkshopLibrary.Scope scope = library.getCurrentScope();
+		if (!sameScope(snapshot.currentScope, scope)) throw new IOException(getString(R.string.workshop_local_files_other_scope));
+		Map<String, SteamWorkshopLibrary.Entry> remove = new LinkedHashMap<>();
+		int removed = 0;
+		for (SteamWorkshopLibrary.Entry target : targets) {
+			requireLocalSession(session);
+			SteamWorkshopLibrary.Entry entry = live.get(target.key());
+			if (!target.sameInstallation(entry)) continue;
+			if (missingOnly && resolveInstallState(entry, Collections.emptyList(), scope) != WorkshopInstallState.MISSING) continue;
+			if (removeFiles && snapshot.installState(target) == WorkshopInstallState.INSTALLED) {
+				File root = resolveInstallRoot(entry, scope);
+				if (root == null || !root.equals(firstInstalledRoot(entry.installedRootPath)) || entry.installedRootPath.contains("\n")) continue;
+				List<ExtraSettingsRepository.ModEntry> installed = repository.listInstalledModManifestsUnder(root);
+				if (!sameLocalMods(snapshot.installedMods(target), installed)) continue;
+				requireLocalSession(session);
+				if (!sameScope(scope, library.getCurrentScope())) throw new IOException(getString(R.string.workshop_local_files_other_scope));
+				repository.deleteWorkshopItemInstall(root.getAbsolutePath(), entry.publishedFileId, installed);
+				// Finish this item even if the user leaves or a later removal fails.
+				removed += library.removeEntries(Collections.singletonMap(entry.key(), entry));
+			} else {
+				remove.put(entry.key(), entry);
+			}
+		}
+		requireLocalSession(session);
+		return removed + library.removeEntries(remove);
+	}
+
+	private boolean sameLocalMods(List<ExtraSettingsRepository.ModEntry> expected, List<ExtraSettingsRepository.ModEntry> actual) {
+		if (actual.isEmpty() || expected.size() != actual.size()) return false;
+		Set<String> matches = new LinkedHashSet<>();
+		for (ExtraSettingsRepository.ModEntry mod : expected) matches.add(mod.relativePath + "\n" + mod.modId + "\n" + mod.version);
+		for (ExtraSettingsRepository.ModEntry mod : actual) if (!matches.remove(mod.relativePath + "\n" + mod.modId + "\n" + mod.version)) return false;
+		return matches.isEmpty();
 	}
 
 	private void showSettings() {
@@ -2306,6 +3075,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		}), fullWidthTopMargin(8));
 		content.addView(settingsSwitchRow(R.drawable.ic_open_in_new_24, R.string.workshop_direct_access, getString(R.string.workshop_direct_access_hint), SteamWorkshopPreferences.isDirectAccessEnabled(this), checked -> {
 			SteamWorkshopPreferences.setDirectAccessEnabled(this, checked);
+			SteamWorkshopRouteWarmup.INSTANCE.start(getApplicationContext());
 			refreshSettingsSummary();
 			if (!checked) {
 				showMessage(getString(R.string.workshop_direct_access_disabled_notice));
@@ -2413,6 +3183,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private View drawerSortOption(SteamWorkshopCatalog.SortOption option, int iconRes) {
 		return drawerTextOption(iconRes, sortLabel(option), currentSortOption == option, () -> {
 			currentSortOption = option;
+			SteamWorkshopPreferences.setChoice(this, "browse_sort", option);
 			toggleDrawer(false);
 			loadWorkshopList(currentQuery, false);
 		});
@@ -2421,6 +3192,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private View drawerTimeOption(SteamWorkshopCatalog.TimeWindow window, int iconRes) {
 		return drawerTextOption(iconRes, timeWindowLabel(window), currentTimeWindow == window, () -> {
 			currentTimeWindow = window;
+			SteamWorkshopPreferences.setChoice(this, "browse_time", window);
 			toggleDrawer(false);
 			loadWorkshopList(currentQuery, false);
 		});
@@ -2434,7 +3206,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		if (!libraryReady) return;
 		DownloadTask activeTask = downloadTasks.get(item.getPublishedFileId());
 		if (activeTask != null && activeTask.isActive() && activeTask.downloadStarted) {
-			cancelDownload(item.getPublishedFileId());
+			if (checkPrerequisites) cancelDownload(item.getPublishedFileId());
 			return;
 		}
 		if (checkPrerequisites) {
@@ -2442,52 +3214,43 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 				showMessage(getString(R.string.workshop_operation_busy));
 				return;
 			}
+			if (isDownloadRequested(pendingDownload(item))) {
+				showMessage(getString(R.string.workshop_download_queue_started, pendingDownloadQueue.size()));
+				return;
+			}
 			int session = localSession;
 			DownloadTask checking = ensurePendingDownloadTask(item, getString(R.string.workshop_status_checking_prerequisites));
 			runOperation(
 				() -> {
-					SteamWorkshopCatalog.Detail detail = catalog.loadDetail(item);
-					requireLocalSession(session);
-					return new WorkshopPrerequisites(detail.getItem(), findMissingRequiredItems(detail.getRequiredItems(), session));
+					long started = SystemClock.elapsedRealtime();
+					try {
+						List<SteamWorkshopCatalog.RequiredItem> required = catalog.loadPrerequisites(item);
+						requireLocalSession(session);
+						return findMissingRequiredItems(required, session);
+					} finally {
+						Log.i("STS2WorkshopPerf", "prerequisites elapsed_ms=" + (SystemClock.elapsedRealtime() - started));
+					}
 				},
-				result -> {
+				missing -> {
 					if (checking.cancelled) return;
-					if (result.missing.isEmpty()) {
-						downloadAndImport(result.item, false);
+					if (missing.isEmpty()) {
+						downloadAndImport(item, false);
 					} else {
-						showMissingPrerequisitesDialog(result.item, result.missing);
+						showMissingPrerequisitesDialog(item, missing);
 					}
 				},
 				exception -> {
 					if (checking.cancelled) return;
 					finishDownloadTask(item.getPublishedFileId());
-					if (SteamWorkshopPreferences.isSupplyStationEnabled(this)) {
-						localActionDialog = new MaterialAlertDialogBuilder(this)
-							.setTitle(R.string.workshop_supply_station_prerequisites_title)
-							.setMessage(R.string.workshop_supply_station_prerequisites_failed)
-							.setNegativeButton(android.R.string.cancel, null)
-							.setPositiveButton(R.string.workshop_download_current_only, (dialog, which) -> {
-								if (localSessionReady(session)) downloadAndImport(item, false);
-							})
-							.show();
-					} else {
-						showError(exception);
-					}
+					showPrerequisiteFailure(session, () -> downloadAndImport(item),
+						R.string.workshop_download_current_only, () -> downloadAndImport(item, false));
 				},
 				false
 			);
 			return;
 		}
+		downloadTasks.remove(item.getPublishedFileId()); // Prerequisite check has finished.
 		enqueueDownload(pendingDownload(item));
-	}
-
-	private static final class WorkshopPrerequisites {
-		final SteamWorkshopCatalog.Item item;
-		final List<SteamWorkshopCatalog.RequiredItem> missing;
-		WorkshopPrerequisites(SteamWorkshopCatalog.Item item, List<SteamWorkshopCatalog.RequiredItem> missing) {
-			this.item = item;
-			this.missing = missing;
-		}
 	}
 
 	private void downloadWorkshopUpdate(SteamWorkshopLibrary.Entry entry, SteamWorkshopCatalog.Item item) {
@@ -2516,7 +3279,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			}
 		}
 		boolean useSupplyStation = installedFromStation || SteamWorkshopPreferences.isSupplyStationEnabled(this);
-		return new PendingDownload(item, fixedWorkshopBranchOption(branch, useSupplyStation), installedFromStation == useSupplyStation);
+		return new PendingDownload(item, fixedWorkshopBranchOption(branch, useSupplyStation), installedFromStation == useSupplyStation, entry);
 	}
 
 	private void enqueueDownload(PendingDownload request) {
@@ -2533,9 +3296,10 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	}
 
 	private int queuedDownloadIndex(PendingDownload request) {
+		if (request.scope == null) request.scope = librarySnapshot.currentScope;
 		for (int index = 0; index < pendingDownloadQueue.size(); index++) {
 			PendingDownload queued = pendingDownloadQueue.get(index);
-			if (queued != null && request.matches(queued.item, queued.selectedOption)) {
+			if (queued != null && request.matches(queued.item, queued.selectedOption, queued.scope)) {
 				return index;
 			}
 		}
@@ -2545,7 +3309,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private boolean isDownloadRequested(PendingDownload request) {
 		DownloadTask active = downloadTasks.get(request.item.getPublishedFileId());
 		return queuedDownloadIndex(request) >= 0
-			|| (active != null && active.isActive() && active.downloadStarted && request.matches(active.item, active.selectedOption));
+			|| (active != null && active.isActive() && active.downloadStarted && request.matches(active.item, active.selectedOption, active.scope));
 	}
 
 	private SteamWorkshopDownloader.BranchOption fixedWorkshopBranchOption(String branch, boolean useSupplyStation) {
@@ -2563,28 +3327,28 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		);
 	}
 
-	private static boolean usesSupplyStation(SteamWorkshopDownloader.BranchOption option) {
+	static boolean usesSupplyStation(SteamWorkshopDownloader.BranchOption option) {
 		return option != null && SpireSupplyStationClient.SOURCE.equals(option.getSource());
 	}
 
 	private void promptWorkshopBranchSelection(PendingDownload request) {
-		if (busy) {
-			pendingDownloadQueue.add(0, request);
-			return;
-		}
 		SteamWorkshopCatalog.Item item = request.item;
 		branchDialogActive = true;
+		choosingBranch = request;
 		DownloadTask resolving = ensurePendingDownloadTask(item, getString(R.string.workshop_status_resolving_branches));
+		SteamWorkshopDownloader downloader = new SteamWorkshopDownloader(getApplicationContext());
+		WorkshopTransfers owner = transfers;
 		runOperation(
-			() -> new SteamWorkshopDownloader(this).loadBranchOptions(item, usesSupplyStation(request.selectedOption)),
+			() -> {
+				owner.requireDownloadAllowed(request);
+				return downloader.loadBranchOptions(item, usesSupplyStation(request.selectedOption));
+			},
 			options -> {
 				if (!resolving.cancelled) showWorkshopBranchSelectionDialog(request, options);
-				else branchDialogActive = false;
 			},
 			exception -> {
-				branchDialogActive = false;
 				if (resolving.cancelled) return;
-				finishDownloadTask(item.getPublishedFileId());
+				finishChoosingBranch(request);
 				showError(exception);
 				pumpDownloadQueue();
 			},
@@ -2592,20 +3356,24 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		);
 	}
 
+	private void finishChoosingBranch(PendingDownload request) {
+		choosingBranch = null;
+		branchDialogActive = false;
+		finishDownloadTask(request.item.getPublishedFileId());
+	}
+
 	private void showWorkshopBranchSelectionDialog(PendingDownload request, List<SteamWorkshopDownloader.BranchOption> options) {
 		SteamWorkshopCatalog.Item item = request.item;
 		if (options == null || options.isEmpty()) {
-			branchDialogActive = false;
-			finishDownloadTask(item.getPublishedFileId());
+			finishChoosingBranch(request);
 			showMessage(getString(R.string.workshop_branch_dialog_empty));
 			pumpDownloadQueue();
 			return;
 		}
 		int session = localSession;
 		Runnable cancel = () -> {
-			if (!localSessionReady(session)) return;
-			branchDialogActive = false;
-			finishDownloadTask(item.getPublishedFileId());
+			if (!localSessionReady(session) || choosingBranch != request) return;
+			finishChoosingBranch(request);
 			pumpDownloadQueue();
 		};
 		LinearLayout content = ExtraSettingsUi.vertical(this);
@@ -2615,12 +3383,12 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		for (SteamWorkshopDownloader.BranchOption option : options) {
 			View row = buildWorkshopBranchOptionRow(option);
 			row.setOnClickListener(v -> {
-				if (!localSessionReady(session)) return;
-				if (dialogRef[0] != null) {
-					dialogRef[0].dismiss();
-				}
-				branchDialogActive = false;
-				startDownloadAndImport(item, option, request.updateExisting);
+				if (!localSessionReady(session) || choosingBranch != request) return;
+				dialogRef[0].dismiss();
+				finishChoosingBranch(request);
+				PendingDownload selected = new PendingDownload(item, option, request.updateExisting, request.installation);
+				selected.scope = request.scope;
+				if (!isDownloadRequested(selected)) pendingDownloadQueue.add(0, selected);
 				pumpDownloadQueue();
 			});
 			content.addView(row, fullWidthTopMargin(10));
@@ -2706,112 +3474,6 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		return emptyToDash(source);
 	}
 
-	private void startDownloadAndImport(SteamWorkshopCatalog.Item item, SteamWorkshopDownloader.BranchOption selectedOption, boolean updateExisting) {
-		if (!libraryReady) return;
-		int session = localSession;
-		SteamWorkshopLibrary.Scope scope = librarySnapshot.currentScope;
-		DownloadTask task = ensurePendingDownloadTask(item, getString(R.string.workshop_status_downloading));
-		task.selectedOption = selectedOption;
-		task.markDownloading(getString(R.string.workshop_status_downloading));
-		updateDownloadProgressBindings(task.publishedFileId);
-		showMessage(getString(R.string.workshop_download_background_started, item.getTitle()));
-		startWorkshopBackgroundThread("sts2-workshop-download", () -> {
-			try {
-				requireLocalSession(session);
-				SteamWorkshopDownloader downloader = new SteamWorkshopDownloader(this);
-				SteamWorkshopDownloader.BranchOption downloadOption = resolveDownloadBranchOptionIfNeeded(downloader, item, selectedOption);
-				SteamWorkshopDownloader.Result result = downloader.download(item, downloadOption, progress -> {
-					postDownloadProgress(item.getPublishedFileId(), progress);
-					return kotlin.Unit.INSTANCE;
-				}, task.cancellationToken);
-				runOnUiThreadIfActive(() -> {
-					if (task.cancelled) return;
-					task.markImporting(getString(R.string.workshop_importing_status));
-					updateDownloadProgressBindings(task.publishedFileId);
-					pendingImportQueue.addLast(new PendingImport(result, scope, updateExisting));
-					startNextImport();
-					pumpDownloadQueue();
-				});
-			} catch (Exception exception) {
-				runOnUiThreadIfActive(() -> {
-					if (!downloadTasks.remove(item.getPublishedFileId(), task)) return;
-					markDownloadUiStructureChanged();
-					refreshDownloadUi();
-					if (localSessionReady(session)) {
-						if (isCancelled(exception)) showMessage(getString(R.string.workshop_download_cancelled));
-						else showError(exception);
-					}
-					pumpDownloadQueue();
-				});
-			}
-		});
-	}
-
-	private SteamWorkshopDownloader.BranchOption resolveDownloadBranchOptionIfNeeded(SteamWorkshopDownloader downloader, SteamWorkshopCatalog.Item item, SteamWorkshopDownloader.BranchOption selectedOption) throws Exception {
-		if (downloader == null || item == null || selectedOption == null) {
-			return selectedOption;
-		}
-		if (!TextUtils.isEmpty(selectedOption.getManifestId()) || !TextUtils.isEmpty(selectedOption.getSource())) {
-			return selectedOption;
-		}
-		String branch = sanitizeWorkshopBranch(selectedOption.getBranch());
-		if (TextUtils.isEmpty(branch)) {
-			return selectedOption;
-		}
-		return downloader.loadBranchOption(item, branch);
-	}
-
-	private void postDownloadProgress(String publishedFileId, SteamWorkshopDownloader.Progress progress) {
-		if (isUiUnavailable()) {
-			return;
-		}
-		pendingProgressUpdates.put(publishedFileId, progress);
-		if (progressDrainPosted.compareAndSet(false, true)) {
-			mainHandler.postDelayed(() -> {
-				if (!isUiUnavailable()) {
-					drainDownloadProgressUpdates();
-				}
-			}, DOWNLOAD_PROGRESS_DRAIN_INTERVAL_MS);
-		}
-	}
-
-	private void drainDownloadProgressUpdates() {
-		progressDrainPosted.set(false);
-		List<String> ids = new ArrayList<>(pendingProgressUpdates.keySet());
-		for (String publishedFileId : ids) {
-			SteamWorkshopDownloader.Progress progress = pendingProgressUpdates.remove(publishedFileId);
-			if (progress != null) {
-				applyDownloadProgress(publishedFileId, progress);
-			}
-		}
-		if (!pendingProgressUpdates.isEmpty() && progressDrainPosted.compareAndSet(false, true)) {
-			mainHandler.postDelayed(() -> {
-				if (!isUiUnavailable()) {
-					drainDownloadProgressUpdates();
-				}
-			}, DOWNLOAD_PROGRESS_DRAIN_INTERVAL_MS);
-		}
-	}
-
-	private void applyDownloadProgress(String publishedFileId, SteamWorkshopDownloader.Progress progress) {
-		DownloadTask task = downloadTasks.get(publishedFileId);
-		if (task == null) {
-			return;
-		}
-		int percent = progress.getPercent();
-		String message = progress.getMessage();
-		boolean indeterminate = progress.getIndeterminate();
-		boolean visualChanged = task.percent != percent || task.indeterminate != indeterminate || !TextUtils.equals(task.message, message);
-		task.percent = percent;
-		task.indeterminate = indeterminate;
-		task.message = message;
-		task.downloadedBytes = progress.getDownloadedBytes();
-		task.totalBytes = progress.getTotalBytes();
-		if (visualChanged) {
-			scheduleDownloadUiRefresh();
-		}
-	}
-
 	private DownloadTask ensurePendingDownloadTask(SteamWorkshopCatalog.Item item, String message) {
 		DownloadTask task = downloadTasks.get(item.getPublishedFileId());
 		if (task == null || !task.isActive()) {
@@ -2828,30 +3490,19 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	}
 
 	private List<SteamWorkshopCatalog.RequiredItem> findMissingRequiredItems(List<SteamWorkshopCatalog.RequiredItem> requiredItems, int session) throws InterruptedIOException {
-		List<SteamWorkshopCatalog.RequiredItem> missing = new ArrayList<>();
-		if (requiredItems == null || requiredItems.isEmpty()) {
-			return missing;
-		}
-		List<SteamWorkshopLibrary.Entry> libraryEntries = library.listEntries();
-		requireLocalSession(session);
+		if (requiredItems.isEmpty()) return Collections.emptyList();
+		Map<String, SteamWorkshopCatalog.RequiredItem> absent = new LinkedHashMap<>();
+		for (SteamWorkshopCatalog.RequiredItem required : requiredItems) absent.put(required.getPublishedFileId(), required);
 		SteamWorkshopLibrary.Scope scope = library.getCurrentScope();
-		for (SteamWorkshopCatalog.RequiredItem required : requiredItems) {
+		for (SteamWorkshopLibrary.Entry entry : library.listEntries()) {
 			requireLocalSession(session);
-			if (!isRequiredItemInstalled(required, libraryEntries, scope)) {
-				missing.add(required);
+			if (absent.containsKey(entry.publishedFileId) && !findInstalledModsForWorkshop(entry, scope).isEmpty()) {
+				absent.remove(entry.publishedFileId);
+				if (absent.isEmpty()) return Collections.emptyList();
 			}
 		}
-		return missing;
-	}
-
-	private boolean isRequiredItemInstalled(SteamWorkshopCatalog.RequiredItem required, List<SteamWorkshopLibrary.Entry> libraryEntries, SteamWorkshopLibrary.Scope scope) {
-		String requiredId = required.getPublishedFileId();
-		for (SteamWorkshopLibrary.Entry entry : libraryEntries) {
-			if (requiredId.equals(entry.publishedFileId) && !findInstalledModsForWorkshop(entry, scope).isEmpty()) {
-				return true;
-			}
-		}
-		return false;
+		requireLocalSession(session);
+		return catalog.enrichRequiredItems(new ArrayList<>(absent.values()));
 	}
 
 	private void showMissingPrerequisitesDialog(SteamWorkshopCatalog.Item item, List<SteamWorkshopCatalog.RequiredItem> missing) {
@@ -2904,6 +3555,8 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 
 	private void queueRequiredDownloads(List<SteamWorkshopCatalog.RequiredItem> missing, SteamWorkshopCatalog.Item item) {
 		if (!libraryReady) return;
+		DownloadTask checking = downloadTasks.get(item.getPublishedFileId());
+		if (checking != null && !checking.downloadStarted) downloadTasks.remove(checking.publishedFileId);
 		PendingDownload current = pendingDownload(item);
 		int currentIndex = queuedDownloadIndex(current);
 		int insertionIndex = currentIndex < 0 ? pendingDownloadQueue.size() : currentIndex;
@@ -2921,77 +3574,42 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	}
 
 	private void pumpDownloadQueue() {
-		if (!libraryReady || isUiUnavailable()) return;
-		int index = 0;
-		while (index < pendingDownloadQueue.size() && activeDownloadCount() < MAX_CONCURRENT_DOWNLOADS && !branchDialogActive) {
-			PendingDownload next = pendingDownloadQueue.get(index);
-			if (next == null || next.item == null) {
-				pendingDownloadQueue.remove(index);
-				continue;
-			}
-			DownloadTask existing = downloadTasks.get(next.item.getPublishedFileId());
-			if (existing != null && existing.isActive() && existing.downloadStarted) {
-				if (next.matches(existing.item, existing.selectedOption)) {
-					pendingDownloadQueue.remove(index);
-				} else {
-					// One visible task per item: retain a different branch until this one finishes importing.
-					index++;
-				}
-				continue;
-			}
-			pendingDownloadQueue.remove(index);
-			if (next.updateExisting && usesSupplyStation(next.selectedOption) && !SteamWorkshopPreferences.isSupplyStationEnabled(this)) {
-				finishDownloadTask(next.item.getPublishedFileId());
-				showError(new IOException(getString(R.string.workshop_supply_station_disabled_update)));
-				continue;
-			}
-			if (TextUtils.isEmpty(next.selectedOption.getBranch())) {
-				promptWorkshopBranchSelection(next);
-				return;
-			}
-			startDownloadAndImport(next.item, next.selectedOption, next.updateExisting);
+		if (!libraryReady || isUiUnavailable() || librarySnapshot.currentScope == null) return;
+		boolean starting = !transfers.hasService();
+		transfers.admit(librarySnapshot.currentScope);
+		if (!starting || !transfers.hasService()) return;
+		if (pendingDownloadQueue.size() == 1) {
+			showMessage(getString(R.string.workshop_download_background_started, pendingDownloadQueue.get(0).item.getTitle()));
+		}
+		if (!requestedTransferNotifications && android.os.Build.VERSION.SDK_INT >= 33
+			&& checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+			// Android still permits foreground work if notification visibility is declined.
+			requestedTransferNotifications = true;
+			requestPermissions(new String[] { android.Manifest.permission.POST_NOTIFICATIONS }, WORKSHOP_NOTIFICATION_PERMISSION);
 		}
 	}
 
-	private int activeDownloadCount() {
-		int count = 0;
-		for (DownloadTask task : downloadTasks.values()) {
-			if (task != null && task.isActive() && task.downloadStarted && !task.importing) {
-				count++;
-			}
-		}
-		return count;
+	private void cancelQueuedDownload(PendingDownload request) {
+		if (!libraryReady || !pendingDownloadQueue.remove(request)) return;
+		showMessage(getString(R.string.workshop_download_cancelled));
+		pumpDownloadQueue();
 	}
-
 
 	private void cancelDownload(String publishedFileId) {
 		if (!libraryReady) return;
 		DownloadTask task = downloadTasks.get(publishedFileId);
-		if (task == null) {
+		if (task == null) return;
+		if (!task.cancel()) {
+			showMessage(getString(R.string.workshop_operation_busy));
 			return;
 		}
-		boolean currentImport = activeImport != null && publishedFileId.equals(activeImport.result.getItem().getPublishedFileId());
-		if (currentImport && importCommitRunning) {
-			showMessage(getString(R.string.workshop_operation_busy)); // Don't interrupt a file/index commit.
-			return;
+		if (choosingBranch != null && publishedFileId.equals(choosingBranch.item.getPublishedFileId())) {
+			choosingBranch = null;
+			branchDialogActive = false;
 		}
-		task.cancel();
-		downloadTasks.remove(publishedFileId);
-		pendingDownloadQueue.removeIf(item -> item != null && item.item != null && publishedFileId.equals(item.item.getPublishedFileId()));
-		pendingImportQueue.removeIf(pending -> {
-			if (pending != null && publishedFileId.equals(pending.result.getItem().getPublishedFileId())) {
-				discardWorkshopImport(pending.prepared);
-				return true;
-			}
-			return false;
-		});
-		if (currentImport) {
-			if (modImportDialog != null) modImportDialog.dismiss();
-			discardWorkshopImport(activeImport.prepared);
-			finishImportAndContinue();
-		}
-		markDownloadUiStructureChanged();
-		refreshDownloadUi();
+		pendingDownloadQueue.removeIf(request -> request.matches(task.item, task.selectedOption, task.scope));
+		if (task.pendingImport != null) transfers.discard(task.pendingImport);
+		finishDownloadTask(publishedFileId);
 		showMessage(getString(R.string.workshop_download_cancelled));
 		pumpDownloadQueue();
 	}
@@ -3024,8 +3642,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 					if (holder instanceof WorkshopItemHolder) ((WorkshopItemHolder) holder).refreshControl();
 				}
 			} else if (value == SCREEN_DETAIL && lastDetailResult != null && detailActions != null) {
-				detailActions.removeViewAt(0);
-				detailActions.addView(buildDownloadControl(lastDetailResult.getItem(), true), 0, weightedButtonParams(0));
+				refreshDetailActions(lastDetailResult.getItem());
 			} else if (value == SCREEN_DOWNLOADS && downloadsAdapter != null) {
 				renderDownloads();
 			}
@@ -3128,7 +3745,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		}
 	}
 
-	private void scheduleDownloadUiRefresh() {
+	void scheduleDownloadUiRefresh() {
 		if (downloadUiRefreshScheduled) {
 			return;
 		}
@@ -3144,178 +3761,78 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		}, delay);
 	}
 
-	private void discardWorkshopImport(ExtraSettingsRepository.PreparedModImport prepared) {
-		if (prepared == null) return;
-		MOD_IMPORT_EXECUTOR.execute(() -> repository.discardPreparedModImport(prepared));
-	}
-
-	private void suspendUncommittedImport() {
+	private void detachTransfers() {
+		if (transfers != null) transfers.detach(this);
 		if (modImportDialog != null) {
 			modImportDialog.dismiss();
 			modImportDialog = null;
 		}
-		if (activeImport == null || importCommitRunning) return;
-		pendingImportQueue.addFirst(activeImport);
-		activeImport = null;
-		importBusy = false;
 	}
 
-	private void startNextImport() {
-		if (!libraryReady || importBusy || isUiUnavailable()) {
-			return;
+	void onWorkshopTransfersChanged(String imported) {
+		if (!libraryReady || !resumed || isUiUnavailable()) return;
+		if (imported != null) {
+			requestLibraryRefresh();
+			showMessage(getString(R.string.workshop_import_done, imported));
 		}
-		PendingImport next = pendingImportQueue.pollFirst();
-		if (next == null) {
-			return;
+		for (DownloadTask task : downloadTasks.values()) {
+			if (task.pendingImport != null && task.pendingImport.waitingForReadiness) {
+				invalidateLocalSession();
+				refreshLocalControls();
+				checkLocalReadiness();
+				return;
+			}
 		}
-		activeImport = next;
-		importBusy = true;
-		prepareWorkshopImport(next);
+		markDownloadUiStructureChanged();
+		refreshDownloadUi();
+		showNextTransferChoice();
 	}
 
-	private void finishImportAndContinue() {
-		activeImport = null;
-		importCommitRunning = false;
-		importBusy = false;
-		startNextImport();
-		pumpDownloadQueue();
-	}
-
-	private enum ImportTarget { NEW, UPDATE, SOURCE_CHANGE }
-
-	private ImportTarget currentImportTarget(PendingImport request, SteamWorkshopLibrary.Scope scope) {
-		SteamWorkshopDownloader.Result result = request.result;
-		boolean fromStation = SpireSupplyStationClient.SOURCE.equals(result.getResolutionSource());
-		ImportTarget target = ImportTarget.NEW;
-		for (SteamWorkshopLibrary.Entry entry : library.listEntries()) {
-			if (!entry.publishedFileId.equals(result.getItem().getPublishedFileId()) || !entry.workshopBranch.equals(result.getBranch())
-				|| !entryBelongsToScope(entry, scope)) continue;
-			if (fromStation != SpireSupplyStationClient.SOURCE.equals(entry.resolutionSource)) return ImportTarget.SOURCE_CHANGE;
-			if (request.updateExisting && !findInstalledModsForWorkshop(entry, scope).isEmpty()) target = ImportTarget.UPDATE;
-		}
-		return target;
-	}
-
-	private void prepareWorkshopImport(PendingImport request) {
+	private void showNextTransferChoice() {
+		if (!libraryReady || !resumed || isUiUnavailable() || branchDialogActive || modImportDialog != null) return;
 		int session = localSession;
-		SteamWorkshopDownloader.Result result = request.result;
-		String groupName = SteamWorkshopPreferences.getDownloadGroup(this);
-		ExtraSettingsRepository.PreparedModImport retained = request.prepared;
-		MOD_IMPORT_EXECUTOR.execute(() -> {
-			ExtraSettingsRepository.PreparedModImport preparedForAttempt = retained;
-			try {
-				requireLocalSession(session);
-				SteamWorkshopLibrary.Scope scope = library.getCurrentScope();
-				if (!sameScope(request.scope, scope)) {
-					throw new IOException(getString(R.string.workshop_local_files_other_scope));
-				}
-				if (preparedForAttempt == null) {
-					preparedForAttempt = repository.prepareDownloadedModDirectory(result.getOutputDir(), result.getItem().getTitle());
-				}
-				ExtraSettingsRepository.PreparedModImport prepared = preparedForAttempt;
-				requireLocalSession(session);
-				ImportTarget target = currentImportTarget(request, scope);
-				requireLocalSession(session);
-				// A download from the other source may share the same branch and install root.
-				List<ExtraSettingsRepository.ModImportConflict> conflicts = target == ImportTarget.SOURCE_CHANGE ? repository.findCurrentImportConflicts(prepared)
-					: target == ImportTarget.UPDATE ? Collections.emptyList() : repository.findCurrentWorkshopImportConflicts(prepared, groupName, result.getItem().getPublishedFileId(), result.getBranch());
-				runOnUiThread(() -> {
-					if (!localSessionReady(session) || isUiUnavailable() || activeImport != request) {
-						if (prepared != retained) discardWorkshopImport(prepared);
-						return;
-					}
-					request.prepared = prepared;
-					if (conflicts.isEmpty()) {
-						commitPreparedWorkshopImport(request, session, groupName, target == ImportTarget.UPDATE);
-					} else {
-						Runnable cancel = () -> {
-							if (!localSessionReady(session) || activeImport != request) return;
-							discardWorkshopImport(prepared);
-							finishDownloadTask(result.getItem().getPublishedFileId());
-							showMessage(getString(R.string.status_import_mod_cancelled));
-							finishImportAndContinue();
-						};
-						showModImportConflictDialog(prepared, conflicts, cancel,
-							() -> commitPreparedWorkshopImport(request, session, groupName, true), cancel);
-					}
-				});
-			} catch (Exception exception) {
-				if (preparedForAttempt != retained) repository.discardPreparedModImport(preparedForAttempt);
-				runOnUiThreadIfActive(() -> {
-					if (!localSessionReady(session) || activeImport != request) return;
-					discardWorkshopImport(request.prepared);
-					finishDownloadTask(result.getItem().getPublishedFileId());
-					showError(exception);
-					finishImportAndContinue();
-				});
-			}
-		});
-	}
-
-	private void commitPreparedWorkshopImport(PendingImport request, int session, String groupName, boolean replaceExistingConflicts) {
-		if (!localSessionReady(session) || activeImport != request || importCommitRunning || isUiUnavailable()) return;
-		ExtraSettingsRepository.PreparedModImport prepared = request.prepared;
-		SteamWorkshopDownloader.Result result = request.result;
-		// The download card already reports import progress. Don't cover the public catalog.
-		importCommitRunning = true;
-		DownloadTask task = downloadTasks.get(result.getItem().getPublishedFileId());
-		if (task != null) {
-			task.markImporting(getString(R.string.workshop_importing_status));
-			updateDownloadProgressBindings(task.publishedFileId);
+		for (DownloadTask task : downloadTasks.values()) {
+			PendingImport pending = task.pendingImport;
+			if (pending == null || pending.conflicts == null) continue;
+			List<ExtraSettingsRepository.ModImportConflict> shown = pending.conflicts;
+			Runnable keep = () -> {
+				if (!localSessionReady(session) || pending.conflicts != shown) return;
+				modImportDialog = null;
+				transfers.decide(task, false);
+				showMessage(getString(R.string.status_import_mod_cancelled));
+			};
+			showModImportConflictDialog(shown, keep, () -> {
+				if (!localSessionReady(session) || pending.conflicts != shown) return;
+				modImportDialog = null;
+				transfers.decide(task, true);
+			});
+			return;
 		}
-		MOD_IMPORT_EXECUTOR.execute(() -> {
-			ExtraSettingsRepository.WorkshopModImportResult importResult = null;
-			boolean finalized = false;
-			try {
-				requireLocalSession(session);
-				if (!sameScope(request.scope, library.getCurrentScope())) throw new IOException(getString(R.string.workshop_local_files_other_scope));
-				importResult = repository.commitPreparedWorkshopModImport(prepared, groupName,
-					result.getItem().getPublishedFileId(), result.getBranch(), replaceExistingConflicts);
-				requireLocalSession(session);
-				if (!isInstallPathUnder(importResult.installRoot, request.scope.rootDir)) throw new IOException(getString(R.string.workshop_local_files_other_scope));
-				library.recordInstall(result.getItem(), importResult.installRoot, importResult.installedEntries, SteamWorkshopLibrary.InstallContext.fromDownloadResult(result));
-				repository.finalizeWorkshopModImport(importResult);
-				finalized = true;
-				SteamWorkshopDownloadCleaner.deleteImportedDownloadDirectory(this, result.getOutputDir());
-				String importedName = importResult.importedName;
-				String notice = importResult.fileNotice;
-				runOnUiThreadIfActive(() -> {
-					requestLibraryRefresh();
-					// Local controls use the refreshed index; never publish metadata from an old
-					// download into a newer catalog/subscription page.
-					finishDownloadTask(result.getItem().getPublishedFileId());
-					if (!localSessionReady(session)) {
-						finishImportAndContinue();
-						return;
-					}
-					showMessage(getString(R.string.workshop_import_done, importedName));
-					if (!TextUtils.isEmpty(notice)) {
-						modImportDialog = new MaterialAlertDialogBuilder(this).setTitle(R.string.mod_import_file_notice_title)
-							.setMessage(notice).setPositiveButton(android.R.string.ok, null)
-							.setOnDismissListener(dialog -> { if (!isUiUnavailable()) finishImportAndContinue(); }).show();
-					}
-					else finishImportAndContinue();
-				});
-			} catch (Exception exception) {
-				if (importResult != null && !finalized) {
-					try {
-						repository.rollbackWorkshopModImport(importResult);
-					} catch (Exception rollbackException) {
-						exception.addSuppressed(rollbackException);
-					}
-				}
-				runOnUiThreadIfActive(() -> {
-					finishDownloadTask(result.getItem().getPublishedFileId());
-					if (localSessionReady(session)) {
-						if (isCancelled(exception)) showMessage(getString(R.string.status_import_mod_cancelled));
-						else showError(exception);
-					}
-					finishImportAndContinue();
-				});
-			} finally {
-				repository.discardPreparedModImport(prepared);
-			}
-		});
+		WorkshopTransfers.Notice notice = transfers.notices.peekFirst();
+		if (notice != null) {
+			String text = notice.error == null ? notice.text : isCancelled(notice.error)
+				? getString(R.string.workshop_download_cancelled) : userFacingErrorMessage(notice.error);
+			Runnable acknowledge = () -> {
+				if (!localSessionReady(session) || transfers.notices.peekFirst() != notice) return;
+				transfers.notices.removeFirst();
+				modImportDialog = null;
+				mainHandler.post(this::showNextTransferChoice);
+			};
+			modImportDialog = new MaterialAlertDialogBuilder(this)
+				.setTitle(notice.error == null ? R.string.mod_import_file_notice_title : R.string.error_operation_failed)
+				.setMessage(TextUtils.isEmpty(notice.title) ? text : notice.title + "\n\n" + text)
+				.setPositiveButton(android.R.string.ok, (dialog, which) -> acknowledge.run())
+				.setOnCancelListener(dialog -> acknowledge.run()).show();
+			return;
+		}
+		if (busy) return;
+		for (int index = 0; index < pendingDownloadQueue.size(); index++) {
+			PendingDownload request = pendingDownloadQueue.get(index);
+			if (!TextUtils.isEmpty(request.selectedOption.getBranch()) || downloadTasks.containsKey(request.item.getPublishedFileId())) continue;
+			pendingDownloadQueue.remove(index);
+			promptWorkshopBranchSelection(request);
+			return;
+		}
 	}
 
 	private void checkTrackedUpdates() {
@@ -3577,15 +4094,15 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			.show();
 	}
 
-	private void showModImportConflictDialog(ExtraSettingsRepository.PreparedModImport preparedImport, List<ExtraSettingsRepository.ModImportConflict> conflicts, Runnable keepOriginal, Runnable useNew, Runnable cancelImport) {
+	private void showModImportConflictDialog(List<ExtraSettingsRepository.ModImportConflict> conflicts, Runnable keepOriginal, Runnable useNew) {
 		LinearLayout content = ExtraSettingsUi.vertical(this);
 		content.setPadding(ExtraSettingsUi.dp(this, 4), ExtraSettingsUi.dp(this, 8), ExtraSettingsUi.dp(this, 4), 0);
 		content.addView(ExtraSettingsUi.body(this, getString(R.string.mod_import_conflict_message)));
 		for (ExtraSettingsRepository.ModImportConflict conflict : conflicts) {
 			TextView conflictTitle = ExtraSettingsUi.text(this, getString(R.string.mod_import_conflict_id_format, conflict.modId), 15, ExtraSettingsUi.COLOR_ON_SURFACE, Typeface.BOLD);
 			content.addView(conflictTitle, fullWidthTopMargin(12));
-			if (!conflict.existingEntries.isEmpty()) {
-				content.addView(buildImportConflictInfoCard(getString(R.string.mod_import_conflict_original), conflict.existingEntries.get(0)));
+			for (ExtraSettingsRepository.ModEntry entry : conflict.existingEntries) {
+				content.addView(buildImportConflictInfoCard(getString(R.string.mod_import_conflict_original), entry));
 			}
 			content.addView(buildImportConflictInfoCard(getString(R.string.mod_import_conflict_incoming), conflict.incomingEntry));
 		}
@@ -3595,40 +4112,9 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			.setTitle(R.string.mod_import_conflict_title)
 			.setView(scrollView)
 			.setNegativeButton(R.string.mod_import_conflict_keep_original, (dialog, which) -> keepOriginal.run())
-			.setNeutralButton(android.R.string.cancel, (dialog, which) -> cancelImport.run())
+			.setNeutralButton(android.R.string.cancel, (dialog, which) -> keepOriginal.run())
 			.setPositiveButton(R.string.mod_import_conflict_use_new, (dialog, which) -> useNew.run())
-			.setOnCancelListener(dialog -> cancelImport.run())
-			.show();
-	}
-
-	private void showModImportPathConflictDialog(ExtraSettingsRepository.PreparedModImport preparedImport, List<ExtraSettingsRepository.ModImportPathConflict> conflicts, Runnable keepInstalled, Runnable replaceFiles, Runnable cancelImport) {
-		LinearLayout content = ExtraSettingsUi.vertical(this);
-		content.setPadding(ExtraSettingsUi.dp(this, 4), ExtraSettingsUi.dp(this, 8), ExtraSettingsUi.dp(this, 4), 0);
-		content.addView(ExtraSettingsUi.body(this, getString(R.string.mod_import_path_conflict_message)));
-		int visibleCount = Math.min(12, conflicts.size());
-		for (int i = 0; i < visibleCount; i++) {
-			ExtraSettingsRepository.ModImportPathConflict conflict = conflicts.get(i);
-			MaterialCardView card = ExtraSettingsUi.card(this);
-			card.setRadius(ExtraSettingsUi.dp(this, 16));
-			LinearLayout cardContent = ExtraSettingsUi.cardContent(this, card);
-			cardContent.addView(ExtraSettingsUi.text(this, conflict.relativePath, 14, ExtraSettingsUi.COLOR_ON_SURFACE, Typeface.BOLD));
-			if (!TextUtils.isEmpty(conflict.existingOwnerLabel)) {
-				cardContent.addView(ExtraSettingsUi.caption(this, getString(R.string.mod_import_path_conflict_owner, conflict.existingOwnerLabel)));
-			}
-			ExtraSettingsUi.addSmallSpacing(content, card);
-		}
-		if (conflicts.size() > visibleCount) {
-			content.addView(ExtraSettingsUi.caption(this, getString(R.string.mod_import_path_conflict_more, conflicts.size() - visibleCount)));
-		}
-		ScrollView scrollView = new ScrollView(this);
-		scrollView.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-		new MaterialAlertDialogBuilder(this)
-			.setTitle(R.string.mod_import_path_conflict_title)
-			.setView(scrollView)
-			.setNegativeButton(R.string.mod_import_path_conflict_keep_installed, (dialog, which) -> keepInstalled.run())
-			.setNeutralButton(android.R.string.cancel, (dialog, which) -> cancelImport.run())
-			.setPositiveButton(R.string.mod_import_path_conflict_replace_files, (dialog, which) -> replaceFiles.run())
-			.setOnCancelListener(dialog -> cancelImport.run())
+			.setOnCancelListener(dialog -> keepOriginal.run())
 			.show();
 	}
 
@@ -3656,6 +4142,10 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	}
 
 	private <T> void runOperation(Operation<T> operation, Success<T> success, Failure failure, boolean showTopSpinner) {
+		runOperation(operation, success, failure, showTopSpinner, task -> startWorkshopBackgroundThread("sts2-workshop-operation", task));
+	}
+
+	private <T> void runOperation(Operation<T> operation, Success<T> success, Failure failure, boolean showTopSpinner, java.util.concurrent.Executor executor) {
 		if (!libraryReady || busy || isUiUnavailable()) {
 			return;
 		}
@@ -3663,7 +4153,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		operationShowsSpinner = showTopSpinner;
 		updateTopSpinner();
 		int session = localSession;
-		startWorkshopBackgroundThread("sts2-workshop-operation", () -> {
+		executor.execute(() -> {
 			try {
 				requireLocalSession(session);
 				T value = operation.run();
@@ -3691,7 +4181,9 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	}
 
 	private void updateTopSpinner() {
-		if (progressBar != null) progressBar.setVisibility(loadingFirstPage || operationShowsSpinner ? View.VISIBLE : View.GONE);
+		if (progressBar == null) return;
+		boolean waitingForList = loadingFirstPage && previewNotice.getVisibility() != View.VISIBLE;
+		progressBar.setVisibility(waitingForList || operationShowsSpinner ? View.VISIBLE : View.GONE);
 	}
 
 	private void startWorkshopBackgroundThread(String name, Runnable task) {
@@ -3825,11 +4317,28 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		return getString(R.string.workshop_update_unknown);
 	}
 
-	private String byline(SteamWorkshopCatalog.Item item) {
-		if (!TextUtils.isEmpty(item.getAuthorName())) {
-			return getString(R.string.workshop_item_author, item.getAuthorName());
-		}
-		return getString(R.string.workshop_item_byline, item.getPublishedFileId(), formatDate(item.getTimeUpdatedEpochSeconds() * 1000L));
+	private final DateFormat cardDate = DateFormat.getDateInstance(DateFormat.SHORT);
+
+	private String shortDate(long seconds) {
+		return seconds > 0L ? cardDate.format(new java.util.Date(seconds * 1000L)) : "—";
+	}
+
+	private void bindAuthor(TextView view, SteamWorkshopCatalog.Item item) {
+		long id = item.getCreatorSteamId();
+		String name = emptyToFallback(item.getAuthorName(), id > 0 ? Long.toString(id) : "");
+		view.setText(name.isEmpty() ? "#" + item.getPublishedFileId() : getString(R.string.workshop_item_author, name));
+		view.setTextColor(id > 0 ? ExtraSettingsUi.COLOR_PRIMARY : ExtraSettingsUi.COLOR_MUTED);
+		view.setContentDescription(id > 0 ? getString(R.string.workshop_by_author, name) : null);
+		int generation = listGeneration;
+		view.setOnClickListener(id <= 0 ? null : v -> {
+			if (generation != listGeneration) return;
+			authorId = id;
+			authorLabel = getString(R.string.workshop_by_author, name);
+			openedFromMods = false;
+			showScreen(SCREEN_LIST);
+			requestFirstPage("", false);
+		});
+		view.setClickable(id > 0);
 	}
 
 	private String itemMetaLine(SteamWorkshopCatalog.Item item) {
@@ -3931,13 +4440,11 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 
 	private ImageView imageView(int widthDp, int heightDp, int radiusDp) {
 		ImageView image = new ImageView(this);
-		image.setScaleType(ImageView.ScaleType.CENTER_CROP);
 		GradientDrawable background = new GradientDrawable();
 		background.setColor(ExtraSettingsUi.COLOR_SURFACE_VARIANT);
 		background.setCornerRadius(ExtraSettingsUi.dp(this, radiusDp));
 		image.setBackground(background);
 		image.setClipToOutline(true);
-		image.setImageDrawable(MaterialSymbols.drawable(this, R.drawable.ic_steam_24, ExtraSettingsUi.COLOR_MUTED, 28));
 		image.setPadding(0, 0, 0, 0);
 		image.setLayoutParams(new LinearLayout.LayoutParams(ExtraSettingsUi.dp(this, widthDp), ExtraSettingsUi.dp(this, heightDp)));
 		return image;
@@ -3990,15 +4497,26 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private interface Failure { void run(Exception exception); }
 	private interface BoolConsumer { void accept(boolean value); }
 
-	private static final class PendingDownload {
+	static final class PendingDownload {
 		final SteamWorkshopCatalog.Item item;
 		final SteamWorkshopDownloader.BranchOption selectedOption;
 		final boolean updateExisting;
+		final SteamWorkshopLibrary.Entry installation;
+		SteamWorkshopLibrary.Scope scope;
 
 		PendingDownload(SteamWorkshopCatalog.Item item, SteamWorkshopDownloader.BranchOption selectedOption, boolean updateExisting) {
+			this(item, selectedOption, updateExisting, null);
+		}
+
+		PendingDownload(SteamWorkshopCatalog.Item item, SteamWorkshopDownloader.BranchOption selectedOption, boolean updateExisting, SteamWorkshopLibrary.Entry installation) {
 			this.item = item;
 			this.selectedOption = selectedOption;
 			this.updateExisting = updateExisting;
+			this.installation = installation;
+		}
+
+		boolean matches(SteamWorkshopCatalog.Item otherItem, SteamWorkshopDownloader.BranchOption otherOption, SteamWorkshopLibrary.Scope otherScope) {
+			return (scope == null || otherScope == null || sameScope(scope, otherScope)) && matches(otherItem, otherOption);
 		}
 
 		boolean matches(SteamWorkshopCatalog.Item otherItem, SteamWorkshopDownloader.BranchOption otherOption) {
@@ -4022,32 +4540,43 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		}
 	}
 
-	private static final class PendingImport {
+	static final class PendingImport {
+		final PendingDownload request;
 		final SteamWorkshopDownloader.Result result;
-		final SteamWorkshopLibrary.Scope scope;
+		final String groupName;
 		ExtraSettingsRepository.PreparedModImport prepared;
-		final boolean updateExisting;
+		List<ExtraSettingsRepository.ModImportConflict> conflicts;
+		List<ExtraSettingsRepository.ModImportConflict> approved;
+		boolean waitingForReadiness;
+		boolean running;
 
-		PendingImport(SteamWorkshopDownloader.Result result, SteamWorkshopLibrary.Scope scope, boolean updateExisting) {
+		PendingImport(PendingDownload request, SteamWorkshopDownloader.Result result, String groupName) {
+			this.request = request;
 			this.result = result;
-			this.scope = scope;
-			this.updateExisting = updateExisting;
+			this.groupName = groupName;
+		}
+
+		boolean waiting() {
+			return conflicts != null || waitingForReadiness;
 		}
 	}
 
-	private static final class DownloadTask {
+	static final class DownloadTask {
 		final SteamWorkshopCatalog.Item item;
 		final String publishedFileId;
 		final SteamWorkshopDownloader.CancellationToken cancellationToken = new SteamWorkshopDownloader.CancellationToken();
+		final AtomicReference<SteamWorkshopDownloader.Progress> progress = new AtomicReference<>();
 		SteamWorkshopDownloader.BranchOption selectedOption;
+		SteamWorkshopLibrary.Scope scope;
+		PendingImport pendingImport;
+		Thread worker;
 		int percent;
-		String message = "";
-		long downloadedBytes;
-		long totalBytes;
+		String message;
 		boolean indeterminate = true;
 		boolean downloadStarted;
 		boolean importing;
 		volatile boolean cancelled;
+		volatile boolean committing;
 
 		DownloadTask(SteamWorkshopCatalog.Item item) {
 			this.item = item;
@@ -4059,9 +4588,22 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			return !cancelled;
 		}
 
-		void cancel() {
+		boolean transferring() {
+			return !cancelled && downloadStarted && (pendingImport == null || !pendingImport.waiting());
+		}
+
+		synchronized boolean beginCommit() {
+			if (cancelled) return false;
+			committing = true;
+			return true;
+		}
+
+		synchronized boolean cancel() {
+			if (committing) return false;
 			cancelled = true;
 			cancellationToken.cancel();
+			if (worker != null) worker.interrupt();
+			return true;
 		}
 
 		void markDownloading(String message) {
@@ -4203,7 +4745,6 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 
 	private static final class WorkshopImageLoader {
 		private final SteamWorkshopActivity activity;
-		private final OkHttpClient defaultClient;
 		private final OkHttpClient originalClient;
 		private final OkHttpClient directClient;
 		private static final int MAX_ACTIVE = 3;
@@ -4226,19 +4767,18 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 
 		WorkshopImageLoader(SteamWorkshopActivity activity) {
 			this.activity = activity;
-			this.defaultClient = buildClient(activity, WorkshopHttpRouteMode.DEFAULT);
-			this.originalClient = buildClient(activity, WorkshopHttpRouteMode.ORIGINAL_ONLY);
-			this.directClient = buildClient(activity, WorkshopHttpRouteMode.DIRECT_ONLY);
+			originalClient = buildClient(WorkshopHttpRouteMode.ORIGINAL_ONLY);
+			directClient = buildClient(WorkshopHttpRouteMode.DIRECT_ONLY);
 		}
 
-		private OkHttpClient buildClient(SteamWorkshopActivity activity, WorkshopHttpRouteMode mode) {
+		private OkHttpClient buildClient(WorkshopHttpRouteMode mode) {
 			return SteamWorkshopDirectAccess.INSTANCE.buildClient(activity, mode, builder -> {
-				builder.connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS);
+				builder.connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS);
 				builder.readTimeout(16, java.util.concurrent.TimeUnit.SECONDS);
 				builder.writeTimeout(8, java.util.concurrent.TimeUnit.SECONDS);
 				builder.callTimeout(20, java.util.concurrent.TimeUnit.SECONDS);
 				builder.protocols(java.util.Collections.singletonList(Protocol.HTTP_1_1));
-				builder.connectionPool(new ConnectionPool(0, 1, java.util.concurrent.TimeUnit.MILLISECONDS));
+				builder.connectionPool(new ConnectionPool(4, 30, java.util.concurrent.TimeUnit.SECONDS));
 				builder.retryOnConnectionFailure(true);
 				return kotlin.Unit.INSTANCE;
 			});
@@ -4254,6 +4794,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 				}
 				clear(target);
 			}
+			target.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
 			target.setImageDrawable(MaterialSymbols.drawable(activity, R.drawable.ic_steam_24, ExtraSettingsUi.COLOR_MUTED, 28));
 			if (closed || normalized.isEmpty()) return;
 			ViewGroup.LayoutParams params = target.getLayoutParams();
@@ -4279,8 +4820,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			if (closed || binding.loaded || binding.target.getTag() != binding) return;
 			Bitmap cached = memoryCache.get(binding.key);
 			if (cached != null) {
-				binding.loaded = true;
-				binding.target.setImageBitmap(cached);
+				binding.display(cached);
 				return;
 			}
 			ImageJob job = jobs.get(binding.key);
@@ -4321,8 +4861,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 									memoryCache.put(job.key, result);
 									for (ImageBinding binding : job.targets) {
 										if (binding.target.getTag() == binding && binding.target.isAttachedToWindow()) {
-											binding.loaded = true;
-											binding.target.setImageBitmap(result);
+											binding.display(result);
 										}
 									}
 								}
@@ -4340,6 +4879,13 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			final ImageView target;
 			final int width, height;
 			boolean loaded;
+			void display(Bitmap bitmap) {
+				loaded = true;
+				boolean tile = target.getLayoutParams().width == ViewGroup.LayoutParams.MATCH_PARENT;
+				target.setScaleType(tile ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP);
+				target.setImageBitmap(bitmap);
+			}
+
 			ImageBinding(String url, ImageView target, int width, int height) {
 				this.url = url;
 				this.key = url + "@" + width + "x" + height;
@@ -4366,17 +4912,16 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		}
 
 		private Bitmap fetchBitmap(ImageJob job) throws IOException {
-			IOException lastError = null;
-			for (OkHttpClient client : new OkHttpClient[] { defaultClient, originalClient, directClient }) {
+			IOException failure = null;
+			for (WorkshopHttpRouteMode mode : SteamWorkshopDirectAccess.INSTANCE.imageRoutes(activity, job.url)) {
 				if (job.cancelled || Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Image request cancelled.");
 				try {
-					return fetchBitmap(client, job);
-				} catch (IOException exception) {
-					if (job.cancelled || Thread.currentThread().isInterrupted()) throw exception;
-					lastError = exception;
+					return fetchBitmap(mode == WorkshopHttpRouteMode.DIRECT_ONLY ? directClient : originalClient, job);
+				} catch (IOException error) {
+					failure = error;
 				}
 			}
-			throw lastError == null ? new IOException("Image request failed.") : lastError;
+			throw failure;
 		}
 
 		private Bitmap fetchBitmap(OkHttpClient client, ImageJob job) throws IOException {
@@ -4452,7 +4997,6 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			pending.clear();
 			// Call.cancel() stops I/O; interrupting OkHttp's connect wait can escape as InterruptedException.
 			workers.shutdown();
-			defaultClient.dispatcher().cancelAll();
 			originalClient.dispatcher().cancelAll();
 			directClient.dispatcher().cancelAll();
 			memoryCache.evictAll();

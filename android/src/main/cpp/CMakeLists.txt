@@ -8,6 +8,11 @@ set(CMAKE_C_EXTENSIONS ON)
 
 find_package(zstd REQUIRED CONFIG)
 
+add_library(sts2_frame_trace SHARED frame_trace.c)
+
+add_library(sts2_steam SHARED bionic_steam.c bionic_steam_api.c)
+target_link_libraries(sts2_steam PRIVATE dl log)
+
 add_library(
     workshop_zstd
     SHARED
@@ -23,5 +28,11 @@ add_library(
 target_link_libraries(
     workshop_zstd
     PRIVATE
-    zstd::libzstd.so
+    zstd::libzstd.a
+)
+
+target_link_options(workshop_zstd PRIVATE
+    "LINKER:--exclude-libs,libzstd.a"
+    "LINKER:-z,max-page-size=16384"
+    "LINKER:-z,common-page-size=16384"
 )
