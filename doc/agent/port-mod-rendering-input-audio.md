@@ -68,6 +68,7 @@
   - `UiScalePatches`：静态缩放订阅在 `TreeExiting` 立即退订、重进树恢复、重复 Ready 不重复订阅；不得为掩盖滞留恢复全局强 Dispose。
   - `AndroidParticlePreprocessPatches`：仅战斗背景/先古初始化后遍历已知瀑布巨人与欧罗巴斯背景，缩短标准材质、非 burst/one-shot/trail/sub-emitter 持续环境粒子超过两周期的 preprocess（保留至少一周期与原相位），不全局 patch 粒子。回归：`port-mod/tools/test-resource-safety.sh`。
   - `TransitionMaterialPatches`（复制 `NTransition` fade/fight `ShaderMaterial`）与 `MapDrawingSceneCachePatches`（`v0.107.0-beta`/`v0.107.1`/`v0.108.0` 自持 `map_line_draw`/`map_line_erase` 的 `PackedScene`）作为 owner 纵深防护保留。
+- **性能记录遮罩**：选角后 `RoomFadeIn` 只归零 `threshold`，不会移除角色内嵌 shader。`FrameMask` 只在 shader 切换时核对代码指纹，逐帧读取阈值、背景和扫掠；不能凭子资源路径、`InTransition` 或房间类型推断透明。`FrameMaskPolicy` 证据位与 `FrameState.describe` 顺序一致，只追加。回归时将 `STS2_FRAME_TRANSITION_MATERIAL` 指向解包的 `materials/transitions/fool_transition_mat.tres` 或其他原版角色转场文件，检查实际像素与遮罩端点。
 - **`FramePreparation.Tests` 回归注意**：使用官方 Godot 4.5.1 .NET 真实 renderer（RenderWarmup/GLES 像素/CrystalSphere/Particles 检查**不能**用 `--headless`，无显示器用 Xvfb/Mesa）；Linux Ekyso Harmony 需 `LD_PRELOAD=libgcc_s.so.1`；`STS2_FRAME_REFERENCE_DLLS` 可传分号分隔原版 DLL 仅做只读 Cecil 合约检查；v0.113+ 宝箱/渲染加 `-p:Sts2Target1130=true -p:TreasureHolderLayoutShape=true`（普通旧形状仍须通过）。
 
 ## 4. Shader 兼容与 Maleoon 降级（`ShaderCompatibilityPatches`）

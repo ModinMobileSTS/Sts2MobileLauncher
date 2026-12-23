@@ -12,7 +12,8 @@ final class FrameState {
 	// Bit names in FrameMaskPolicy and FrameLocation, lowest bit first.
 	static void describe(JSONObject header) throws JSONException {
 		header.put("mask_flag_bits", new JSONArray(new String[]{"in_transition", "visible_in_tree", "input_blocked",
-			"startup", "fade", "fight", "simple", "sweep", "shader_black", "simple_black", "replica", "animation", "warmup_black"}))
+			"startup", "fade", "fight", "simple", "sweep", "shader_black", "simple_black", "replica", "animation", "warmup_black",
+			"character_transition"}))
 			.put("game_flag_bits", new JSONArray(new String[]{"run", "combat_room", "combat_in_progress", "player_side",
 				"enemy_side", "combat_paused", "actions_disabled", "enemy_turn_started", "ending_player_turn",
 				"executor_running", "executor_paused", "card_action", "map_open", "map_traveling", "overlay",
