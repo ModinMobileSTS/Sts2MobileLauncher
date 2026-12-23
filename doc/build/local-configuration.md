@@ -24,7 +24,7 @@ cp local.properties.example local.properties
 | `DOTNET_BIN` | `.NET SDK` 可执行文件，用于编译 `STS2Mobile.dll`。 |
 | `STS2_ANDROID_RUNTIME_REFERENCE_ROOT` | 参考 Android template 目录，需包含 `libs/`、`assets/dotnet_bcl/`、`gradle/wrapper/gradle-wrapper.jar`。 |
 | `STS2_FMOD_PLUGIN_AAR` | FMOD Android AAR；同版本 2.03.06 arm64 native 库默认取其旁边的 `arm64/`。 |
-| `STS2_FMOD_ANDROID_LIBS_DIR` | 可选：单独指定 FMOD 2.03.06 `libfmod.so`、`libfmodstudio.so` 与 `libGodotFmod.android.template_release.arm64.so` 所在目录；不设置时使用 AAR 同级的 `arm64/`。同步前严格检查三件套 SHA，不接受旧 2.02 或混搭库。 |
+| `STS2_FMOD_ANDROID_LIBS_DIR` | FMOD 2.03.06 原生三件套目录。默认 AAR 旁的 `arm64/` 是上游 4 KiB 桥；[重编后](building-and-packaging.md#fmod-16k) 指向 `local-inputs/fmod-16k/arm64` 选用 16 KiB 桥。仅接受两种已固定摘要的桥，两个引擎库不变。 |
 | `STS2_CRYPTO_NATIVE_JAR` | Godot/Mono crypto native Java wrapper jar。 |
 | `STS2_ORIGINAL_V103_ROOT` 或 `STS2_ORIGINAL_V103_REFERENCE_DIR` | v0.103.x stable original compile gate 引用。 |
 | `STS2_ORIGINAL_V1061_ROOT` 或 `STS2_ORIGINAL_V1061_REFERENCE_DIR` | v0.106.1 beta（旧测试）original compile gate 引用。 |
