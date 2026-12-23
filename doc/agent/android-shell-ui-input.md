@@ -15,6 +15,8 @@
 
 ## 2. 内置全键盘、悬浮键盘与悬浮鼠标
 
+- **外设操作（PC 模式）**：`android_input_mode` 仅 `peripheral` 启用，其余按 `auto`。`GodotApp` 与 full compat 各自启动时取快照，不随恢复/热设置改变。仅暂停内置键盘、自动弹出与悬浮键鼠，保留手动系统键盘入口；操作预设、触控选项和表情置灰但不改值。回归：`PeripheralInputSettingsTest`。
+
 ### 2.1 内置全键盘（`android_builtin_full_keyboard`）
 
 - 默认关闭，位于“设置 → 操作”，写入当前 profile 的 `settings.save` 且必须保留在 `AndroidSettingsMerge` 白名单。

@@ -4,7 +4,8 @@
 
 ## 1. 键鼠与触屏自动切换（`MobileInputPolicy`）与指针输入
 
-- **切换原则**：由 full compat 的 `MobileInputPolicy` / `MobileInputPolicyPatches` 按实际输入自动切换，不按设备连接切换、不新增设置/轮询/每帧扫描。真实硬件键首按、鼠标按键/滚轮或累计 4 逻辑像素净移动恢复 PC 交互；下一次手指按下恢复触屏设置。虚拟全键盘/IME、系统音量/Back 与手柄不得冒充实体键盘；浮动触屏鼠标经 `onSyntheticTouchMouseEvent()` 显式标 Touch，引擎仿真 `Device=-1` 同属触屏。实体 Escape 保留真实可重绑定按下/松开，Android Back 才走 cancel/pause。
+- **启动策略**：`android_input_mode=peripheral` 仅启动时读取，跳过自动观察器、触摸出牌、预览、二次确认、Tooltip、手牌与表情补丁；不处理双指或菜单手指拖动，不阻断原版输入。必须独立保留光标恢复、Android Back、手柄扳机、菜单滚轮与焦点跟随。回归：`MobileHotPath.Tests -- --peripheral`、`FramePreparation.Tests`、`AndroidSettingsMerge.Tests`。
+- **自动模式（默认）**：由 full compat 的 `MobileInputPolicy` / `MobileInputPolicyPatches` 按实际输入自动切换，不按设备连接切换、不轮询或每帧扫描。真实硬件键首按、鼠标按键/滚轮或累计 4 逻辑像素净移动恢复 PC 交互；下一次手指按下恢复触屏设置。虚拟全键盘/IME、系统音量/Back 与手柄不得冒充实体键盘；浮动触屏鼠标经 `onSyntheticTouchMouseEvent()` 显式标 Touch，引擎仿真 `Device=-1` 同属触屏。实体 Escape 保留真实可重绑定按下/松开，Android Back 才走 cancel/pause。
 - **来源 ABI**：固定为 `GodotInputSourceHost` singleton + `android_input_source(int)`（`Unknown=0`、`Touch=1`、`HardwareMouse=2`、`HardwareKeyboard=3`、`Virtual=4`）。先 `Connect` 再 `bindInputSource(long)` 传 plugin 的 `GetInstanceId`；staged pooled runnable 携带 source/epoch，native 派发前在 Godot 主线程同步发边界，C# 先 flush 旧来源再更新。`NGame` Ready 后通过 root 最后一个 sibling 的 plain Node + GDScript `_input` 信号先于游戏/GUI 观察（不得依赖无胶水的 C# 节点 override，不得用 UI 线程瞬时全局 bool 推测来源）。
 - **手势锁与 Reset 区分**：
   - 已按下指针手势锁定策略，待相关触点/仿真鼠标/多按钮全松开且 GUI 收尾后才提交待切换；竞争来源的指针流与残余释放必须吞掉，键盘热键仍传递。

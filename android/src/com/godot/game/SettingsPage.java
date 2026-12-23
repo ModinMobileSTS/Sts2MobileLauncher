@@ -233,7 +233,7 @@ public final class SettingsPage {
 		try {
 			JSONObject settings = repository.loadSettingsJson();
 			if (segment == SettingsSegment.INPUT) {
-				addResponsiveCards(root, buildInputPresetCard(settings), buildInputDetailsCard(settings));
+				buildInputSettings(root, settings);
 			} else if (segment == SettingsSegment.SAVE) {
 				addResponsiveCards(root, buildSaveCard(), buildLocalSaveSnapshotCard(), buildSteamCloudCard(), buildWebDavCloudCard(), buildFullDataBackupCard());
 			} else if (segment == SettingsSegment.SYSTEM) {
@@ -619,6 +619,37 @@ public final class SettingsPage {
 		}, "sts2-full-data-size").start();
 	}
 
+	private void buildInputSettings(LinearLayout root, JSONObject settings) {
+		boolean peripheral = ExtraSettingsRepository.isPeripheralInput(settings);
+		MaterialSwitch mode = addSwitchRow(root, R.drawable.ic_gamepad_24, R.string.peripheral_input_switch,
+			R.string.peripheral_input_hint, peripheral);
+		View presets = buildInputPresetCard(settings);
+		LinearLayout touchOptions = ExtraSettingsUi.vertical(context);
+		addResponsiveCards(root, presets, buildInputDetailsCard(settings, touchOptions));
+		setTouchOptionsEnabled(presets, !peripheral);
+		setTouchOptionsEnabled(touchOptions, !peripheral);
+		bindSwitch(mode, checked -> {
+			repository.saveSetting(json -> json.put(ExtraSettingsRepository.KEY_INPUT_MODE,
+				checked ? ExtraSettingsRepository.INPUT_MODE_PERIPHERAL : ExtraSettingsRepository.INPUT_MODE_AUTO));
+			setTouchOptionsEnabled(presets, !checked);
+			setTouchOptionsEnabled(touchOptions, !checked);
+		});
+	}
+
+	private static void setTouchOptionsEnabled(View group, boolean enabled) {
+		group.setAlpha(enabled ? 1f : 0.55f);
+		setInputEnabled(group, enabled);
+	}
+
+	private static void setInputEnabled(View view, boolean enabled) {
+		view.setEnabled(enabled);
+		if (view instanceof ViewGroup children) {
+			for (int i = 0; i < children.getChildCount(); i++) {
+				setInputEnabled(children.getChildAt(i), enabled);
+			}
+		}
+	}
+
 	private View buildInputPresetCard(JSONObject settings) {
 		MaterialCardView card = ExtraSettingsUi.card(context);
 		LinearLayout content = ExtraSettingsUi.cardContent(context, card);
@@ -640,10 +671,11 @@ public final class SettingsPage {
 		return card;
 	}
 
-	private View buildInputDetailsCard(JSONObject settings) {
+	private View buildInputDetailsCard(JSONObject settings, LinearLayout content) {
 		MaterialCardView card = ExtraSettingsUi.card(context);
-		LinearLayout content = ExtraSettingsUi.cardContent(context, card);
-		content.addView(ExtraSettingsUi.iconTitleRow(context, R.drawable.ic_settings_24, R.string.settings_input_details_title, R.string.settings_input_details_subtitle, null));
+		LinearLayout body = ExtraSettingsUi.cardContent(context, card);
+		body.addView(ExtraSettingsUi.iconTitleRow(context, R.drawable.ic_settings_24, R.string.settings_input_details_title, R.string.settings_input_details_subtitle, null));
+		body.addView(content);
 		addSwitchRow(content, R.drawable.ic_check_circle_24, R.string.mobile_selection_confirmation_switch, R.string.mobile_selection_confirmation_hint, settings.optBoolean("mobile_selection_confirmation", true), checked -> repository.saveSetting(root -> root.put("mobile_selection_confirmation", checked)));
 		addSwitchRow(content, R.drawable.ic_text_fields_24, R.string.show_more_hand_card_text_switch, R.string.show_more_hand_card_text_hint, settings.optBoolean("show_more_hand_card_text", true), checked -> repository.saveSetting(root -> root.put("show_more_hand_card_text", checked)));
 		addSwitchRow(content, R.drawable.ic_touch_app_24, R.string.touch_lift_preview_switch, R.string.touch_lift_preview_hint, settings.optBoolean("touch_lift_preview", true), checked -> repository.saveSetting(root -> root.put("touch_lift_preview", checked)));
@@ -655,7 +687,7 @@ public final class SettingsPage {
 		});
 		addSwitchRow(content, R.drawable.ic_gesture_24, R.string.mobile_two_finger_inspect_switch, R.string.mobile_two_finger_inspect_hint, settings.optBoolean("mobile_two_finger_inspect", true), checked -> repository.saveSetting(root -> root.put("mobile_two_finger_inspect", checked)));
 		addSwitchRow(content, R.drawable.ic_touch_app_24, R.string.floating_mouse_switch, R.string.floating_mouse_hint, settings.optBoolean(ExtraSettingsRepository.KEY_FLOATING_MOUSE_ENABLED, false), checked -> repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_FLOATING_MOUSE_ENABLED, checked)));
-		addSwitchRow(content, R.drawable.ic_keyboard_24, R.string.volume_up_soft_keyboard_switch, R.string.volume_up_soft_keyboard_hint, settings.optBoolean(ExtraSettingsRepository.KEY_VOLUME_UP_SOFT_KEYBOARD, false), checked -> repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_VOLUME_UP_SOFT_KEYBOARD, checked)));
+		addSwitchRow(body, R.drawable.ic_keyboard_24, R.string.volume_up_soft_keyboard_switch, R.string.volume_up_soft_keyboard_hint, settings.optBoolean(ExtraSettingsRepository.KEY_VOLUME_UP_SOFT_KEYBOARD, false), checked -> repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_VOLUME_UP_SOFT_KEYBOARD, checked)));
 		addSwitchRow(content, R.drawable.ic_ms_keyboard_24, R.string.block_automatic_keyboard_switch, R.string.block_automatic_keyboard_hint, settings.optBoolean(ExtraSettingsRepository.KEY_BLOCK_AUTOMATIC_KEYBOARD, false), checked -> repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_BLOCK_AUTOMATIC_KEYBOARD, checked)));
 		addSwitchRow(content, R.drawable.ic_ms_keyboard_24, R.string.builtin_full_keyboard_switch, R.string.builtin_full_keyboard_hint, settings.optBoolean(ExtraSettingsRepository.KEY_BUILTIN_FULL_KEYBOARD, false), checked -> repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_BUILTIN_FULL_KEYBOARD, checked)));
 		addSwitchRow(content, R.drawable.ic_ms_keyboard_24, R.string.floating_keyboard_switch, R.string.floating_keyboard_hint, settings.optBoolean(ExtraSettingsRepository.KEY_FLOATING_KEYBOARD_ENABLED, false), checked -> repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_FLOATING_KEYBOARD_ENABLED, checked)));
@@ -726,7 +758,10 @@ public final class SettingsPage {
 		clearTextureCache.setOnClickListener(v -> actions.requestClearTextureCache());
 		ExtraSettingsUi.addSmallSpacing(content, clearTextureCache);
 		addSwitchRow(content, R.drawable.ic_volume_up_24, R.string.audio_compatibility_switch, R.string.audio_compatibility_hint, settings.optBoolean("audio_compatibility_mode", false), checked -> repository.saveSetting(root -> root.put("audio_compatibility_mode", checked)));
-		addSwitchRow(content, R.drawable.ic_mood_24, R.string.show_mobile_emoji_button_switch, R.string.show_mobile_emoji_button_help, settings.optBoolean("show_mobile_emoji_button", true), checked -> repository.saveSetting(root -> root.put("show_mobile_emoji_button", checked)));
+		MaterialCardView emoji = ExtraSettingsUi.clickableCard(context);
+		bindSwitch(addSwitchRow(content, R.drawable.ic_mood_24, R.string.show_mobile_emoji_button_switch, R.string.show_mobile_emoji_button_help,
+			settings.optBoolean("show_mobile_emoji_button", true), emoji, null), checked -> repository.saveSetting(root -> root.put("show_mobile_emoji_button", checked)));
+		if (ExtraSettingsRepository.isPeripheralInput(settings)) setTouchOptionsEnabled(emoji, false);
 		addSwitchRow(content, R.drawable.ic_restart_alt_24, R.string.quick_sl_enabled_switch, R.string.quick_sl_enabled_help, settings.optBoolean("quick_sl_enabled", true), checked -> repository.saveSetting(root -> root.put("quick_sl_enabled", checked)));
 		addSwitchRow(content, R.drawable.ic_groups_24, R.string.max_multiplayer_enabled_switch, R.string.max_multiplayer_enabled_help, settings.optBoolean("max_multiplayer_enabled", true), checked -> repository.saveSetting(root -> root.put("max_multiplayer_enabled", checked)));
 

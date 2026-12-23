@@ -74,6 +74,9 @@ public final class ExtraSettingsRepository {
 		KEY_OPTIMIZATION_VFX_ENABLED, KEY_OPTIMIZATION_LEARNING_ENABLED
 	};
 	public static final String KEY_IN_GAME_OVERLAY_ENABLED = "android_in_game_overlay_enabled";
+	static final String KEY_INPUT_MODE = "android_input_mode";
+	static final String INPUT_MODE_AUTO = "auto";
+	static final String INPUT_MODE_PERIPHERAL = "peripheral";
 	public static final String KEY_FLOATING_MOUSE_ENABLED = "android_floating_mouse_enabled";
 	public static final String KEY_BUILTIN_FULL_KEYBOARD = "android_builtin_full_keyboard";
 	public static final String KEY_FLOATING_KEYBOARD_ENABLED = "android_floating_keyboard_enabled";
@@ -244,6 +247,7 @@ public final class ExtraSettingsRepository {
 		settings.put(KEY_PERFORMANCE_OVERLAY_MODE, ExtraSettingsPreferences.getPerformanceOverlayMode(context));
 		settings.put(KEY_DISPLAY_REFRESH_RATE_MODE, getStoredDisplayRefreshRateMode());
 		settings.put(KEY_VOLUME_UP_SOFT_KEYBOARD, false);
+		settings.put(KEY_INPUT_MODE, INPUT_MODE_AUTO);
 		settings.put(KEY_BLOCK_AUTOMATIC_KEYBOARD, false);
 		settings.put("android_flip_screen_180", false);
 		settings.put(KEY_SCREEN_ROTATION_MODE, SCREEN_ROTATION_USER_LANDSCAPE);
@@ -317,6 +321,7 @@ public final class ExtraSettingsRepository {
 		changed |= syncExistingPerformanceOverlaySetting(settings);
 		changed |= syncExistingDisplayRefreshRateSetting(settings);
 		changed |= putIfMissing(settings, KEY_VOLUME_UP_SOFT_KEYBOARD, false);
+		changed |= putIfMissing(settings, KEY_INPUT_MODE, INPUT_MODE_AUTO);
 		changed |= putIfMissing(settings, KEY_BLOCK_AUTOMATIC_KEYBOARD, false);
 		changed |= putIfMissing(settings, "android_flip_screen_180", false);
 		changed |= ensureScreenRotationMode(settings);
@@ -768,6 +773,10 @@ public final class ExtraSettingsRepository {
 			}
 			settings.put(KEY_ANDROID_DISPLAY_PRESET, preset);
 		});
+	}
+
+	static boolean isPeripheralInput(JSONObject settings) {
+		return INPUT_MODE_PERIPHERAL.equals(settings.optString(KEY_INPUT_MODE));
 	}
 
 	public void applyOperationPreset(String preset) throws Exception {

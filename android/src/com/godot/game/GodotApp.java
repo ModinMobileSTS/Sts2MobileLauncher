@@ -90,6 +90,7 @@ public class GodotApp extends GodotActivity {
 	private android.view.OrientationEventListener orientationEventListener;
 	private InGameOverlayController inGameOverlayController;
 	private final HighRefreshRateController highRefreshRateController = new HighRefreshRateController();
+	private boolean peripheralInput;
 	private FloatingMouseInputController floatingMouseInputController;
 	private BuiltinKeyboardController builtinKeyboardController;
 	private PerformanceRecorder performanceRecorder;
@@ -186,8 +187,10 @@ public class GodotApp extends GodotActivity {
 		logGodotAppLaunchSnapshot("onCreate_after_super");
 		requestDisplayRefreshRate("onCreate_after_super");
 		scheduleInGameOverlayAttach("onCreate_after_super");
-		floatingMouseInputController = new FloatingMouseInputController(this);
-		builtinKeyboardController = new BuiltinKeyboardController(this);
+		if (!peripheralInput) {
+			floatingMouseInputController = new FloatingMouseInputController(this);
+			builtinKeyboardController = new BuiltinKeyboardController(this);
+		}
 		Log.i(TAG, "DIAG GodotApp.onCreate end windowFocused=" + currentWindowFocused);
 	}
 
@@ -221,10 +224,12 @@ public class GodotApp extends GodotActivity {
 		updateNativeLoadingState(50, R.string.native_loading_audio);
 		boolean audioCompatibilityMode = false;
 		try {
-			audioCompatibilityMode = new ExtraSettingsRepository(this).loadSettingsJson()
-				.optBoolean("audio_compatibility_mode", false);
+			JSONObject settings = new ExtraSettingsRepository(this).loadSettingsJson();
+			// The full pack selects its Harmony patches once, before the game enters the tree.
+			peripheralInput = ExtraSettingsRepository.isPeripheralInput(settings);
+			audioCompatibilityMode = settings.optBoolean("audio_compatibility_mode", false);
 		} catch (Exception exception) {
-			Log.w(TAG, "Unable to read audio compatibility mode; using FMOD defaults.", exception);
+			Log.w(TAG, "Unable to read input and audio modes; using defaults.", exception);
 		}
 		try {
 			FMOD.setAudioCompatibilityMode(audioCompatibilityMode);
@@ -758,10 +763,9 @@ public class GodotApp extends GodotActivity {
 		if (floatingMouseInputController != null) {
 			floatingMouseInputController.onResume();
 		}
-		if (builtinKeyboardController == null) {
-			builtinKeyboardController = new BuiltinKeyboardController(this);
+		if (builtinKeyboardController != null) {
+			builtinKeyboardController.onResume();
 		}
-		builtinKeyboardController.onResume();
 	}
 
 	@Override
@@ -981,7 +985,7 @@ public class GodotApp extends GodotActivity {
 			if (!currentResumed || !isGameWindowInteractive()) {
 				return;
 			}
-			if (ExtraSettingsRepository.isAutomaticKeyboardBlocked(this)) {
+			if (peripheralInput || ExtraSettingsRepository.isAutomaticKeyboardBlocked(this)) {
 				Log.i(TAG, "Automatic keyboard request blocked by user setting.");
 				return;
 			}

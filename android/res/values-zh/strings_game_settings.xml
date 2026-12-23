@@ -724,7 +724,9 @@
     <string name="operation_preset_touch">触屏优化</string>
     <string name="operation_preset_touch_desc">确认 · 文本 · 预览</string>
     <string name="operation_preset_original">原版操作</string>
-    <string name="operation_preset_original_desc">手柄 / 键鼠友好</string>
+    <string name="operation_preset_original_desc">关闭三项触控辅助</string>
+    <string name="peripheral_input_switch">外设操作（PC 模式）</string>
+    <string name="peripheral_input_hint">下次启动使用原版键鼠和手柄操作，触屏不再切回触控模式。暂停触控辅助、悬浮键鼠和键盘自动弹出，关闭后恢复原设置。游戏内需支持此模式的完整兼容包，v0.8.1 及离线包不支持。</string>
     <string name="welcome_done_title">准备就绪</string>
     <string name="welcome_done_subtitle">完成欢迎设置，进入新的附加设置主界面。</string>
     <string name="welcome_enter_settings">进入设置</string>
