@@ -227,7 +227,7 @@ public final class PerformanceRecorder {
 	// Layout shared with frame_trace.c. No strings, boxing or per-frame buffers
 	// on the render thread. The allocation baseline outlives a batch, not a pause.
 	static final class MemoryProbe {
-		static final int COUNTERS = 4, MAX_GC = 8, GC_WIDTH = 7, REASON_BYTES = 64;
+		static final int COUNTERS = 8, MAX_GC = 8, GC_WIDTH = 7, REASON_BYTES = 64;
 		final long[] metrics = new long[COUNTERS + MAX_GC * GC_WIDTH];
 		final byte[] reasons = new byte[MAX_GC * REASON_BYTES];
 		int events;
@@ -237,6 +237,7 @@ public final class PerformanceRecorder {
 
 		void read(long epoch, boolean continuous) {
 			metrics[0] = -1;
+			metrics[4] = -1;
 			if (!unavailable) {
 				try {
 					events = nativeReadMemory(epoch, metrics, reasons);
@@ -265,13 +266,14 @@ public final class PerformanceRecorder {
 		private final long[] events = new long[CAPACITY * MemoryProbe.GC_WIDTH];
 		private final byte[] reasons = new byte[CAPACITY * MemoryProbe.REASON_BYTES];
 		private int size, dropped;
-		private boolean sampled;
+		private boolean sampled, coreClr;
 
 		void add(int index, MemoryProbe probe) {
 			int offset = index * MemoryProbe.COUNTERS;
 			if (probe.metrics[1] < 0) counters[offset + 1] = -1;
 			else {
 				sampled = true;
+				coreClr |= probe.metrics[4] >= 0;
 				System.arraycopy(probe.metrics, 0, counters, offset, MemoryProbe.COUNTERS);
 			}
 			if (probe.events == 0) return;
@@ -303,16 +305,25 @@ public final class PerformanceRecorder {
 		void appendSamples(StringBuilder rows, int frames) {
 			if (!sampled) return;
 			rows.append("],\"managed_samples\":[");
+			appendCounters(rows, frames, 0);
+			if (coreClr) {
+				rows.append("],\"coreclr_samples\":[");
+				appendCounters(rows, frames, 4);
+			}
+		}
+
+		private void appendCounters(StringBuilder rows, int frames, int offset) {
 			for (int i = 0; i < frames * MemoryProbe.COUNTERS; i += MemoryProbe.COUNTERS) {
 				if (i != 0) rows.append(',');
-				if (counters[i + 1] < 0) rows.append("null");
-				else rows.append('[').append(counters[i]).append(',').append(counters[i + 1])
-					.append(',').append(counters[i + 2]).append(',').append(counters[i + 3]).append(']');
+				int base = i + offset;
+				if (counters[i + 1] < 0 || (offset != 0 && counters[base] < 0)) rows.append("null");
+				else rows.append('[').append(counters[base]).append(',').append(counters[base + 1])
+					.append(',').append(counters[base + 2]).append(',').append(counters[base + 3]).append(']');
 			}
 		}
 
 		void clear() {
-			sampled = false;
+			sampled = coreClr = false;
 			size = dropped = 0;
 		}
 	}
@@ -382,6 +393,8 @@ public final class PerformanceRecorder {
 			.put("mono_gc_params", gcParams == null ? JSONObject.NULL : gcParams)
 			.put("managed_columns", new JSONArray().put("main_allocated_bytes").put("total_allocated_bytes")
 				.put("gc_gen0_count").put("gc_gen1_count"))
+			.put("coreclr_columns", new JSONArray().put("thread_jit_total_ns").put("thread_jit_method_count")
+				.put("gc_pause_total_ns").put("gc_gen2_count"))
 			.put("columns", new JSONArray().put("elapsed_ns").put("interval_ns").put("render_ns").put("thread_cpu_ns").put("swap_ns"));
 		FrameState.describe(header);
 		LaunchProfileManager.LaunchProfile profile = new LaunchProfileManager(context).getSelectedProfile();

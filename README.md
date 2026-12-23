@@ -28,6 +28,8 @@ Optional [source-built Android engine and runtime](doc/build/building-and-packag
 
 With a matching local compatibility pack and source-built runtime, performance records can also distinguish managed allocations, collection pauses and deferred native cleanup. [Compare GC settings on the same device](doc/build/adb-automation-debugging.md#gc-trials) before changing the nursery size; larger values can make an individual pause longer.
 
+The [CoreCLR experiment](doc/build/building-and-packaging.md#coreclr) uses the [.NET 11.0.1 Android ARM64 runtime](https://www.nuget.org/packages/Microsoft.NETCore.App.Runtime.android-arm64/11.0.1) and [MonoMod](https://github.com/MonoMod/MonoMod/tree/e7306f4986c01e86241603cd0ecd592c57cca6d1). Install over the same signed launcher, not alongside it. Back up saves first and keep the matching Mono APK for rollback. No game files are bundled.
+
 ## Screenshots
 
 <p align="center">

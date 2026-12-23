@@ -9,7 +9,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 
 /**
- * Configures writable process-wide native/.NET directories before Godot/Mono starts.
+ * Configures writable process-wide native/.NET directories before Godot starts.
  *
  * <p>Android user records may resolve HOME to /data. The packaged Mono derives
  * ApplicationData from HOME/.config and caches both environment and special-folder
@@ -18,6 +18,7 @@ import java.io.IOException;
  */
 public final class AndroidRuntimeEnvironment {
 	private static final String DEFAULT_TAG = "Sts2RuntimeEnv";
+	static final String CORECLR_MARKER = "coreclr.runtime";
 	private static boolean homeConfigured;
 	private static String configuredPath;
 
@@ -42,7 +43,12 @@ public final class AndroidRuntimeEnvironment {
 			return configuredPath;
 		}
 
-		configureCollector(root, Runtime.getRuntime().availableProcessors(), logTag);
+		// The collector policy and nursery trials are specific to Mono's SGen.
+		try (var marker = context.getAssets().open("dotnet_bcl/" + CORECLR_MARKER)) {
+			Log.i(logTag, "Using bundled CoreCLR runtime");
+		} catch (IOException absent) {
+			configureCollector(root, Runtime.getRuntime().availableProcessors(), logTag);
+		}
 
 		if (!homeConfigured) {
 			try {

@@ -10,7 +10,14 @@ tools="$ANDROID_HOME/ndk/28.1.13356709/toolchains/llvm/prebuilt/linux-x86_64/bin
 cd "$root/godot"
 [[ $(git rev-parse HEAD) == f62fdbde15035c5576dad93e586201f4d41ef0cb ]] || {
     echo 'Expected Godot 4.5.1-stable' >&2; exit 1; }
-patches=(godot.patch canvas.patch frame-stages.patch uid.patch material-scan.patch noise-jobs.patch particle-batches.patch tree-trace.patch deferred-release.patch)
+patches=(godot.patch canvas.patch frame-stages.patch uid.patch material-scan.patch noise-jobs.patch particle-batches.patch tree-trace.patch)
+if [[ ${STS2_NATIVE_MODE:-template} == coreclr ]]; then
+    patches+=(coreclr.patch)
+    output="$root/out/coreclr-godot"
+else
+    patches+=(deferred-release.patch)
+    output="$root/out/godot"
+fi
 bash "$here/apply-series.sh" "${patches[@]/#/$here/}"
 archive="$root/godot-swappy.zip"
 if [[ ! -f $archive ]]; then
@@ -23,7 +30,6 @@ unzip -qo "$archive" '*/libswappy_static.a' -d thirdparty/swappy-frame-pacing
 scons -j"${GODOT_JOBS:-6}" platform=android target=template_release arch=arm64 ndk_platform=android-24 \
     module_mono_enabled=yes optimize=speed scu_build=yes scu_limit=6 debug_symbols=no lto=none progress=no \
     swappy=yes 'ccflags=-mtune=cortex-a76 -fdata-sections' 'linkflags=-Wl,--icf=safe'
-output="$root/out/godot"
 mkdir -p "$output"
 lib=platform/android/java/lib/libs/release/arm64-v8a/libgodot_android.so
 # Keep all exported JNI names; the paired GLThread hook uses RegisterNatives.

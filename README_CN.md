@@ -22,6 +22,8 @@
 
 搭配本地兼容包和自编运行时，性能记录可区分托管分配、GC 暂停与延迟释放原生资源。扩大新生代也可能延长单次暂停，建议先做[同机 GC 对照](doc/build/adb-automation-debugging.md#gc-trials)。
 
+[CoreCLR 实验包](doc/build/building-and-packaging.md#coreclr)使用 [.NET 11.0.1 Android ARM64](https://www.nuget.org/packages/Microsoft.NETCore.App.Runtime.android-arm64/11.0.1) 和 [MonoMod](https://github.com/MonoMod/MonoMod/tree/e7306f4986c01e86241603cd0ecd592c57cca6d1)。与同签名的原启动器覆盖安装，共用已导入的本体、配置和存档，不能并存。请先备份存档，保留同版本 Mono 包用于回滚。
+
 ## 应用截图
 
 

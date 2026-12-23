@@ -18,6 +18,10 @@ RELEASE_KEYSTORE_ALIAS_VALUE="$(sts2_config_value RELEASE_KEYSTORE_ALIAS android
 "$ROOT/tools/android/stage-bundled-compat-artifacts.sh"
 
 GRADLE_ARGS=("$GRADLE_TASK")
+if [[ ${STS2_NATIVE_MODE:-template} == coreclr ]]; then
+  # CoreCLR resolves libclrjit relative to its own extracted image.
+  GRADLE_ARGS+=(-Pcompress_native_libraries=true)
+fi
 if [[ -n "$RELEASE_KEYSTORE_FILE_VALUE" ]]; then
   GRADLE_ARGS+=("-Prelease_keystore_file=$RELEASE_KEYSTORE_FILE_VALUE")
 fi

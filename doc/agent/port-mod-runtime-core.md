@@ -29,7 +29,7 @@
 
 - **Early Init（`STS2Mobile.ModEntry.InitializeGodotSharp` / `Apply`）**：
   - 早期初始化**严禁**调用 Godot C# API。
-  - `Apply` 先配 Android 私有 temp（最终兜底 `AppPaths.DataDir/tmp` 只能在环境、runtime temp、publish、HOME、ANDROID_DATA 候选全部失败后惰性解析并经写探测），再由 `HarmonyAndroidCompat` 在真正的 `MonoMod.Utils`/`MonoMod.Core` 上强制 Android/Mono 后端，防止 HarmonyOS 等 ROM 被误判为 Posix/Linux 致 `UpdateWrapper` 抛 `NotImplementedException`。
+  - `Apply` 先配 Android 私有 temp（最终兜底 `AppPaths.DataDir/tmp` 只能在环境、runtime temp、publish、HOME、ANDROID_DATA 候选全部失败后惰性解析并经写探测），再由 `HarmonyAndroidCompat` 强制 Android 平台，防止 HarmonyOS 等 ROM 被误判为 Posix/Linux。只在实际 Mono VM 上强制 Mono 后端；CoreCLR 保留真实运行时检测、禁止调用 SGen/Mono 预编译入口。`ManagedRuntime.cs` 同步进入 legacy 注入清单，offline 保持独立。
   - 默认走贴近 `../s2` 的 minimal bootstrap，不启用旧 native resolver / `DMDType=cecil` override；`monomod_android_libc_shim` 由 AndroidSystem 按需用于 icache 刷新和 `/proc/self/mem` executable-page patch fallback。诊断开关：`<files>/launcher/enable_harmony_selftest.flag`、`<files>/launcher/enable_old_harmony_compat_bootstrap.flag`。
 - **`HarmonyMethodReferenceImporterShim`（Custom Modifiers）**：
   - 在大批量 patch 前分别探测 `DamageResult.set_UnblockedDamage` 与 `JsonPropertyInfoValues<T>.set_IsProperty`；任一探针发现 `MMReflectionImporter` 丢失 custom modifier 即启用 postfix，只对 `sts2` 与 `System.Text.Json` 中带 modifiers 的方法引用原地修正。

@@ -83,6 +83,7 @@ apply_build_info_patch() {
   for rel in \
     "STS2AndroidPortCompat/ModEntry.cs" \
     "STS2AndroidPortCompat/HarmonyAndroidCompat.cs" \
+    "STS2AndroidPortCompat/ManagedRuntime.cs" \
     "STS2AndroidPortCompat/HarmonyMethodReferenceImporterShim.cs" \
     "STS2AndroidPortCompat/DevTools/CompanionSettingsRuntime.cs" \
     "STS2AndroidPortCompat/DevTools/DevToolsHost.cs" \
