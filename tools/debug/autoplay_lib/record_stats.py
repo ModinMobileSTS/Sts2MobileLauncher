@@ -6,15 +6,36 @@ import json
 from pathlib import Path
 
 
+def _medium_cause(interval, render, cpu, swap):
+    if not 33_000_000 < interval <= 50_000_000:
+        return None
+    # CPU covers the entire step including swap. Charge ALL of it to render
+    # to obtain a lower bound on non-running time outside the swap call.
+    if 2 * swap > interval:
+        return 'swap'
+    if 2 * (interval - render - max(swap, 0)) > interval:
+        return 'between_frames'
+    if cpu < 0:
+        return 'unknown'
+    if 2 * (render - cpu) > interval:
+        return 'render_off_cpu'
+    if 2 * cpu > interval:
+        return 'thread_cpu'
+    return 'mixed'
+
+
 class Intervals:
     def __init__(self):
         self.frames = 0
         self.values = []
+        self.medium = Counter()
 
-    def add(self, ns):
+    def add(self, ns, medium=None):
         self.frames += 1
         if ns > 0:
             self.values.append(ns)
+        if medium:
+            self.medium[medium] += 1
 
     def report(self):
         values = self.values
@@ -27,6 +48,7 @@ class Intervals:
             **{f'p{q}_ms': round(values[(q * n - 1) // 100] / 1e6, 3) if n else None for q in (50, 95, 99)},
             'max_ms': round(values[-1] / 1e6, 3) if n else None,
             'over_ms': over,
+            **({'medium_33_50_ms': dict(self.medium)} if self.medium else {}),
             'over_ms_per_minute': {k: round(v * 60e9 / duration, 2) if n else None for k, v in over.items()},
         }
 
@@ -148,6 +170,7 @@ class _Report:
                         or render < 0 or swap < -1):
                     raise ValueError('invalid frame timing')
                 self.last_ns = when
+                medium = _medium_cause(interval, render, cpu, swap)
                 pos = bisect_right(self.timeline.starts, when) - 1
                 if pos < 0:
                     stage = 'startup' if self.timeline.starts else context
@@ -155,10 +178,10 @@ class _Report:
                     window = self.timeline.windows[pos]
                     stage = window[0]
                     for j in range(1, len(window)):
-                        self.highlights[window[j]].add(interval)
-                self.all.add(interval)
-                visible.add(interval)
-                self.stages[stage].add(interval)
+                        self.highlights[window[j]].add(interval, medium)
+                self.all.add(interval, medium)
+                visible.add(interval, medium)
+                self.stages[stage].add(interval, medium)
                 index += 1
         if index != len(samples):
             raise ValueError('missing state_runs')

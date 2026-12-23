@@ -131,6 +131,7 @@ class _Trace:
 buffers { size_kb: 16384 fill_policy: RING_BUFFER }
 data_sources { config { name: "linux.ftrace" target_buffer: 2 ftrace_config {
     ftrace_events: "sched/sched_switch" ftrace_events: "sched/sched_waking"
+    ftrace_events: "binder/binder_transaction" ftrace_events: "binder/binder_transaction_received"
     ftrace_events: "power/cpu_frequency" ftrace_events: "power/cpu_idle"
 } } }
 max_file_size_bytes: 268435456

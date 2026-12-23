@@ -90,6 +90,27 @@ class Capture(unittest.TestCase):
         self.assertEqual(stats['slow_attribution']['phase_exclusive_ms'], {'asset.miss': 9})
         self.assertEqual(stats['rss_peak_mib'], 3)
 
+    def test_medium_frames_separate_wait_from_compute_without_dropping_samples(self):
+        rec = Recording(self.phone, self.directory, 'run', 'standard', 60)
+        rec.start()
+        start = time.clock_gettime_ns(time.CLOCK_BOOTTIME) + MS
+        path = self.phone.segment(1, start, 1, 'paused', gaps=(-1, 33, 35, 35, 40, 40, 50, 51))
+        rows = list(map(json.loads, path.read_text().splitlines()))
+        # elapsed, interval are unchanged. Only swap and render include wall-clock blocking.
+        for sample, (render, cpu, swap) in zip(rows[1]['samples'][2:], [
+                (34, 8, 1), (34, 27, 1), (19, 8, 21), (33, 13, 7), (48, -1, 2), (50, 8, 1)]):
+            sample[2:] = [render * MS, cpu * MS if cpu >= 0 else -1, swap * MS]
+        path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        (self.directory / 'actions.jsonl').write_text(json.dumps(dict(run_id='run', phase='combat',
+            action='combat_started', elapsed_ns=start + 100 * MS)) + '\n')
+        report = rec.finish()
+        self.assertTrue(report['complete'], report)
+        self.assertEqual(report['over_ms'], {'33': 6, '50': 1, '100': 0})
+        for scope in (report, report['by_stage']['combat'], report['highlights']['first_fight'],
+                      report['by_visibility']['visible']):
+            self.assertEqual(scope['medium_33_50_ms'], dict(render_off_cpu=1, thread_cpu=1,
+                                                            swap=1, mixed=1, unknown=1))
+
     def test_quick_pull_uses_recording_epoch_not_restored_or_stale_selection(self):
         root = self.phone.root / 'files'
         run = root / 'automation/runs/auto-test'

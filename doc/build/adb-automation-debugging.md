@@ -286,6 +286,8 @@ python3 tools/debug/autoplay.py pull -s SERIAL --profile PROFILE_ID
 
 **结果**：每批存到 `.agent/debug/autoplay/<批次>/`（可用 `--out` 改上级目录）。先看 `summary.csv` / `summary.json`，再看 `run-0001/` 的 `launcher.json`（生效的配置和 MOD）、`result.json`（结局与错误）、`actions.jsonl`、`state.json`、`stats.json`、`performance/` 及本局更新的 `android-launch.log`、`godot.log`、`sts2.log` 和游戏 PID 的 logcat 尾段。失败时仅在游戏仍位于前台时截图。日志开关关闭时可能没有应用日志。记录不完整仍保存可用数据，退出码非零。`pull` 获取设备尚保留的最近录制，`--profile` 指定的是日志目录，不是录制筛选；若旧段已轮转清除，请使用主机原始批次目录。日志和截图可能包含私人信息，不提交或直接公开。
 
+**中等长帧**：`standard` / `deep` 在有对应帧时输出 `medium_33_50_ms`（大于 33、至多 50 毫秒），战斗看 `by_stage.combat`。按超过整个帧间隔一半的部分分组：`swap`、`between_frames`（两帧之间）、`render_off_cpu`（即使扣除整帧线程 CPU，渲染段仍有过半时间未在 CPU 上运行）、`thread_cpu`；其余为 `mixed` 或 CPU 缺测 `unknown`。**不剔除任何帧**。粒子更新等阶段计的是墙钟时间，不能把其中的阻塞当成粒子计算。要定位周期性停顿，可在 `deep` 记录中对齐渲染线程调度、唤醒者、SurfaceFlinger 的 Binder 请求与显示超时；只有时间重合不能证明是哪一方造成阻塞。
+
 **恢复**：每轮都用测试账号的工作副本，未完成对局、符号链接、已有同名探针目录或遗留事务均不自动覆盖。正常退出恢复账号目录、原选中配置、调试 token 和启动器偏好；不回滚 APK 更新、兼容包自动迁移和第三方 MOD 生成的共享文件。强杀主机进程或断线无法自动收尾时，先重新连接同一手机，**不要先进入应用或更改存档**，可先 `pull` 导出，再执行 `python3 tools/debug/autoplay.py recover -s SERIAL --profile PROFILE_ID` 恢复本次测试前的原件。不要手动删除 `files/automation/autoplay-active`。
 
 <a id="gameplay-benchmark"></a>
