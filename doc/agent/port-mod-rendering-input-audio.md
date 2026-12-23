@@ -16,6 +16,8 @@
 
 ## 2. 移动端 UI、布局、表情、Tooltip 与快速重开补丁
 
+- **主菜单触控滚动（`MainMenuTouchScrollPatches`）**：保留 `MainMenuTextButtons` 和直接子节点路径。原版 VBox 按原生排序后的可见行与逻辑视口计算越界，不改容器锚点；已有滚动宿主（如 RitsuLib）只转交局部平移或滚轮，不依赖 MOD 程序集或叠加布局。按钮和空隙通过 Godot GUI 命中捕获同一触点；仿真鼠标释放早于触摸释放，越过阈值时就要取消原按钮按下态。禁止全局注入滚轮或修改通用 `NScrollableContainer`。回归：`FramePreparation.Tests/Main.MenuTouchScroll.cs`。
+
 - **字体 Fallback（`AndroidFontCoveragePatches`）**：`NGame._Ready` 后通过原版 `FontManager` 追加游戏自带本地化字体，并覆盖独立 Window/PopupMenu 主题字体（含 `OptionButton.GetPopup()` 下拉项与分隔行，修三星 ROM 中文方框）。后续节点仅走 `SceneTree.NodeAdded`，**禁止**在热 `Node.AddChild` 加递归扫描，不打重复 CJK 字体进 overlay。
 - **字体缩放（`AndroidFontSizeScaler`）**：固定缓存 `StringName` 元数据键，默认 100% 不加无用 override，相同值不重写；保留字号基准/恢复/自动字号/语言 fallback。
 - **移动端表情入口（`MobileReactionButtonPatches` & `MobileReactionSurfaceTracker`）**：
