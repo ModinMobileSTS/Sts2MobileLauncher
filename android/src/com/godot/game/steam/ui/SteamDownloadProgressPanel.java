@@ -209,10 +209,11 @@ public final class SteamDownloadProgressPanel {
 		messageView.setText(message == null ? "" : message);
 		updateProgressFill(safePercent / 100f);
 
-		String transferred = formatBytes(downloadedBytes);
-		String total = totalBytes > 0L ? formatBytes(totalBytes) : context.getString(R.string.steam_em_dash);
-		transferredValueView.setText(transferred + " / " + total);
-		ratioView.setText(transferred + " / " + total);
+		String ratio = totalBytes > 0L && !("verify".equals(phase) && downloadedBytes == 0L)
+			? formatBytes(downloadedBytes) + " / " + formatBytes(totalBytes)
+			: context.getString(R.string.steam_em_dash);
+		transferredValueView.setText(ratio);
+		ratioView.setText(ratio);
 
 		long now = SystemClock.elapsedRealtime();
 		boolean isDownloadPhase = phase != null && "download".equalsIgnoreCase(phase);
@@ -262,6 +263,10 @@ public final class SteamDownloadProgressPanel {
 				sparklineView.addSample(avgBps > 0L ? avgBps : displayedRateBps);
 			}
 		} else if (!isDownloadPhase) {
+			// The next depot starts at its verified byte count, not at the previous network sample.
+			rateWindow.clear();
+			lastBytesAtMs = 0L;
+			displayedRateBps = 0L;
 			speedLabelView.setText(context.getString(R.string.steam_download_speed_label) + ": " + context.getString(R.string.steam_em_dash));
 			etaValueView.setText(context.getString(R.string.steam_em_dash));
 		}
@@ -343,6 +348,8 @@ public final class SteamDownloadProgressPanel {
 				return context.getString(R.string.steam_download_phase_connect);
 			case "resolve":
 				return context.getString(R.string.steam_download_phase_resolve);
+			case "verify":
+				return context.getString(R.string.steam_download_phase_verify);
 			case "download":
 				return context.getString(R.string.steam_download_phase_download);
 			case "install":

@@ -1457,6 +1457,12 @@ SteamID64：%2$s
     <string name="steam_payload_download_subtitle">通过 SteamPipe 下载 STS2，并安装为不可变游戏本体。</string>
     <string name="steam_payload_download_hint">需要拥有 Slay the Spire 2 的 Steam 账号。下载文件会安装到 payloads/&lt;payload_id&gt;/game，并通过启动配置选择。</string>
     <string name="steam_payload_download_button">从 Steam 下载游戏</string>
+    <string name="steam_payload_resume">继续下载</string>
+    <string name="steam_payload_resume_hint">中断后再次选择同一版本，会先校验已下载的文件，只补下载缺失或损坏的分块。</string>
+    <string name="steam_payload_saved">已保存：%1$s / %2$s</string>
+    <string name="steam_payload_checking_files">正在校验已下载的文件…</string>
+    <string name="steam_payload_snapshot_changed">当前内容与上次下载的版本不一致，无法续传。请重新选择版本下载。</string>
+    <string name="steam_download_phase_verify">校验中</string>
     <string name="steam_payload_branch_message">请输入要下载的 Steam 分支。除非知道准确 beta 分支名，否则使用 public。</string>
     <string name="steam_status_downloading_payload">正在从 Steam 下载 STS2 本体…</string>
     <string name="steam_operation_progress_title">Steam 操作进行中</string>
@@ -1512,7 +1518,7 @@ SteamID64：%2$s
     <string name="steam_download_transferred_label">已传输</string>
     <string name="steam_download_eta_label">剩余时间</string>
     <string name="steam_download_progress_label">下载进度：%1$d%%</string>
-    <string name="steam_download_cancel">停止</string>
+    <string name="steam_download_cancel">停止并保留进度</string>
     <string name="steam_download_phase_connect">连接中</string>
     <string name="steam_download_phase_resolve">解析中</string>
     <string name="steam_download_phase_download">下载中</string>

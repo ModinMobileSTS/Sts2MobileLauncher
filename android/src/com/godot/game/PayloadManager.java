@@ -240,12 +240,13 @@ public final class PayloadManager {
 		return new LaunchProfileManager(context).getSelectedManifestFile();
 	}
 
+	/** The caller owns the download directory until it is renamed into the payload store. */
 	public Status importPayloadDirectory(File sourceDirectory, SourceInfo source, ProgressListener progressListener, ImportControl control) throws Exception {
 		checkCancelled(control);
 		if (sourceDirectory == null || !sourceDirectory.isDirectory()) {
 			throw new IOException("Downloaded payload directory is missing.");
 		}
-		return installPreparedDirectory(sourceDirectory, source, progressListener, control, true);
+		return installPreparedDirectory(sourceDirectory, source, progressListener, control);
 	}
 
 	private Status installFromArchive(File sourceArchive, SourceInfo source, ProgressListener progressListener, ImportControl control,
@@ -260,14 +261,14 @@ public final class PayloadManager {
 			ensureDirectory(staging);
 			reportProgress(progressListener, 36, "extract");
 			extractArchiveSafely(sourceArchive, staging, progressListener, control, source.displayName, passwords);
-			return installPreparedDirectory(staging, source, progressListener, control, true);
+			return installPreparedDirectory(staging, source, progressListener, control);
 		} finally {
 			deleteIfExists(sourceArchive);
 			deleteRecursively(staging);
 		}
 	}
 
-	private Status installPreparedDirectory(File staging, SourceInfo source, ProgressListener progressListener, ImportControl control, boolean deleteStagingOnFailure) throws Exception {
+	private Status installPreparedDirectory(File staging, SourceInfo source, ProgressListener progressListener, ImportControl control) throws Exception {
 		ensureDirectory(getImportRootDir());
 		File backup = new File(getImportRootDir(), "payload-backup-" + UUID.randomUUID());
 		File targetGameDir = null;
@@ -277,14 +278,15 @@ public final class PayloadManager {
 			checkCancelled(control);
 			reportProgress(progressListener, 86, "validate");
 			normalizePayloadRootIfNeeded(staging);
-			Validation validation = validateGameDir(staging);
+			validateGameDir(staging);
 			reportProgress(progressListener, 91, "patch");
+			checkCancelled(control);
 			PckPatcher.PatchResult patchResult = patchPayloadPck(staging);
 			checkCancelled(control);
-			validation = validateGameDir(staging);
-			writeManifest(staging, source, validation, patchResult);
-
+			Validation validation = validateGameDir(staging);
 			reportProgress(progressListener, 96, "install");
+			checkCancelled(control);
+			writeManifest(staging, source, validation, patchResult);
 			LaunchProfileManager launchProfiles = new LaunchProfileManager(context);
 			JSONObject manifest = new JSONObject(readTextFile(new File(staging, MANIFEST_FILE_NAME)));
 			String payloadId = launchProfiles.buildPayloadId(manifest);
@@ -315,9 +317,6 @@ public final class PayloadManager {
 			return getStatusForGameDir(targetGameDir);
 		} finally {
 			if (!installed) {
-				if (deleteStagingOnFailure) {
-					deleteRecursively(staging);
-				}
 				if (targetMovedToBackup && backup.exists() && targetGameDir != null && !targetGameDir.exists()) {
 					backup.renameTo(targetGameDir);
 				}

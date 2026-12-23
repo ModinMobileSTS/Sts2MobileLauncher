@@ -41,6 +41,8 @@
 2. **Android 兼容包 (`port-mod/` 子模块)：** 作为底层 Hook（基于 Harmony），在游戏启动的最早期加载，用于拦截并修复 PC 版在 Android 上的各种水土不服（如输入适配、路径重定向、PC 专有 Shader 替换、MOD 加载器桥接等）。
 3. **游戏本体 (用户提供)：** 由用户通过导入 PC 版 `SlayTheSpire2.zip` 或在应用内登录 Steam 账号通过 SteamPipe 接口合法下载。
 
+**Steam 本体下载中断后**，打开 **Steam 中心 → 游戏下载**，在原版本下点 **继续下载**。启动器会重新向 Steam 请求授权，校验本地文件，只补下载缺失或损坏的分块。想稍后再下，可点 **停止并保留进度**。
+
 Steam Cloud 与 WebDAV 会分别同步普通存档（`profile1–3/saves`）和 MOD 存档（`modded/profile1–3/saves`），以及各自的 `profile.save` 档位选择文件，不自动合并。PC 即使只装纯 UI／快速重开 MOD，也可能使用 MOD 存档目录。手机不使用 MOD 时，先备份两套存档，再视情况显式使用 **附加设置 → MOD存档转移 → MOD存档 → 普通存档**；此操作会覆盖目标档位，不能转换含 MOD 专属内容的存档。详见[存档路径映射](doc/plan/steam/steam-login-download-cloud-plan.md#102-本地路径映射)。
 
 在**查看日志 → 右上角日志助手**配置支持工具调用的 OpenAI 兼容服务，就可以直接问“上次启动游戏崩溃是什么原因？”。助手会从当前及历史日志中查找文件、搜索关键词、按行读取证据，不用选文件或等待日志停止写入。回复以 Markdown 流式显示，可随时停止、追问。问题和查到的片段会发送给所配置的服务；[使用说明](doc/architecture/project-structure.md#31-日志分析模块)。

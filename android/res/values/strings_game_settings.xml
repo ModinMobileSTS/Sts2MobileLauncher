@@ -1459,6 +1459,12 @@ Last error: %4$s</string>
     <string name="steam_payload_download_subtitle">Download STS2 from SteamPipe and install it as an immutable payload.</string>
     <string name="steam_payload_download_hint">Requires a Steam account that owns Slay the Spire 2. Downloaded files are installed under payloads/&lt;payload_id&gt;/game and then selected through a launch profile.</string>
     <string name="steam_payload_download_button">Download game from Steam</string>
+    <string name="steam_payload_resume">Resume download</string>
+    <string name="steam_payload_resume_hint">If interrupted, choose the same version to verify saved files and download only missing or damaged chunks.</string>
+    <string name="steam_payload_saved">Saved: %1$s / %2$s</string>
+    <string name="steam_payload_checking_files">Checking saved files…</string>
+    <string name="steam_payload_snapshot_changed">This download no longer matches the saved version. Select a version to start a new download.</string>
+    <string name="steam_download_phase_verify">Checking</string>
     <string name="steam_payload_branch_message">Enter the Steam branch to download. Use public unless you know the exact beta branch name.</string>
     <string name="steam_status_downloading_payload">Downloading STS2 payload from Steam…</string>
     <string name="steam_operation_progress_title">Steam operation in progress</string>
@@ -1514,7 +1520,7 @@ Last error: %4$s</string>
     <string name="steam_download_transferred_label">Transferred</string>
     <string name="steam_download_eta_label">ETA</string>
     <string name="steam_download_progress_label">Progress: %1$d%%</string>
-    <string name="steam_download_cancel">Stop</string>
+    <string name="steam_download_cancel">Stop and keep progress</string>
     <string name="steam_download_phase_connect">Connecting</string>
     <string name="steam_download_phase_resolve">Resolving</string>
     <string name="steam_download_phase_download">Downloading</string>
