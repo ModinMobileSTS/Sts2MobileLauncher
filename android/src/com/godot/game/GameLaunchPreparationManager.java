@@ -520,11 +520,11 @@ public final class GameLaunchPreparationManager {
 		} finally {
 			FileBrowserSupport.deleteRecursively(work);
 		}
-		String payloadStamp = (coreClr ? CORECLR_PREFIX : "") + buildPayloadStamp();
+		String payloadStamp = (coreClr ? CORECLR_PREFIX + "arm64-il1:" : "") + buildPayloadStamp();
 		String previousPayloadStamp = preferences.getString(KEY_ASSEMBLY_SETUP_PAYLOAD_STAMP, "");
 		boolean forceGameAssemblyCopy = !payloadStamp.equals(previousPayloadStamp);
 		Log.i(TAG, "DIAG payload_stamp current=" + payloadStamp + " previous=" + previousPayloadStamp + " force_game_copy=" + forceGameAssemblyCopy);
-		if (copyGameAssembliesIfNeeded(srcDir, destDir, protectedBclNames, forceGameAssemblyCopy)) {
+		if (copyGameAssembliesIfNeeded(srcDir, destDir, protectedBclNames, forceGameAssemblyCopy, coreClr)) {
 			preferences.edit().putString(KEY_ASSEMBLY_SETUP_PAYLOAD_STAMP, payloadStamp).apply();
 			Log.i(TAG, "DIAG payload_stamp stored=" + payloadStamp);
 		}
@@ -849,7 +849,7 @@ public final class GameLaunchPreparationManager {
 		return builder.toString();
 	}
 
-	private boolean copyGameAssembliesIfNeeded(File srcDir, File destDir, Set<String> protectedBclNames, boolean forceCopy) throws IOException {
+	private boolean copyGameAssembliesIfNeeded(File srcDir, File destDir, Set<String> protectedBclNames, boolean forceCopy, boolean coreClr) throws IOException {
 		Log.i(TAG, "DIAG copyGameAssemblies begin forceCopy=" + forceCopy + " src=" + describeFile(srcDir) + " dest=" + describeFile(destDir));
 		if (!srcDir.isDirectory()) {
 			Log.w(TAG, "Game assembly source directory is missing: " + srcDir.getAbsolutePath());
@@ -888,7 +888,10 @@ public final class GameLaunchPreparationManager {
 			File dest = new File(destDir, name);
 			if (forceCopy || !dest.isFile() || dest.length() != src.length() || dest.lastModified() < src.lastModified()) {
 				if (buffer == null) buffer = new byte[BUFFER_SIZE];
-				copyFile(src, dest, buffer);
+				boolean adapt = coreClr && (name.equalsIgnoreCase("sts2.dll") || name.equalsIgnoreCase("Steamworks.NET.dll"));
+				try (InputStream input = new FileInputStream(src)) {
+					publishStream(input, dest, buffer, adapt);
+				}
 			}
 			copiedOrChecked++;
 		}
@@ -1049,9 +1052,16 @@ public final class GameLaunchPreparationManager {
 	// The runtime can still have the old inode mapped. Truncate-and-rewrite can
 	// invalidate live code/metadata pages even when the new DLL is identical.
 	private void publishStream(InputStream input, File dest, byte[] buffer) throws IOException {
+		publishStream(input, dest, buffer, false);
+	}
+
+	private void publishStream(InputStream input, File dest, byte[] buffer, boolean adapt) throws IOException {
 		File temp = File.createTempFile("publish-", ".tmp", dest.getParentFile());
 		try {
 			writeStream(input, temp, buffer);
+			if (adapt && CoreClrGameImage.prepare(temp, buffer)) {
+				Log.i(TAG, "CoreCLR ARM64 IL publish: " + dest.getName());
+			}
 			replaceFile(temp, dest);
 		} finally {
 			temp.delete();

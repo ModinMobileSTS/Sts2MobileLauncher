@@ -248,6 +248,50 @@ public class CompatPackBundledDowngradeProtectionTest {
 		assertFalse(extra.exists());
 	}
 
+	@Test public void coreClrRetargetsOnlyPureIlInAtomicCopiesAndMonoRestoresDesktopHeaders() throws Exception {
+		installExternal("github_release", "1.0.0", 1000, "ota");
+		profile("Keep", FULL, TARGET, MANUAL, true);
+		File game = new File(profiles.getSelectedGameDir(), "data_sts2_windows_x86_64");
+		File publish = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
+		var pe = java.nio.ByteBuffer.allocate(1024).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+		pe.putShort(0, (short) 0x5a4d).putInt(60, 128).putInt(128, 0x4550)
+			.putShort(132, (short) 0x8664).putShort(134, (short) 1).putShort(148, (short) 240)
+			.putShort(150, (short) 0x2022).putShort(152, (short) 0x20b).putInt(260, 16)
+			.putInt(376, 8192).putInt(380, 72).putInt(404, 8192).putInt(408, 512).putInt(412, 512)
+			.putInt(512, 72).putInt(528, 1);
+		byte[] desktop = pe.array();
+		String[] names = {"sts2.dll", "Steamworks.NET.dll", "other.dll"};
+		for (String name : names) Files.write(new File(game, name).toPath(), desktop);
+		var preparation = new GameLaunchPreparationManager(context, assets);
+		assets.runtime(null);
+		preparation.prepareAssembliesAndOverlay();
+		assets.runtime("a");
+		assets.zip = fullZip("0.8.2", 802, "apk");
+		var cache = context.getSharedPreferences("sts2_assembly_setup", Context.MODE_PRIVATE);
+		cache.edit().putString("payload_stamp", ":coreclr:" + cache.getString("payload_stamp", "")).commit();
+		try (var mapped = Files.newInputStream(new File(publish, "sts2.dll").toPath())) {
+			preparation.prepareAssembliesAndOverlay();
+			assertArrayEquals(desktop, mapped.readAllBytes());
+		}
+		byte[] arm64 = desktop.clone();
+		arm64[133] = (byte) 0xaa;
+		for (String name : names) {
+			assertArrayEquals(desktop, Files.readAllBytes(new File(game, name).toPath()));
+			assertArrayEquals(name.equals("other.dll") ? desktop : arm64, Files.readAllBytes(new File(publish, name).toPath()));
+		}
+		assets.runtime(null);
+		preparation.prepareAssembliesAndOverlay();
+		assertArrayEquals(desktop, Files.readAllBytes(new File(publish, "sts2.dll").toPath()));
+		File temp = new File(context.getCacheDir(), "native.dll");
+		for (int field : new int[] {168, 296, 528, 544, 576}) {
+			byte[] mixed = desktop.clone();
+			mixed[field] = 2;
+			Files.write(temp.toPath(), mixed);
+			assertFalse(CoreClrGameImage.prepare(temp, new byte[512]));
+			assertArrayEquals(mixed, Files.readAllBytes(temp.toPath()));
+		}
+	}
+
 	@Test public void interruptedRuntimeReplacementCannotLeaveLegacyCacheValid() throws Exception {
 		installExternal("saf_zip", "0.8.1", 801, "installed");
 		profile("User", FULL, TARGET, MANUAL, true);
