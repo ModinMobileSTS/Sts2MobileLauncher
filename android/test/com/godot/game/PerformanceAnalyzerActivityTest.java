@@ -67,7 +67,15 @@ public class PerformanceAnalyzerActivityTest {
 		shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(64));
 		assertTrue(inspect.getWidth() >= 48 && inspect.getHeight() >= 48);
 		assertTrue(inspect.getWidth() < root.getWidth());
-		assertTrue(find(root, PerformanceTimeline.class).getWidth() > 200);
+		PerformanceTimeline chart = (PerformanceTimeline) find(root, PerformanceTimeline.class);
+		assertTrue(chart.getWidth() > 200);
+		assertEquals(PerformanceTimeline.Mode.PEAK_MS, chart.getMode());
+		findExact(root, "FPS").performClick();
+		shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16));
+		assertEquals(PerformanceTimeline.Mode.FPS, chart.getMode());
+		findExact(root, "Peak ms").performClick();
+		shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16));
+		assertEquals(PerformanceTimeline.Mode.PEAK_MS, chart.getMode());
 		await(root, "Confirmed visible only").performClick();
 		await(root, "Frames: 1 · Valid intervals: 1");
 		await(root, "Frame details").performClick();
@@ -79,6 +87,8 @@ public class PerformanceAnalyzerActivityTest {
 		tabs.getTabAt(1).select();
 		await(root, "mono.jit");
 		assertNull(find(root, "500 ms"));
+		await(root, "Measured phases (1)").performClick();
+		await(root, "mono.jit");
 		tabs.getTabAt(2).select();
 		await(root, "Sample phone");
 		await(root, "34.5 °C");
@@ -119,6 +129,17 @@ public class PerformanceAnalyzerActivityTest {
 		if (view instanceof ViewGroup group) {
 			for (int i = 0; i < group.getChildCount(); i++) {
 				View match = find(group.getChildAt(i), target);
+				if (match != null) return match;
+			}
+		}
+		return null;
+	}
+
+	private static View findExact(View view, String target) {
+		if (view instanceof TextView text && target.equals(text.getText().toString())) return text;
+		if (view instanceof ViewGroup group) {
+			for (int i = 0; i < group.getChildCount(); i++) {
+				View match = findExact(group.getChildAt(i), target);
 				if (match != null) return match;
 			}
 		}

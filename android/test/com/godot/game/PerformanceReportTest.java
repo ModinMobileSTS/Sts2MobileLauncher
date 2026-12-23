@@ -77,6 +77,15 @@ public class PerformanceReportTest {
 		assertEquals(2, all.points.size());
 		assertEquals(2, all.points.get(1).frames);
 		assertEquals(100, all.points.get(1).maxMs, 0.001);
+		assertEquals(5, all.bucketSmooth + all.bucketMild + all.bucketStutter + all.bucketHeavy + all.bucketFreeze);
+		assertEquals(1, all.bucketSmooth);
+		assertEquals(1, all.bucketFreeze);
+		assertEquals(1, all.domSwap);
+		assertEquals(1, all.domMeasured);
+		assertEquals(190_000_000L, all.spanNs());
+		assertEquals(1000.0 / 120.0, all.low1Fps, 0.01);
+		assertEquals(2, all.points.get(1).slowCount);
+		assertEquals(65.0, all.points.get(1).avgMs, 0.01);
 		PerformanceReport.Summary visible = report.visible;
 		assertEquals(3, visible.frames);
 		assertEquals(2, visible.slow);

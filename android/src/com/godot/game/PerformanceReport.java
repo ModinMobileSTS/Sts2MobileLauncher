@@ -36,13 +36,17 @@ final class PerformanceReport {
 	long originNs = Long.MAX_VALUE;
 	final Summary all = new Summary(), visible = new Summary();
 	final List<JSONObject> systems = new ArrayList<>();
-	private long thresholdNs;
+	long thresholdNs = 16_670_000L;
 	private int systemValues;
+
+	double thresholdMs() {
+		return thresholdNs / 1e6;
+	}
 
 	static final class Point {
 		long elapsedNs;
-		double fps = Double.NaN, maxMs;
-		int frames;
+		double fps = Double.NaN, maxMs, avgMs = Double.NaN;
+		int frames, slowCount;
 		Peak peak;
 		private long offset;
 		private int length, intervals;
@@ -80,7 +84,11 @@ final class PerformanceReport {
 
 	static final class Summary {
 		int frames, intervals, slow, over50, over100;
-		double fps = Double.NaN, p50Ms = Double.NaN, p95Ms = Double.NaN, p99Ms = Double.NaN, maxMs = Double.NaN;
+		int bucketSmooth, bucketMild, bucketStutter, bucketHeavy, bucketFreeze;
+		int domMeasured, domSwap, domWait, domCpuGap, domOther;
+		long firstElapsedNs = Long.MAX_VALUE, lastElapsedNs = Long.MIN_VALUE;
+		double fps = Double.NaN, low1Fps = Double.NaN, minMs = Double.NaN;
+		double p50Ms = Double.NaN, p95Ms = Double.NaN, p99Ms = Double.NaN, maxMs = Double.NaN;
 		double renderMs, cpuMs, swapMs;
 		long allocatedBytes = -1;
 		int gcCount;
@@ -94,6 +102,10 @@ final class PerformanceReport {
 		private double totalNs;
 		private int cpuCount, swapCount;
 
+		long spanNs() {
+			return firstElapsedNs <= lastElapsedNs ? lastElapsedNs - firstElapsedNs : 0L;
+		}
+
 		private void add(Frame frame, long offset, int length) throws IOException {
 			Point point = points.isEmpty() ? null : points.get(points.size() - 1);
 			if (point == null || point.offset != offset) {
@@ -105,6 +117,8 @@ final class PerformanceReport {
 			}
 			frames++;
 			point.frames++;
+			if (frame.elapsedNs < firstElapsedNs) firstElapsedNs = frame.elapsedNs;
+			if (frame.elapsedNs > lastElapsedNs) lastElapsedNs = frame.elapsedNs;
 			if (frame.interval > 0) {
 				if (intervals == times.length) times = Arrays.copyOf(times, intervals * 2);
 				times[intervals++] = frame.interval;
@@ -124,7 +138,28 @@ final class PerformanceReport {
 			if (frame.allocated >= 0) allocatedBytes = Math.max(0, allocatedBytes) + frame.allocated;
 			if (frame.durationMs > 50) over50++;
 			if (frame.durationMs > 100) over100++;
-			if (frame.slow) slow++;
+			if (!frame.slow) {
+				bucketSmooth++;
+			} else if (frame.durationMs > 100) {
+				bucketFreeze++;
+			} else if (frame.durationMs > 50) {
+				bucketHeavy++;
+			} else if (frame.durationMs > 33.33) {
+				bucketStutter++;
+			} else {
+				bucketMild++;
+			}
+			if (frame.slow) {
+				slow++;
+				point.slowCount++;
+				switch (frame.dominant) {
+					case "measured" -> domMeasured++;
+					case "swap" -> domSwap++;
+					case "inter_frame_wait" -> domWait++;
+					case "cpu_gap" -> domCpuGap++;
+					default -> domOther++;
+				}
+			}
 
 			boolean peak = point.peak == null || frame.durationMs > point.maxMs;
 			boolean ranked = frame.slow && (peaks.size() < MAX_PEAKS || frame.durationMs > peaks.get(MAX_PEAKS - 1).durationMs);
@@ -160,17 +195,25 @@ final class PerformanceReport {
 			if (intervals > 0) {
 				Arrays.sort(times, 0, intervals);
 				fps = intervals * 1e9 / totalNs;
+				minMs = times[0] / 1e6;
 				p50Ms = times[(50 * intervals - 1) / 100] / 1e6;
 				p95Ms = times[(95 * intervals - 1) / 100] / 1e6;
 				p99Ms = times[(99 * intervals - 1) / 100] / 1e6;
 				maxMs = times[intervals - 1] / 1e6;
+				int low1Count = Math.max(1, (intervals + 99) / 100);
+				double worstSum = 0;
+				for (int i = intervals - low1Count; i < intervals; i++) worstSum += times[i];
+				if (worstSum > 0) low1Fps = low1Count * 1e9 / worstSum;
 			}
 			times = null;
 			renderMs = frames > 0 ? renderMs / frames : Double.NaN;
 			cpuMs = cpuCount > 0 ? cpuMs / cpuCount : Double.NaN;
 			swapMs = swapCount > 0 ? swapMs / swapCount : Double.NaN;
 			for (Point point : points) {
-				if (point.intervals > 0) point.fps = point.intervals * 1e9 / point.totalNs;
+				if (point.intervals > 0) {
+					point.fps = point.intervals * 1e9 / point.totalNs;
+					point.avgMs = point.totalNs / point.intervals / 1e6;
+				}
 			}
 			points.sort(Comparator.comparingLong(point -> point.elapsedNs));
 			phaseIndex.clear();

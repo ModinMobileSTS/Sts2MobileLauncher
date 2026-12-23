@@ -82,6 +82,28 @@ public class PerformanceTimelineTest {
 		assertEquals(Arrays.asList(997, 996, 997, 999), selections);
 	}
 
+	@Test public void fpsModeAndCustomThresholdDrawAndSelectCleanly() {
+		PerformanceTimeline chart = new PerformanceTimeline(RuntimeEnvironment.getApplication());
+		List<PerformanceReport.Point> points = new ArrayList<>();
+		for (int i = 0; i < 6; i++) {
+			PerformanceReport.Point p = point(i, 10 + i * 20);
+			p.fps = 1000.0 / p.maxMs;
+			p.avgMs = p.maxMs * 0.6;
+			points.add(p);
+		}
+		chart.setThresholdMs(8.33);
+		chart.bind(points, 0, 0, selections::add);
+		layout(chart);
+		chart.draw(new android.graphics.Canvas(android.graphics.Bitmap.createBitmap(232, 240, android.graphics.Bitmap.Config.ARGB_8888)));
+		chart.setMode(PerformanceTimeline.Mode.FPS);
+		assertEquals(PerformanceTimeline.Mode.FPS, chart.getMode());
+		chart.draw(new android.graphics.Canvas(android.graphics.Bitmap.createBitmap(232, 240, android.graphics.Bitmap.Config.ARGB_8888)));
+		long down = SystemClock.uptimeMillis();
+		touch(chart, down, 0, MotionEvent.ACTION_DOWN, 220, 120);
+		touch(chart, down, 16, MotionEvent.ACTION_UP, 220, 120);
+		assertEquals(Arrays.asList(5), selections);
+	}
+
 	private static PerformanceReport.Point point(int index, double maxMs) {
 		PerformanceReport.Point point = new PerformanceReport.Point();
 		point.elapsedNs = index * 1_000_000_000L;
