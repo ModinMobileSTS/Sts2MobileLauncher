@@ -1159,8 +1159,8 @@
     <string name="preload_combat_animation_frames_option">%1$d sample frame(s)</string>
     <string name="preload_combat_hit_effect_warmup_switch">Combat hit effect warmup</string>
     <string name="preload_combat_hit_effect_warmup_hint">In each combat room, briefly render real damage numbers, hit sparks and common attack effects, and prime hit audio at zero volume behind the warmup mask. No damage is dealt.</string>
-    <string name="preload_combat_code_switch">Combat code warmup</string>
-    <string name="preload_combat_code_hint">Identify safe combat code at startup and compile it in the background after the main menu loads. Requires the matching Mono runtime.</string>
+    <string name="preload_combat_code_switch">Combat code warmup (Mono only)</string>
+    <string name="preload_combat_code_hint">Mono compiles selected combat code in the background after the main menu loads. This setting has no effect on CoreCLR or shader warmup.</string>
     <string name="preload_shader_mode_title">Shader warmup</string>
     <string name="preload_shader_mode_off">Off</string>
     <string name="preload_shader_mode_load_resources">Load known shader resources</string>
@@ -1400,6 +1400,12 @@
     <string name="launch_profile_mods_mode_global">Use global MOD folder</string>
     <string name="launch_profile_mods_mode_isolated">Use an isolated MOD folder for this profile</string>
     <string name="launch_profile_mode_hint">Global uses the legacy app-wide folders. Isolated creates folders under this launch profile, so the same game body can have independent saves and MODs.</string>
+    <string name="launch_profile_runtime_title">Managed runtime</string>
+    <string name="launch_profile_runtime_coreclr">CoreCLR (recommended)</string>
+    <string name="launch_profile_runtime_mono">Mono 9 (compatibility)</string>
+    <string name="launch_profile_runtime_hint">CoreCLR is the default. Try Mono 9 if a MOD has compatibility issues. This choice takes effect the next time you start the game with this profile.</string>
+    <string name="launch_profile_save_copy">Save and select a new profile instead. Isolated saves and MOD files are not copied.</string>
+    <string name="launch_profile_copy_name">%1$s (copy)</string>
     <string name="launch_profile_payload_missing">The selected game body is missing or incomplete.</string>
     <string name="status_busy_save_launch_profile">Saving launch profile…</string>
     <string name="status_create_launch_profile_done">Launch profile created and selected.</string>

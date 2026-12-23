@@ -70,6 +70,31 @@ public class AndroidRuntimeEnvironmentTest {
 		assertEquals("major=marksweep", Os.getenv("MONO_GC_PARAMS"));
 	}
 
+	@Test public void homeSetupDoesNotLatchVmOrSetSgenBeforeProfileSelection() throws Exception {
+		Context context = privateContext();
+		AndroidRuntimeEnvironment.configure(context, "test");
+		assertNull(Os.getenv("STS2_MANAGED_RUNTIME"));
+		assertNull(Os.getenv("MONO_GC_PARAMS"));
+		String previous = context.getApplicationInfo().nativeLibraryDir;
+		try {
+			context.getApplicationInfo().nativeLibraryDir = "/data/app/example/lib/arm64";
+			AndroidRuntimeEnvironment.configureRuntime(context, true);
+			assertEquals("coreclr", Os.getenv("STS2_MANAGED_RUNTIME"));
+			assertEquals("/data/app/example/lib/arm64", Os.getenv("STS2_CORECLR_NATIVE_DIR"));
+		} finally {
+			context.getApplicationInfo().nativeLibraryDir = previous;
+		}
+		assertNull(Os.getenv("MONO_GC_PARAMS"));
+		AndroidLinuxTestShadow.environment.clear();
+		File trial = new File(context.getFilesDir(), "automation/gc-nursery-mib");
+		Files.createDirectories(trial.getParentFile().toPath());
+		Files.write(trial.toPath(), "16".getBytes(StandardCharsets.UTF_8));
+		AndroidRuntimeEnvironment.configureRuntime(context, false);
+		assertEquals("mono", Os.getenv("STS2_MANAGED_RUNTIME"));
+		assertNull(Os.getenv("STS2_CORECLR_NATIVE_DIR"));
+		assertTrue(Os.getenv("MONO_GC_PARAMS").contains("nursery-size=16m"));
+	}
+
 	@Test public void nurseryTrialsDoNotInjectOptionsOrChangeInheritedPolicy() throws Exception {
 		File root = privateContext().getFilesDir();
 		File trial = new File(root, "automation/gc-nursery-mib");

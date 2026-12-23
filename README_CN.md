@@ -22,7 +22,7 @@
 
 搭配本地兼容包和自编运行时，性能记录可区分托管分配、GC 暂停与延迟释放原生资源。扩大新生代也可能延长单次暂停，建议先做[同机 GC 对照](doc/build/adb-automation-debugging.md#gc-trials)。
 
-[CoreCLR 实验包](doc/build/building-and-packaging.md#coreclr)使用 [.NET 11.0.1 Android ARM64](https://www.nuget.org/packages/Microsoft.NETCore.App.Runtime.android-arm64/11.0.1) 和 [MonoMod](https://github.com/MonoMod/MonoMod/tree/e7306f4986c01e86241603cd0ecd592c57cca6d1)。与同签名的原启动器覆盖安装，共用已导入的本体、配置和存档，不能并存。请先备份存档，保留同版本 Mono 包用于回滚。
+[双运行时版](doc/build/building-and-packaging.md#coreclr)默认使用 [CoreCLR 11.0.1](https://www.nuget.org/packages/Microsoft.NETCore.App.Runtime.android-arm64/11.0.1) 和 [MonoMod](https://github.com/MonoMod/MonoMod/tree/e7306f4986c01e86241603cd0ecd592c57cca6d1)。如遇旧版游戏或 MOD 不兼容，在「版本管理 → 启动配置 → 编辑」选择 **Mono 9**，下次启动游戏生效。无需重装、重复导入本体或搬迁存档。两套运行时共用 Godot 引擎，包含配套的 [.NET Android TLS 绑定](https://github.com/dotnet/runtime/tree/v11.0.1/src/native/libs/System.Security.Cryptography.Native.Android)。
 
 ## 应用截图
 

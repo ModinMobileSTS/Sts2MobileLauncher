@@ -90,6 +90,7 @@ import json, sys
 manifest_path, pack_id, display_name, compat_version, channel, target_id, branch, commit, subject, dirty, built_at = sys.argv[1:]
 data = {
     "schema": 2,
+    "supported_runtimes": ["mono", "coreclr"],
     "pack_id": pack_id,
     "pack_kind": "offline-bootstrap",
     "display_name": display_name,

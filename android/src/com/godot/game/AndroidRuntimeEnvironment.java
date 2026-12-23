@@ -19,10 +19,73 @@ import java.io.IOException;
 public final class AndroidRuntimeEnvironment {
 	private static final String DEFAULT_TAG = "Sts2RuntimeEnv";
 	static final String CORECLR_MARKER = "coreclr.runtime";
+	private static final String RUNTIME_ENV = "STS2_MANAGED_RUNTIME";
+	private static String loadedRuntime;
 	private static boolean homeConfigured;
 	private static String configuredPath;
 
 	private AndroidRuntimeEnvironment() {
+	}
+
+	private static boolean hasAsset(Context context, String name) {
+		try (var ignored = context.getAssets().open("dotnet_bcl/" + name)) {
+			return true;
+		} catch (IOException absent) {
+			return false;
+		}
+	}
+
+	static boolean isDual(Context context) {
+		return hasAsset(context, "dual.runtime");
+	}
+
+	static boolean isCoreClr(Context context, LaunchProfileManager.LaunchProfile profile) {
+		return isDual(context) ? profile == null || !profile.useMono : hasAsset(context, CORECLR_MARKER);
+	}
+
+	static boolean isCoreClr(Context context) {
+		if (!isDual(context)) return hasAsset(context, CORECLR_MARKER);
+		LaunchProfileManager.LaunchProfile selected = new LaunchProfileManager(context).getSelectedProfile();
+		return selected == null || !selected.useMono;
+	}
+
+	// The launcher can edit or change profiles after Application.onCreate. Bind the
+	// native namespace only after GodotApp has accepted the prepared launch ticket.
+	static synchronized void loadRuntime(Context context) {
+		boolean core = isCoreClr(context);
+		String runtime = core ? "coreclr" : "mono";
+		if (loadedRuntime != null) {
+			if (!loadedRuntime.equals(runtime)) throw new IllegalStateException("Switching VM requires a fresh game process");
+			return;
+		}
+		configureRuntime(context, core);
+		if (!core && isDual(context)) {
+			// APK aliases retain the original DT_SONAME. Load by alias before any
+			// P/Invoke in the shared classloader namespace, including JNI_OnLoad.
+			System.loadLibrary("mono9_System.Native");
+			System.loadLibrary("mono9_System.Globalization.Native");
+			System.loadLibrary("mono9_System.IO.Compression.Native");
+			System.loadLibrary("mono9_System.Security.Cryptography.Native.Android");
+		} else if (BuildConfig.FLAVOR.equals("mono")) {
+			System.loadLibrary("System.Security.Cryptography.Native.Android");
+		}
+		loadedRuntime = runtime;
+		Log.i(DEFAULT_TAG, "Managed runtime: " + runtime);
+	}
+
+	static void configureRuntime(Context context, boolean core) {
+		try {
+			android.system.Os.setenv(RUNTIME_ENV, core ? "coreclr" : "mono", true);
+			if (core) {
+				String nativeDir = context.getApplicationInfo().nativeLibraryDir;
+				android.system.Os.setenv("STS2_CORECLR_NATIVE_DIR", nativeDir, true);
+				Log.i(DEFAULT_TAG, "CoreCLR nativeLibraryDir=" + nativeDir);
+			} else {
+				configureCollector(context.getFilesDir(), Runtime.getRuntime().availableProcessors(), DEFAULT_TAG);
+			}
+		} catch (android.system.ErrnoException error) {
+			throw new IllegalStateException("Cannot configure Android runtime", error);
+		}
 	}
 
 	public static synchronized String configure(Context context, String tag) {
@@ -41,19 +104,6 @@ public final class AndroidRuntimeEnvironment {
 		if (root == null) {
 			Log.w(logTag, "Unable to configure Android runtime environment: filesDir unavailable");
 			return configuredPath;
-		}
-
-		// The collector policy and nursery trials are specific to Mono's SGen.
-		try (var marker = context.getAssets().open("dotnet_bcl/" + CORECLR_MARKER)) {
-			String nativeDir = context.getApplicationInfo().nativeLibraryDir;
-			Log.i(logTag, "Using bundled CoreCLR runtime; nativeLibraryDir=" + nativeDir);
-			try {
-				android.system.Os.setenv("STS2_CORECLR_NATIVE_DIR", nativeDir, true);
-			} catch (android.system.ErrnoException error) {
-				Log.e(logTag, "Could not pass nativeLibraryDir to CoreCLR", error);
-			}
-		} catch (IOException absent) {
-			configureCollector(root, Runtime.getRuntime().availableProcessors(), logTag);
 		}
 
 		if (!homeConfigured) {

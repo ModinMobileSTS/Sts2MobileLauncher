@@ -291,7 +291,7 @@ final class DebugAutomationRunner {
 		if (current.has("language")) settings.put("language", current.get("language"));
 		LaunchProfileManager.LaunchProfile profile = manager.createProfile(source.payloadId, "AutoPlay " + runId,
 			LaunchProfileManager.SAVE_MODE_ISOLATED, LaunchProfileManager.MODS_MODE_ISOLATED,
-			source.compatPackId, source.compatTargetId, LaunchProfileManager.COMPAT_SELECTION_MANUAL, false);
+			source.compatPackId, source.compatTargetId, LaunchProfileManager.COMPAT_SELECTION_MANUAL, source.useMono, false);
 		FileBrowserSupport.writeTextFile(new File(profile.dir, "default/1/settings.save"), settings.toString(2));
 		return new JSONObject().put("test_profile", profileToJson(profile));
 	}
@@ -1050,6 +1050,7 @@ final class DebugAutomationRunner {
 		json.put("payload_id", profile.payloadId);
 		json.put("compat_pack_id", profile.compatPackId);
 		json.put("compat_target_id", profile.compatTargetId);
+		json.put("managed_runtime", AndroidRuntimeEnvironment.isCoreClr(context, profile) ? "coreclr" : "mono");
 		json.put("compat_selection_source", profile.compatSelectionSource);
 		json.put("save_mode", profile.saveMode);
 		json.put("mods_mode", profile.modsMode);

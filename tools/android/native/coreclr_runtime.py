@@ -44,7 +44,34 @@ def extract(archive, entry, dest):
         shutil.copyfileobj(src, dst)
 
 
-def stage(root, android, notices):
+def stage_crypto_bridge(jar):
+    # The 9 and 11 PALs find the same Java class but require different ctor and
+    # callback descriptors. Retain the upstream helpers; never ship stale JAR signatures.
+    name = 'net/dot/android/crypto/DotnetProxyTrustManager.class'
+    with tempfile.TemporaryDirectory(dir=jar.parent) as tmp:
+        work = Path(tmp)
+        subprocess.run([Path(os.environ['JAVA_HOME']) / 'bin/javac', '--release', '17', '-cp',
+                        Path(os.environ['ANDROID_HOME']) / 'platforms/android-35/android.jar',
+                        '-d', work, HERE / 'DotnetProxyTrustManager.java'], check=True)
+        with zipfile.ZipFile(jar) as source, zipfile.ZipFile(work / jar.name, 'w') as target:
+            source.getinfo(name)
+            for entry in source.namelist():
+                if entry.endswith('.class'):
+                    target.writestr(entry, (work / name).read_bytes() if entry == name else source.read(entry))
+        (work / jar.name).replace(jar)
+
+
+def identity(files):
+    stamp = hashlib.sha256()
+    for file in sorted(files):
+        if file.name != 'STS2Mobile.dll':  # compiled after the runtime sync
+            stamp.update(file.name.encode() + b'\0')
+            with file.open('rb') as f:
+                stamp.update(hashlib.file_digest(f, 'sha256').digest())
+    return stamp.hexdigest()
+
+
+def stage(root, android, notices, dual):
     cache = root / 'packages'
     cache.mkdir(exist_ok=True)
     runtime = package(cache, 'microsoft.netcore.app.runtime.android-arm64', '11.0.1',
@@ -73,6 +100,21 @@ def stage(root, android, notices):
     subprocess.run([clang, '-shared', '-fPIC', '-O2', '-Wl,-z,defs,-z,max-page-size=16384,-soname,' + helper,
                     'exhelper_linux_macos_arm64.S', 'helper_linux_clearcache.c', '-lunwind',
                     '-o', native / helper], cwd=cache, check=True)
+    if dual:
+        # Save only the files about to be replaced; the two runtime views share
+        # GodotSharp, Harmony, SteamKit and every other byte-identical dependency.
+        mono = android / 'assets/dotnet_mono'
+        mono.mkdir()
+        mono_files = sorted(bcl.iterdir())
+        mono_stamp = identity(mono_files)
+        for file in mono_files:
+            if file.name in ('MonoMod.Core.dll', 'MonoMod.Utils.dll', 'MonoMod.Core.pdb', 'MonoMod.Utils.pdb'):
+                file.rename(mono / file.name)
+        # Keep the ELF SONAME. Preloading these aliases in the Java classloader
+        # namespace lets Mono resolve the canonical P/Invoke name to its own PAL.
+        for name in NATIVE:
+            if name.startswith('libSystem.'):
+                (native / name).rename(native / ('libmono9_' + name[3:]))
     with zipfile.ZipFile(core) as pkg:
         extract(pkg, 'lib/net11.0/MonoMod.Core.dll', cache / 'MonoMod.Core.dll')
     subprocess.run([os.environ['DOTNET_BIN'], 'run', '--project', HERE / 'CoreClrAndroid',
@@ -81,12 +123,15 @@ def stage(root, android, notices):
         extract(pkg, 'lib/net11.0/MonoMod.Utils.dll', bcl / 'MonoMod.Utils.dll')
     for name in ('MonoMod.Core.pdb', 'MonoMod.Utils.pdb'):
         (bcl / name).unlink(missing_ok=True)
-    for lib in native.glob('libmono*.so'):
-        lib.unlink()
+    if not dual:
+        for lib in native.glob('libmono*.so'):
+            lib.unlink()
     with zipfile.ZipFile(runtime) as pkg:
         for name in NATIVE:
             extract(pkg, RID + 'native/' + name, native / name)
         extract(pkg, RID + 'native/' + CRYPTO_JAR, release / CRYPTO_JAR)
+        if dual:
+            stage_crypto_bridge(release / CRYPTO_JAR)
         for name in ('LICENSE.TXT', 'THIRD-PARTY-NOTICES.TXT'):
             extract(pkg, name, cache / name)
             notices['CoreCLR-' + name] = cache / name
@@ -97,14 +142,20 @@ def stage(root, android, notices):
         if missing or 'System.Private.CoreLib.dll' not in managed:
             raise ValueError(f'Incomplete runtime pack: {missing}')
         for name, entry in managed.items():
-            extract(pkg, entry, bcl / name)
+            dest = bcl / name
+            if dual and name in old:
+                if dest.stat().st_size == pkg.getinfo(entry).file_size:
+                    with dest.open('rb') as a, pkg.open(entry) as b:
+                        if hashlib.file_digest(a, 'sha256').digest() == hashlib.file_digest(b, 'sha256').digest():
+                            continue
+                dest.rename(mono / name)
+            extract(pkg, entry, dest)
     # Keep new names away from the old APK's protected BCL cache on rollback.
     (bcl / 'coreclr.private').write_text(''.join(n + '\n' for n in sorted(managed.keys() - old)))
-    stamp = hashlib.sha256()
-    for file in sorted(bcl.iterdir()):
-        if file.name not in ('STS2Mobile.dll', 'coreclr.runtime'):
-            stamp.update(file.name.encode() + b'\0')
-            with file.open('rb') as f:
-                stamp.update(hashlib.file_digest(f, 'sha256').digest())
-    (bcl / 'coreclr.runtime').write_text(stamp.hexdigest() + '\n')
-    print(f'CoreCLR 11.0.1 android-arm64: {len(managed)} assemblies, cache {stamp.hexdigest()}')
+    stamp = identity(bcl.iterdir())
+    (bcl / 'coreclr.runtime').write_text(stamp + '\n')
+    if dual:
+        (bcl / 'mono.files').write_text(''.join(file.name + '\n' for file in mono_files))
+        (bcl / 'dual.runtime').write_text(mono_stamp + '\n')
+        print(f'Mono 9.0.7 android-arm64: {len(mono_files)} files, cache {mono_stamp}')
+    print(f'CoreCLR 11.0.1 android-arm64: {len(managed)} assemblies, cache {stamp}')

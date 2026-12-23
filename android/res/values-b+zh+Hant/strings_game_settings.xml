@@ -1149,8 +1149,8 @@
     <string name="preload_combat_animation_frames_option">%1$d 個取樣影格</string>
     <string name="preload_combat_hit_effect_warmup_switch">戰鬥命中特效預熱</string>
     <string name="preload_combat_hit_effect_warmup_hint">每個戰鬥房間內，在預熱遮罩後短暫渲染真實傷害數字、命中火花和常見攻擊特效，並以 0 音量預熱受擊音效；不會造成傷害。</string>
-    <string name="preload_combat_code_switch">戰鬥程式碼預熱</string>
-    <string name="preload_combat_code_hint">啟動時篩選可安全預熱的戰鬥程式碼，進入主選單後在背景編譯，減少首次使用時的停頓。需要配套的 Mono 執行環境。</string>
+    <string name="preload_combat_code_switch">戰鬥程式碼預熱（僅限 Mono）</string>
+    <string name="preload_combat_code_hint">進入主選單後，Mono 會在背景編譯篩選出的戰鬥程式碼。此設定在 CoreCLR 下不生效，也不影響著色器預熱。</string>
     <string name="preload_shader_mode_title">Shader 預熱</string>
     <string name="preload_shader_mode_off">關閉</string>
     <string name="preload_shader_mode_load_resources">載入已知 Shader 資源</string>
@@ -1390,6 +1390,12 @@
     <string name="launch_profile_mods_mode_global">使用共用 MOD 資料夾</string>
     <string name="launch_profile_mods_mode_isolated">為此設定檔使用獨立 MOD 資料夾</string>
     <string name="launch_profile_mode_hint">共用模式會沿用應用程式的存檔或 MOD 資料夾；獨立模式則為這個啟動設定檔建立專用資料夾。同一個遊戲本體也能有多套存檔和 MOD。</string>
+    <string name="launch_profile_runtime_title">託管執行階段</string>
+    <string name="launch_profile_runtime_coreclr">CoreCLR（推薦）</string>
+    <string name="launch_profile_runtime_mono">Mono 9（相容模式）</string>
+    <string name="launch_profile_runtime_hint">預設使用 CoreCLR。若 MOD 有相容性問題，可嘗試 Mono 9。下次使用此設定檔啟動遊戲時生效。</string>
+    <string name="launch_profile_save_copy">另存為新設定檔並選取，不複製獨立存檔和 MOD 檔案。</string>
+    <string name="launch_profile_copy_name">%1$s（副本）</string>
     <string name="launch_profile_payload_missing">選擇的遊戲本體缺失或不完整。</string>
     <string name="status_busy_save_launch_profile">正在儲存啟動設定檔…</string>
     <string name="status_create_launch_profile_done">啟動設定檔已建立並選中。</string>

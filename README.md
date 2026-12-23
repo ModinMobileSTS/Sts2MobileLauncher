@@ -30,7 +30,7 @@ On OpenGL ES, the matching local build prepares a shared particle program for tr
 
 With a matching local compatibility pack and source-built runtime, performance records can also distinguish managed allocations, collection pauses and deferred native cleanup. [Compare GC settings on the same device](doc/build/adb-automation-debugging.md#gc-trials) before changing the nursery size; larger values can make an individual pause longer.
 
-The [CoreCLR experiment](doc/build/building-and-packaging.md#coreclr) uses the [.NET 11.0.1 Android ARM64 runtime](https://www.nuget.org/packages/Microsoft.NETCore.App.Runtime.android-arm64/11.0.1) and [MonoMod](https://github.com/MonoMod/MonoMod/tree/e7306f4986c01e86241603cd0ecd592c57cca6d1). Install over the same signed launcher, not alongside it. Back up saves first and keep the matching Mono APK for rollback. No game files are bundled.
+[Dual-runtime builds](doc/build/building-and-packaging.md#coreclr) default to [CoreCLR 11.0.1](https://www.nuget.org/packages/Microsoft.NETCore.App.Runtime.android-arm64/11.0.1) with [MonoMod](https://github.com/MonoMod/MonoMod/tree/e7306f4986c01e86241603cd0ecd592c57cca6d1). For compatibility, edit a launch profile under **Versions** and choose **Mono 9**. The change applies at the next game start; you don't need to reinstall, reimport game files or move saves. The APK shares one Godot engine and includes the matching [.NET Android TLS bindings](https://github.com/dotnet/runtime/tree/v11.0.1/src/native/libs/System.Security.Cryptography.Native.Android).
 
 ## Screenshots
 

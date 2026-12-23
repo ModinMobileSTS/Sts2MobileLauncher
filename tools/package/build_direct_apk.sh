@@ -38,7 +38,11 @@ mkdir -p "$PAYLOAD_DIR"
 trap 'rm -f "$PAYLOAD_DIR/SlayTheSpire2.zip"' EXIT
 cp -f "$ZIP_SRC" "$PAYLOAD_DIR/SlayTheSpire2.zip"
 
-GRADLE_ARGS=("$GRADLE_TASK")
+# Never carry ZIP holes (or stale payload bytes) from the previous package.
+GRADLE_ARGS=("cleanPackage${GRADLE_TASK#assemble}" "$GRADLE_TASK")
+if [[ ${STS2_NATIVE_MODE:-template} == coreclr || ${STS2_NATIVE_MODE:-template} == dual ]]; then
+  GRADLE_ARGS+=(-Pcompress_native_libraries=true)
+fi
 if [[ -n "$RELEASE_KEYSTORE_FILE_VALUE" ]]; then
   GRADLE_ARGS+=("-Prelease_keystore_file=$RELEASE_KEYSTORE_FILE_VALUE")
 fi

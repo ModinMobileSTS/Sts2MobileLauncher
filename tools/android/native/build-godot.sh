@@ -12,6 +12,14 @@ cd "$root/godot"
     echo 'Expected Godot 4.5.1-stable' >&2; exit 1; }
 patches=(godot.patch canvas.patch frame-stages.patch uid.patch material-scan.patch noise-jobs.patch particle-batches.patch tree-trace.patch deferred-release.patch
          particle-variants.patch shader-trace.patch shader-learning.patch)
+case ${STS2_NATIVE_MODE:-template} in
+    dual|coreclr)
+        patches+=(coreclr.patch)
+        output="$root/out/dual-godot"
+        ;;
+    template|godot|full) output="$root/out/godot" ;;
+    *) echo 'STS2_NATIVE_MODE must be template, godot, full, coreclr or dual' >&2; exit 1 ;;
+esac
 bash "$here/apply-series.sh" "${patches[@]/#/$here/}"
 archive="$root/godot-swappy.zip"
 if [[ ! -f $archive ]]; then

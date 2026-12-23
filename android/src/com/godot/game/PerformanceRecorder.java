@@ -390,6 +390,7 @@ public final class PerformanceRecorder {
 			.put("measurement", "GLES successful EGL swap return; swap_ns=-1: Vulkan GodotLib.step return. Not presentation or GPU time.")
 			.put("slow_frame_threshold_ns", SLOW_FRAME_NS)
 			.put("frame_trace_available", traceEpoch != 0)
+			.put("managed_runtime", android.system.Os.getenv("STS2_MANAGED_RUNTIME"))
 			.put("mono_gc_params", gcParams == null ? JSONObject.NULL : gcParams)
 			.put("managed_columns", new JSONArray().put("main_allocated_bytes").put("total_allocated_bytes")
 				.put("gc_gen0_count").put("gc_gen1_count"))

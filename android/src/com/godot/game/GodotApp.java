@@ -116,14 +116,6 @@ public class GodotApp extends GodotActivity {
 		} catch (UnsatisfiedLinkError error) {
 			Log.w(TAG, "Unable to preload MonoMod Android libc shim; Harmony may fail on ROMs requiring executable-page patch fallback.", error);
 		}
-		if (BuildConfig.FLAVOR.equals("mono")) {
-			try {
-				Log.v(TAG, "Loading System.Security.Cryptography.Native.Android library");
-				System.loadLibrary("System.Security.Cryptography.Native.Android");
-			} catch (UnsatisfiedLinkError error) {
-				Log.e(TAG, "Unable to load System.Security.Cryptography.Native.Android library", error);
-			}
-		}
 		Log.i(TAG, "DIAG GodotApp static init end");
 	}
 
@@ -201,6 +193,7 @@ public class GodotApp extends GodotActivity {
 	private void configureGameBeforeGodot(String steamId) {
 		updateNativeLoadingState(25, R.string.native_loading_configuring);
 		AndroidRuntimeEnvironment.configure(this, TAG);
+		AndroidRuntimeEnvironment.loadRuntime(this);
 		if (steamId != null) {
 			bionicSteam = new BionicSteam(this);
 			bionicSteam.start(steamId);

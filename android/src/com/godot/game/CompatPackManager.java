@@ -513,6 +513,20 @@ public final class CompatPackManager {
 				if (name == null || !name.toLowerCase(Locale.ROOT).endsWith(".zip")) {
 					continue;
 				}
+				// Dual builds never replace a complete family on an automatic refresh.
+				// Avoid unpacking every target just to reach that same decision again.
+				if (!forceOverwrite && bundledAssets.isDual(context)
+						&& (name.equals(CompatPackReleaseTrust.PACK_ID + ".zip") || name.equals(OFFLINE_PACK_ID + ".zip"))) {
+					String id = name.substring(0, name.length() - 4);
+					synchronized (PACK_STORAGE_LOCK) {
+						CompatPack existing = readReadyFamilyForInstall(new File(getCompatPacksRootDir(), id));
+						if (existing != null && id.equals(existing.packId)) {
+							JSONObject source = existing.manifest.optJSONObject("installed_source");
+							preserved |= source == null || !"bundled_asset".equals(source.optString("kind"));
+							continue;
+						}
+					}
+				}
 				File tempZip = new File(importRoot, "bundled-compat-" + UUID.randomUUID() + ".zip");
 				try {
 					try (InputStream input = bundledAssets.open(COMPAT_ASSET_DIR + "/" + name)) {
@@ -636,9 +650,9 @@ public final class CompatPackManager {
 		return installed;
 	}
 
-	// Resolve the APK's matching variant without publishing the experiment into the user's
-	// pack store. The caller owns the temporary directory until both artifacts are staged.
+	// A CoreCLR fallback is APK-local: never replace an installed OTA or imported family.
 	CompatPack readCoreClrVariant(File work, CompatPack selected, LaunchProfileManager profiles) throws Exception {
+		boolean dual = bundledAssets.isDual(context);
 		String legacy = profiles.legacyBundledCompatTargetId(selected.packId);
 		boolean offline = OFFLINE_PACK_ID.equals(selected.packId);
 		if (!offline && !CompatPackReleaseTrust.PACK_ID.equals(selected.packId) && legacy.isEmpty()) {
@@ -650,22 +664,28 @@ public final class CompatPackManager {
 		}
 		String packId = offline ? OFFLINE_PACK_ID : CompatPackReleaseTrust.PACK_ID;
 		String targetId = legacy.isEmpty() ? selected.targetId : legacy;
-		String name = packId + ".zip";
-		File zip = new File(work, name);
-		try (InputStream input = bundledAssets.open(COMPAT_ASSET_DIR + "/" + name)) {
-			copyStreamToFile(input, zip);
+		JSONObject source = selected.manifest.optJSONObject("installed_source");
+		boolean bundled = source != null && "bundled_asset".equals(source.optString("kind"));
+		boolean selectedDual = dual && legacy.isEmpty() && supportsBothRuntimes(selected.manifest);
+		CompatPack variant;
+		if (selectedDual && !offline && !bundled) {
+			// Explicitly dual-capable OTA/imported families may add future targets.
+			variant = selected;
+		} else {
+			String name = packId + ".zip";
+			String asset = COMPAT_ASSET_DIR + "/" + name;
+			String hash;
+			try (InputStream input = bundledAssets.open(asset)) {
+				hash = sha256(input, null);
+			}
+			if (selectedDual && bundled && hash.equalsIgnoreCase(installedSourceZipSha256(selected))) {
+				// installFromZipFile verified this exact APK family before publishing it.
+				variant = selected;
+			} else {
+				File root = verifiedApkFamily(work, packId, hash, offline, dual);
+				variant = readSelectionPack(root, targetId);
+			}
 		}
-		File extracted = new File(work, "extracted");
-		extractZipSafely(zip, extracted, InstallPolicy.DEFAULT, name, null);
-		File root = locateReleasePackRoot(extracted, packId);
-		JSONObject manifest = new JSONObject(readTextFile(new File(root, MANIFEST_FILE_NAME)));
-		validatePackHeader(manifest);
-		if (manifest.optInt("schema") != 2 || !packId.equals(manifest.optString("pack_id"))
-				|| offline != PACK_KIND_OFFLINE_BOOTSTRAP.equals(manifest.optString("pack_kind"))) {
-			throw new IOException("Unexpected CoreCLR compatibility family: " + name);
-		}
-		validatePackArtifacts(root, manifest, true, null);
-		CompatPack variant = readSelectionPack(root, targetId);
 		if (variant == null || !variant.ready || variant.isOfflineWildcard() != offline) {
 			throw new IOException("Missing CoreCLR compatibility variant: " + packId + "/" + targetId);
 		}
@@ -673,8 +693,58 @@ public final class CompatPackManager {
 		if (payload == null || !isPackCompatibleWithPayload(variant, payload.manifest)) {
 			throw new IOException("CoreCLR variant does not match the selected game: " + variant.selectionLabel());
 		}
-		Log.i(TAG, "Staging CoreCLR APK variant " + variant.selectionLabel() + " " + variant.compatVersion);
+		Log.i(TAG, "Staging CoreCLR " + (variant == selected ? "selected" : "APK") + " variant " + variant.selectionLabel() + " " + variant.compatVersion);
 		return variant;
+	}
+
+	private static boolean supportsBothRuntimes(JSONObject manifest) {
+		JSONArray values = manifest.optJSONArray("supported_runtimes");
+		if (manifest.optInt("schema") != 2 || values == null) return false;
+		boolean mono = false, coreClr = false;
+		for (int i = 0; i < values.length(); i++) {
+			mono |= "mono".equals(values.opt(i));
+			coreClr |= "coreclr".equals(values.opt(i));
+		}
+		return mono && coreClr;
+	}
+
+	private File verifiedApkFamily(File work, String packId, String hash, boolean offline, boolean dual) throws Exception {
+		String name = packId + ".zip";
+		File cache = new File(context.getCacheDir(), "coreclr-family-" + packId);
+		File cached = new File(cache, hash);
+		synchronized (PACK_STORAGE_LOCK) {
+			if (cached.isDirectory()) {
+				try {
+					validateApkFamily(cached, packId, offline, dual);
+					return cached;
+				} catch (IOException | org.json.JSONException invalid) {
+					Log.w(TAG, "Replacing incomplete APK compatibility cache: " + packId, invalid);
+				}
+			}
+			File zip = new File(work, name);
+			try (InputStream input = bundledAssets.open(COMPAT_ASSET_DIR + "/" + name)) {
+				copyStreamToFile(input, zip);
+			}
+			File extracted = new File(work, "extracted");
+			extractZipSafely(zip, extracted, InstallPolicy.DEFAULT, name, null);
+			File root = locateReleasePackRoot(extracted, packId);
+			validateApkFamily(root, packId, offline, dual);
+			FileBrowserSupport.deleteRecursively(cache);
+			FileBrowserSupport.ensureDirectory(cache);
+			if (!root.renameTo(cached)) throw new IOException("Unable to cache APK compatibility family: " + packId);
+			return cached;
+		}
+	}
+
+	private void validateApkFamily(File root, String packId, boolean offline, boolean dual) throws Exception {
+		JSONObject manifest = new JSONObject(readTextFile(new File(root, MANIFEST_FILE_NAME)));
+		validatePackHeader(manifest);
+		if (manifest.optInt("schema") != 2 || !packId.equals(manifest.optString("pack_id"))
+				|| offline != PACK_KIND_OFFLINE_BOOTSTRAP.equals(manifest.optString("pack_kind"))
+				|| (dual && !supportsBothRuntimes(manifest))) {
+			throw new IOException("Unexpected CoreCLR compatibility family: " + packId);
+		}
+		validatePackArtifacts(root, manifest, true, null);
 	}
 
 	private InstallResult installFromZipFile(File zipFile, String sourceKind, String sourceName, InstallPolicy policy,
@@ -704,7 +774,12 @@ public final class CompatPackManager {
 			if (release != null) {
 				validateReleaseManifest(manifest, release);
 			}
-			boolean coreClrBundle = "bundled_asset".equals(sourceKind) && bundledAssets.hasCoreClr();
+			boolean bundled = "bundled_asset".equals(sourceKind);
+			boolean dualBundle = bundled && bundledAssets.isDual(context);
+			boolean coreClrBundle = dualBundle || (bundled && bundledAssets.isCoreClr(context));
+			if (dualBundle && !supportsBothRuntimes(manifest)) {
+				throw new IOException("Bundled compatibility family is not dual-runtime capable: " + packId);
+			}
 			validatePackArtifacts(packRoot, manifest, release != null || coreClrBundle, cancellation);
 			manifest.put("installed_at_unix", System.currentTimeMillis() / 1000L);
 			JSONObject source = new JSONObject();
@@ -721,7 +796,6 @@ public final class CompatPackManager {
 			writeTextFile(new File(packRoot, MANIFEST_FILE_NAME), manifest.toString(2));
 			synchronized (PACK_STORAGE_LOCK) {
 				throwIfCancelled(cancellation); // From here, the commit runs to completion.
-				boolean bundled = "bundled_asset".equals(sourceKind);
 				File targetDir = new File(getCompatPacksRootDir(), packId);
 				CompatPack existing = readReadyFamilyForInstall(targetDir);
 				if (existing != null) {
@@ -734,8 +808,7 @@ public final class CompatPackManager {
 						return new InstallResult(existing, false, bundled && !sourceKind.equals(previousKind));
 					}
 					if (bundled && !policy.forceOverwrite) {
-						// The experiment uses APK-local variants at launch, even when an OTA is
-						// newer. Never promote the experiment over a working rollback pack.
+						// The APK-local fallback must not replace a working rollback pack.
 						if (coreClrBundle) return new InstallResult(existing, false, true);
 						Integer order = CompatPackVersionComparator.compare(manifest.optInt("compat_revision", 0),
 							manifest.optString("compat_version", ""), existing.manifest.optInt("compat_revision", 0), existing.compatVersion);
@@ -1365,14 +1438,18 @@ public final class CompatPackManager {
 	}
 
 	private String sha256(File file, CancellationSignal cancellation) throws Exception {
-		MessageDigest digest = MessageDigest.getInstance("SHA-256");
 		try (InputStream inputStream = new BufferedInputStream(new FileInputStream(file))) {
-			byte[] buffer = new byte[8192];
-			int read;
-			while ((read = inputStream.read(buffer)) != -1) {
-				throwIfCancelled(cancellation);
-				digest.update(buffer, 0, read);
-			}
+			return sha256(inputStream, cancellation);
+		}
+	}
+
+	private String sha256(InputStream inputStream, CancellationSignal cancellation) throws Exception {
+		MessageDigest digest = MessageDigest.getInstance("SHA-256");
+		byte[] buffer = new byte[8192];
+		int read;
+		while ((read = inputStream.read(buffer)) != -1) {
+			throwIfCancelled(cancellation);
+			digest.update(buffer, 0, read);
 		}
 		return hexDigest(digest.digest());
 	}
@@ -1491,11 +1568,13 @@ public final class CompatPackManager {
 		String[] list(String path) throws IOException;
 		InputStream open(String name) throws IOException;
 
-		default boolean hasCoreClr() throws IOException {
-			String[] names = list("dotnet_bcl");
-			if (names == null) return false;
-			for (String name : names) if (AndroidRuntimeEnvironment.CORECLR_MARKER.equals(name)) return true;
-			return false;
+		/** Production runtime selection; fixture providers can override these hooks. */
+		default boolean isCoreClr(Context context) throws IOException {
+			return AndroidRuntimeEnvironment.isCoreClr(context);
+		}
+
+		default boolean isDual(Context context) throws IOException {
+			return AndroidRuntimeEnvironment.isDual(context);
 		}
 	}
 

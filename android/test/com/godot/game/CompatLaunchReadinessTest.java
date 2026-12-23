@@ -128,6 +128,15 @@ public class CompatLaunchReadinessTest {
 		assertNull(host.takePreparedLaunch(previousProfile));
 	}
 
+	@Test public void runtimePreferenceChangeInvalidatesTicketForSameProfileAndPayload() throws Exception {
+		var preparation = new GameLaunchPreparationManager(context);
+		preparation.prepareForLaunch();
+		Intent intent = preparation.preparedIntent(new Intent(context, GodotApp.class));
+		var p = profiles.getSelectedProfile();
+		profiles.updateProfile(p.id, p.payloadId, p.displayName, p.saveMode, p.modsMode, p.compatPackId, p.compatTargetId, null, !p.useMono);
+		assertNull(new GameLaunchPreparationManager(context).takePreparedLaunch(intent));
+	}
+
 	@Test public void steamOnAnotherProfileDoesNotBlockLocalPreparationWithTheSameModsAndSaves() throws Exception {
 		String local = profiles.getSelectedProfileId();
 		String steam = profiles.createProfile("fixture-payload", "Steam", "global", "global", "fixture-working", "",

@@ -41,6 +41,8 @@
 - **`v0.114.0`**：Steam `public-beta` build `26909018`（DLL SHA `ddceb879...`）。使用独立 target 与 V1140 compile gate，复用 `STS2_TARGET_1130`，不合并到 `v0.113.x` 的 `versions`/SHA 列表。原版处理新版热键、宝箱轮次投票、握手与消息，不由 Android 兼容层重做。
 - **`v0.115.0`**：Steam `public-beta` build `27301894`（Windows manifest `2411481751389687372`，DLL SHA `395dc11003ea6abed934d9ce13cec62c151715b30399a0d7805978a4e3bdbbf0`）。使用独立 target 与 V1150 compile gate，复用 `STS2_TARGET_1130`。原版处理 `WongoPoints` 的解锁状态序列化及商店离开消息；不改协议，不合并旧 target，也不更新未签名的发行 pin。
 
+双运行时构建要求 full/offline 清单顶层 `supported_runtimes` 同时列出 `mono` 与 `coreclr`。已安装的旧包保留，CoreCLR 按绑定的精确 target 选择配套内置变体。签名发布须先完成双运行时 family 的正式验签与 pin 更新，不能跳过校验或直接修改签名 ZIP。
+
 ## 2. 兼容包与离线启动层关键文件
 
 - `.gitmodules`：`port-mod` submodule GitHub URL 与默认 branch（`main`）。

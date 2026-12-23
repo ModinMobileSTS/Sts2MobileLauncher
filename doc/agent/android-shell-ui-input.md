@@ -4,6 +4,8 @@
 
 ## 1. 包名、入口与通用弹窗/布局规范
 
+- 双运行时在启动配置中选择，`instance.json.use_mono` 缺省为 false，单运行时包隐藏选择但编辑不清除偏好。准备令牌必须绑定选择，游戏启动通过校验后才设置进程级 VM；不可在 Application 初始化时锁定。测试 `LaunchProfileEditorRuntimeUiTest`、`LaunchProfileRuntimePersistenceTest` 和 `CompatLaunchReadinessTest`。
+
 - **Java package vs `applicationId`**：Java package 保持 `com.godot.game`（C# helper 和 patched runtime 默认找 `com.godot.game.GodotApp`）；实际 `applicationId` 在 `android/gradle.properties` 中为 `com.megacrit.sts2re`。改 `applicationId` 须同步 shortcuts、FileProvider、manifest、Gradle 与所有硬编码包名。
 - **默认入口**：`GameSettingsActivity` 是默认 `LAUNCHER`；设置页“桌面图标启动后”偏好可在向导完成且 payload 就绪后自动走 `launchGame()` 直启游戏，默认打开附加设置。
 - **Edge-to-Edge 与响应式布局**：

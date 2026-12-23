@@ -20,17 +20,15 @@ MONO_MEMORY_STATS_FIX="$(sts2_config_value MONO_MEMORY_STATS_FIX runtime.mono_me
 NATIVE_MODE="${STS2_NATIVE_MODE:-template}"
 case "$NATIVE_MODE" in
   template) ;;
-  godot|full|coreclr)
+  godot|full|coreclr|dual)
     sts2_require_dir "${STS2_NATIVE_ROOT:?set STS2_NATIVE_ROOT to the private native build directory}/out" 'native outputs'
     [[ "$(sts2_config_value GRADLE_TASK android.gradle.task assembleMonoRelease)" == assembleMonoRelease ]] || {
       echo 'Custom native libraries are built for assembleMonoRelease only' >&2; exit 1; }
     [[ "$MONO_MEMORY_STATS_FIX" == 0 ]] || { echo 'Do not mix the template Mono experiment with a native build' >&2; exit 1; }
     ;;
-  *) echo 'STS2_NATIVE_MODE must be template, godot, full or coreclr' >&2; exit 1 ;;
+  *) echo 'STS2_NATIVE_MODE must be template, godot, full, coreclr or dual' >&2; exit 1 ;;
 esac
-if [[ "$NATIVE_MODE" == coreclr ]]; then
-  [[ "$(sts2_config_value COMPAT_PACK_BUILD_MODE compat.pack_build_mode release)" == matrix ]] || {
-    echo 'CoreCLR needs the matching runtime-aware COMPAT_PACK_BUILD_MODE=matrix build' >&2; exit 1; }
+if [[ "$NATIVE_MODE" == coreclr || "$NATIVE_MODE" == dual ]]; then
   export DOTNET_BIN="$(sts2_config_path DOTNET_BIN build.dotnet "${DOTNET_BIN:-}")"
   sts2_require_executable "$DOTNET_BIN" dotnet
 fi
@@ -80,6 +78,7 @@ for variant in debug release; do
     --javac "$LOCAL_JAVAC" \
     --android-jar "$ANDROID_JAR"
 done
+rm -rf -- "$ANDROID_DST/assets/dotnet_mono"
 rsync -a --delete "$ANDROID_SRC/assets/dotnet_bcl/" "$ANDROID_DST/assets/dotnet_bcl/"
 cp -f "$ANDROID_SRC/gradle/wrapper/gradle-wrapper.jar" "$ANDROID_DST/gradle/wrapper/gradle-wrapper.jar"
 # Only patch staged copies, never the reference libraries. A normal sync with
