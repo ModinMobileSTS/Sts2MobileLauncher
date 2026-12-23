@@ -56,6 +56,7 @@
   - 日志列表多选仅分享/导出，“一键打包最新”经 `RuntimeLogFiles` 选每类最新 live `godot.log`/`sts2.log`（不含归档）；详情页未选时复制全部/分享/导出/所在位置，按行号选择后改为复制/分享片段/上下各扩 20 行，菜单提供搜索和 LLM 分析。
   - `LogViewportCanvas` 在 `HorizontalScrollView` 无限宽探测下守住换行宽度，关换行允横向滚动；双指按每帧合并 typography payload 连续调 10–30sp 并保持阅读锚点/选择/搜索状态。
   - **后台日志扫描**：无排序迭代遍历（优先已知日志目录但不缩小发现范围），首条立即发布，后续按批次最多每 150ms 合并刷新 UI；未发现任何日志时居中显示加载动画，发现任意日志后切为顶栏下 4dp 横向不确定进度条（筛选暂时隐藏全部条目也不能退回居中加载态），完成/失败隐藏全部指示器。最新 live 选择不得在主线程重查全部候选；销毁取消扫描与未投递批次。回归：`FileBrowserSelectionTest`、`LogViewportCanvasTest`、`LogFileScannerTest`、`RuntimeLogFilesTest`。
+  - **性能分析器**：默认打开性能记录走 `FileBrowserActivity.openEntry` → 私有只读 `PerformanceAnalyzerActivity`，外部打开、普通 JSONL 和分享路径互不替代。后台按段统计，不把全部帧 JSON 留在内存；下钻仅重读所选批次。无有效间隔时墙钟耗时仅用于峰值/慢帧判定；`visible` 按批内状态区间筛选，不靠遮罩猜测。回归：`PerformanceReportTest`、`PerformanceTimelineTest`、`PerformanceAnalyzerActivityTest`、`FileBrowserSelectionTest`。
 - **内置文本编辑器（`TextEditorActivity`）**：
   - 基于 Sora Editor 核心，按扩展名增量高亮，未知文本可手动切换语法；保持 4 MiB 上限、严格 UTF-8、原 BOM/换行符与 MOD 清单缓存失效。
   - 编辑缓冲区与撤销栈仅在配置变更时留内存，不塞 Bundle、不逐键复制全文；保存用独立快照写同目录临时文件完成后再替换，不清除写入期间新修改；外部编辑返回须重载，销毁释放搜索与编辑器。升级 Sora 时同步 `android/res/raw/sora_license.txt` 与 `THIRD_PARTY_LICENSES.md`。回归：`EditorSyntaxTest`、`TextEditorActivityTest`、`FileBrowserManifestTest`。

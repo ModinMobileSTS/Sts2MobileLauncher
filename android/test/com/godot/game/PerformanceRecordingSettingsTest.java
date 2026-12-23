@@ -119,6 +119,12 @@ public class PerformanceRecordingSettingsTest {
 		assertEquals(1, end.getInt("egl_errors"));
 		assertEquals(100, end.getDouble("fps"), 0.001);
 		assertEquals(10, end.getDouble("max_ms"), 0.001);
+		PerformanceReport report = PerformanceReport.read(onlyRecording());
+		assertEquals(3, report.all.frames);
+		assertEquals(1, report.all.intervals);
+		assertEquals(100, report.all.fps, 0.001);
+		assertEquals(1, report.errors);
+		assertEquals(0, report.visible.frames);
 		assertTrue(lines.stream().anyMatch(line -> "system".equals(line.optString("event")) && line.has("cpu_process_ms")));
 	}
 

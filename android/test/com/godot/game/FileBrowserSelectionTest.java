@@ -162,6 +162,22 @@ public class FileBrowserSelectionTest {
         }
     }
 
+    @Test public void recordingAndRenamedCopyOpenAnalyzerWhileOtherJsonlStillOpensEditor() throws Exception {
+        Method open = FileBrowserActivity.class.getDeclaredMethod("openEntry", File.class);
+        open.setAccessible(true);
+        File original = new File(directory, "performance-20261001-123456-789-123.jsonl");
+        FileBrowserSupport.writeTextFile(original, "{\"event\":\"session_start\",\"schema\":2,\"columns\":[\"elapsed_ns\",\"interval_ns\",\"render_ns\",\"thread_cpu_ns\",\"swap_ns\"]}\n");
+        open.invoke(activity, original);
+        assertEquals(PerformanceAnalyzerActivity.class.getName(), shadowOf(activity).getNextStartedActivity().getComponent().getClassName());
+        File renamed = new File(directory, "renamed.JSONL");
+        Files.move(original.toPath(), renamed.toPath());
+        open.invoke(activity, renamed);
+        assertEquals(PerformanceAnalyzerActivity.class.getName(), shadowOf(activity).getNextStartedActivity().getComponent().getClassName());
+        FileBrowserSupport.writeTextFile(renamed, "{\"event\":\"session_start\",\"schema\":2}\n{\"note\":\"interval_ns\"}\n");
+        open.invoke(activity, renamed);
+        assertEquals(TextEditorActivity.class.getName(), shadowOf(activity).getNextStartedActivity().getComponent().getClassName());
+    }
+
     @Test public void cannotShareDirectoryOrMixedSelectionOutsidePrivateRoot() throws Exception {
         File valid = new File(directory, "one.txt");
         File outside = File.createTempFile("private-", ".jsonl", activity.getCacheDir());
