@@ -736,6 +736,8 @@
     <string name="operation_preset_touch_desc">Confirm · text · preview</string>
     <string name="operation_preset_original">Original controls</string>
     <string name="operation_preset_original_desc">Turn off three touch aids</string>
+    <string name="peripheral_input_section_title">Peripherals</string>
+    <string name="peripheral_input_section_subtitle">Input switches automatically by default.</string>
     <string name="peripheral_input_switch">Peripheral controls (PC mode)</string>
     <string name="peripheral_input_hint">Use original keyboard, mouse and gamepad controls on next launch. Touch won’t switch modes. Touch aids, floating controls and automatic keyboard pop-ups pause until you switch back. In-game changes require a compatible full pack (not v0.8.1 or the offline pack).</string>
     <string name="welcome_done_title">Ready</string>

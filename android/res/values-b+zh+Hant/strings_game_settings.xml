@@ -736,6 +736,8 @@
     <string name="operation_preset_touch_desc">確認 · 文字 · 預覽</string>
     <string name="operation_preset_original">原版操作</string>
     <string name="operation_preset_original_desc">關閉三項觸控輔助</string>
+    <string name="peripheral_input_section_title">鍵盤、滑鼠與手把</string>
+    <string name="peripheral_input_section_subtitle">預設在觸控與外接裝置之間自動切換。</string>
     <string name="peripheral_input_switch">外設操作（PC 模式）</string>
     <string name="peripheral_input_hint">下次啟動使用原版鍵盤滑鼠和手把操作，觸控不再切回觸控模式。暫停觸控輔助、懸浮鍵鼠和鍵盤自動彈出，關閉後恢復原設定。遊戲內需支援此模式的完整相容套件，v0.8.1 及離線套件不支援。</string>
     <string name="welcome_done_title">準備就緒</string>

@@ -623,15 +623,26 @@ public final class SettingsPage {
 		boolean peripheral = ExtraSettingsRepository.isPeripheralInput(settings);
 		View presets = buildInputPresetCard(settings);
 		LinearLayout touchOptions = ExtraSettingsUi.vertical(context);
-		addResponsiveCards(root, presets, buildInputDetailsCard(settings, touchOptions));
+		View details = buildInputDetailsCard(settings, touchOptions);
 		setTouchOptionsEnabled(presets, !peripheral);
 		setTouchOptionsEnabled(touchOptions, !peripheral);
-		addSwitchRow(root, R.drawable.ic_gamepad_24, R.string.peripheral_input_switch, R.string.peripheral_input_hint, peripheral, checked -> {
+		View peripheralCard = buildPeripheralInputCard(peripheral, checked -> {
 			repository.saveSetting(json -> json.put(ExtraSettingsRepository.KEY_INPUT_MODE,
 				checked ? ExtraSettingsRepository.INPUT_MODE_PERIPHERAL : ExtraSettingsRepository.INPUT_MODE_AUTO));
 			setTouchOptionsEnabled(presets, !checked);
 			setTouchOptionsEnabled(touchOptions, !checked);
 		});
+		addResponsiveCards(root, presets, details, peripheralCard);
+	}
+
+	private View buildPeripheralInputCard(boolean peripheral, BoolSettingOperation onChange) {
+		MaterialCardView card = ExtraSettingsUi.card(context);
+		LinearLayout content = ExtraSettingsUi.cardContent(context, card);
+		content.addView(ExtraSettingsUi.iconTitleRow(context, R.drawable.ic_ms_keyboard_24,
+			R.string.peripheral_input_section_title, R.string.peripheral_input_section_subtitle, null));
+		addSwitchRow(content, R.drawable.ic_gamepad_24, R.string.peripheral_input_switch,
+			R.string.peripheral_input_hint, peripheral, onChange);
+		return card;
 	}
 
 	private static void setTouchOptionsEnabled(View group, boolean enabled) {
