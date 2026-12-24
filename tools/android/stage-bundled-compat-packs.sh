@@ -108,6 +108,7 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/AndroidParticlePreprocessPatches.cs" \
     "STS2AndroidPortCompat/Patches/PowerSavingBackgrounds.cs" \
     "STS2AndroidPortCompat/Patches/PowerSavingEffects.cs" \
+    "STS2AndroidPortCompat/Patches/PowerSavingSpine.cs" \
     "STS2AndroidPortCompat/Patches/LearnedWarmAssetStore.cs" \
     "STS2AndroidPortCompat/Patches/UiScalePatches.cs" \
     "STS2AndroidPortCompat/Patches/CombatBackgroundPatches.cs" \

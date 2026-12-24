@@ -1,0 +1,421 @@
+diff --git a/platform/android/sts2_spine_atlas.h b/platform/android/sts2_spine_atlas.h
+new file mode 100644
+--- /dev/null
++++ b/platform/android/sts2_spine_atlas.h
+@@ -0,0 +1,179 @@
++#pragma once
++
++#include "sts2_power_saving.h"
++
++#include <algorithm>
++#include <cstddef>
++
++namespace Sts2SpineAtlas {
++using Text = std::u32string_view;
++enum class Page : uint8_t { Unrelated, Excluded, Straight, Premultiplied };
++
++template <typename T>
++inline Text view(const T &s) {
++	return { s.get_data(), size_t(s.length()) };
++}
++
++inline bool enabled(Text path) {
++	return Sts2PowerSaving::textures.load(std::memory_order_relaxed) && path.substr(0, 6) == U"res://" &&
++			((path.size() >= 8 && path.substr(path.size() - 8) == U".spatlas") ||
++					(path.size() >= 6 && path.substr(path.size() - 6) == U".atlas"));
++}
++
++// Only live around the actual Spine format loader. The strings retain the
++// already parsed metadata, not the JSON object, a resource or any pixels.
++template <typename T>
++struct Load {
++	static inline thread_local Load *current = nullptr;
++	Load *previous = current;
++	const void *task;
++	int depth;
++	T pack;
++	T source;
++	T data;
++
++	Load(const void *p_task, int p_depth, const T &p_pack) : task(p_task), depth(p_depth), pack(p_pack) { current = this; }
++	Load(const Load &) = delete;
++	~Load() { current = previous; }
++
++	static const Load *caller(const void *p_task, int p_depth) {
++		return current && current->task == p_task && current->depth == p_depth ? current : nullptr;
++	}
++};
++
++inline Text trim(Text s) {
++	const size_t first = s.find_first_not_of(U" \t\r");
++	return first == Text::npos ? Text() : s.substr(first, s.find_last_not_of(U" \t\r") - first + 1);
++}
++
++inline Text take_line(Text &data) {
++	const size_t end = data.find(U'\n');
++	const Text line = data.substr(0, end);
++	data.remove_prefix(end == Text::npos ? data.size() : end + 1);
++	return trim(line);
++}
++
++inline bool contains(Text name, Text lower) {
++	return std::search(name.begin(), name.end(), lower.begin(), lower.end(), [](char32_t c, char32_t match) {
++		return (c >= U'A' && c <= U'Z' ? c + 32 : c) == match;
++	}) != name.end();
++}
++
++// Only a page header can name a diffuse texture. Never infer one from an
++// atlas filename, a directory or the configurable normal/specular prefixes.
++inline Page classify(Text source, Text data, Text path) {
++	if (source.substr(0, 6) != U"res://" || path.find(U"..") != Text::npos || path.find(U'\\') != Text::npos) {
++		return Page::Excluded;
++	}
++	const Text dir = source.substr(0, source.rfind(U'/') + 1);
++	if (path.substr(0, dir.size()) != dir) {
++		return Page::Excluded;
++	}
++	const Text name = path.substr(path.rfind(U'/') + 1);
++	if (contains(name, U"mask") || contains(name, U"gradient") || contains(name, U"lookup")) {
++		return Page::Excluded;
++	}
++	const Text relative = path.substr(dir.size());
++	bool start = true;
++	while (!data.empty()) {
++		const Text line = take_line(data);
++		if (line.empty()) {
++			start = true;
++		} else if (start && line.find(U':') == Text::npos) {
++			start = false;
++			if (line != relative) {
++				continue;
++			}
++			while (!data.empty()) {
++				const Text field = take_line(data);
++				const size_t colon = field.find(U':');
++				if (colon == Text::npos) {
++					break;
++				}
++				if (trim(field.substr(0, colon)) == U"pma") {
++					return trim(field.substr(colon + 1)) == U"true" ? Page::Premultiplied : Page::Straight;
++				}
++			}
++			return Page::Straight;
++		}
++	}
++	return Page::Excluded;
++}
++
++inline Page same_pack(Page page, Text atlas_pack, Text texture_pack) {
++	return !atlas_pack.empty() && atlas_pack == texture_pack ? page : Page::Excluded;
++}
++
++struct Size {
++	int width, height;
++};
++
++inline Size target(Page page, int width, int height, bool mipmaps) {
++	const int64_t pixels = int64_t(width) * height;
++	if ((page != Page::Straight && page != Page::Premultiplied) || width < 128 || height < 128 || pixels < 512 * 512) {
++		return {};
++	}
++	if (mipmaps) {
++		return { width / 2, height / 2 }; // Keep the authored chain starting at LOD 1.
++	}
++	if (pixels >= 1024 * 1024) {
++		return { (width + 1) / 2, (height + 1) / 2 };
++	}
++	return { width * 3 / 4, height * 3 / 4 };
++}
++
++// A compact footprint never reaches past the adjacent pair on either axis.
++// Straight alpha needs coverage-weighted color; keep the exporter's bleed RGB
++// for entirely transparent samples. PMA data must not be multiplied twice.
++template <int Channels>
++inline void sample(const uint8_t *a, const uint8_t *c, uint8_t *out, uint32_t x, uint32_t y, bool pma) {
++	const uint8_t *b = a + Channels;
++	const uint8_t *d = c + Channels;
++	uint32_t wa = (256 - x) * (256 - y), wb = x * (256 - y), wc = (256 - x) * y, wd = x * y;
++	if constexpr (Channels == 4) {
++		const uint32_t alpha = a[3] * wa + b[3] * wb + c[3] * wc + d[3] * wd;
++		out[3] = (alpha + 32768) >> 16;
++		if (!pma && alpha && alpha != 255 * 65536) {
++			wa *= a[3];
++			wb *= b[3];
++			wc *= c[3];
++			wd *= d[3];
++			for (int i = 0; i < 3; ++i) {
++				out[i] = (a[i] * wa + b[i] * wb + c[i] * wc + d[i] * wd + alpha / 2) / alpha;
++			}
++			return;
++		}
++	}
++	for (int i = 0; i < 3; ++i) {
++		out[i] = (a[i] * wa + b[i] * wb + c[i] * wc + d[i] * wd + 32768) >> 16;
++	}
++}
++
++template <int Channels>
++inline void resize(const uint8_t *src, int width, int height, uint8_t *dst, Size size, bool pma) {
++	const size_t stride = size_t(width) * Channels;
++	if (size.width * 2 == width && size.height * 2 == height) {
++		for (int y = 0; y < size.height; ++y, src += stride * 2) {
++			for (int x = 0; x < size.width; ++x, dst += Channels) {
++				const uint8_t *top = src + 2 * x * Channels;
++				sample<Channels>(top, top + stride, dst, 128, 128, pma);
++			}
++		}
++		return;
++	}
++
++	// Map texel centers in 32.32, rounding the fractional part to 8 bits.
++	// Unlike dropping an odd last row/column this keeps both UV edges aligned.
++	constexpr uint64_t unit = uint64_t(1) << 32;
++	const uint64_t dx = width * unit / size.width, dy = height * unit / size.height;
++	uint64_t v = (dy - unit) / 2 + (unit >> 9);
++	for (int y = 0; y < size.height; ++y, v += dy) {
++		const uint8_t *row = src + (v >> 32) * stride;
++		uint64_t u = (dx - unit) / 2 + (unit >> 9);
++		for (int x = 0; x < size.width; ++x, u += dx, dst += Channels) {
++			const uint8_t *top = row + (u >> 32) * Channels;
++			sample<Channels>(top, top + stride, dst, (u >> 24) & 255, (v >> 24) & 255, pma);
++		}
++	}
++}
++} // namespace Sts2SpineAtlas
+diff --git a/core/io/file_access_pack.h b/core/io/file_access_pack.h
+--- a/core/io/file_access_pack.h
++++ b/core/io/file_access_pack.h
+@@ -127,6 +127,7 @@
+ #ifdef ANDROID_ENABLED
+ 	void set_main_pack(const String &p_path) { main_pack = p_path; }
+ 	static int gles_input_owner(const String &p_path);
++	static String import_pack(const String &p_path, const String &p_original_path);
+ 	static String resolve_dependency(int64_t p_uid, const String &p_path);
+ #endif
+ 
+diff --git a/core/io/file_access_pack.cpp b/core/io/file_access_pack.cpp
+--- a/core/io/file_access_pack.cpp
++++ b/core/io/file_access_pack.cpp
+@@ -162,6 +162,20 @@
+ 	return entry && entry->offset != 0 ? entry->pack : String();
+ }
+ 
++// Compare actual pack paths, not just game vs. mod: two different mods
++// must not authorize each other's imports. Direct .spatlas loads have no sidecar.
++String PackedData::import_pack(const String &p_path, const String &p_original_path) {
++	const PackedData *packs = get_singleton();
++	if (!packs || packs->disabled || !p_path.begins_with("res://") || !p_original_path.begins_with("res://")) {
++		return String();
++	}
++	const String pack = packs->pack_for_path(p_path);
++	if (p_path != p_original_path && pack != packs->pack_for_path(p_original_path + ".import")) {
++		return String();
++	}
++	return pack;
++}
++
+ // Only the startup scanner uses this classification. Follow the live index
+ // (replacement files included); never open, instantiate or retain a resource.
+ int PackedData::gles_input_owner(const String &p_path) {
+diff --git a/core/io/resource_loader.h b/core/io/resource_loader.h
+--- a/core/io/resource_loader.h
++++ b/core/io/resource_loader.h
+@@ -35,6 +35,12 @@
+ #include "core/object/worker_thread_pool.h"
+ #include "core/os/thread.h"
+ 
++#ifdef ANDROID_ENABLED
++namespace Sts2SpineAtlas {
++enum class Page : uint8_t;
++}
++#endif
++
+ namespace CoreBind {
+ class ResourceLoader;
+ }
+@@ -192,6 +198,10 @@
+ 		Ref<Resource> resource;
+ 		bool use_sub_threads = false;
+ 		HashSet<String> sub_tasks;
++#ifdef ANDROID_ENABLED
++		Sts2SpineAtlas::Page sts2_spine_page{};
++		String sts2_spine_pack;
++#endif
+ 
+ 		struct ResourceChangedConnection {
+ 			Resource *source = nullptr;
+@@ -229,6 +239,9 @@
+ 	static Ref<Resource> load_threaded_get(const String &p_path, Error *r_error = nullptr);
+ 
+ 	static bool is_within_load() { return load_nesting > 0; }
++#ifdef ANDROID_ENABLED
++	static Sts2SpineAtlas::Page sts2_spine_page(const String &p_path, const String &p_original_path);
++#endif
+ 
+ 	static void resource_changed_connect(Resource *p_source, const Callable &p_callable, uint32_t p_flags);
+ 	static void resource_changed_disconnect(Resource *p_source, const Callable &p_callable);
+diff --git a/core/io/resource_loader.cpp b/core/io/resource_loader.cpp
+--- a/core/io/resource_loader.cpp
++++ b/core/io/resource_loader.cpp
+@@ -44,6 +44,11 @@
+ #include "core/templates/rb_set.h"
+ #include "core/variant/variant_parser.h"
+ #include "servers/rendering_server.h"
++#ifdef ANDROID_ENABLED
++#include "core/io/file_access_pack.h"
++#include "platform/android/sts2_spine_atlas.h"
++#include <optional>
++#endif
+ 
+ #ifdef DEBUG_LOAD_THREADED
+ #define print_lt(m_text) print_line(m_text)
+@@ -311,6 +316,14 @@
+ 			continue;
+ 		}
+ 		found = true;
++#ifdef ANDROID_ENABLED
++		std::optional<Sts2SpineAtlas::Load<String>> atlas;
++		if (Sts2SpineAtlas::enabled(Sts2SpineAtlas::view(p_path)) &&
++				loader[i]->get_class_name() == SNAME("SpineAtlasResourceFormatLoader") &&
++				loader[i]->get_resource_type(p_path) == "SpineAtlasResource") {
++			atlas.emplace(curr_load_task, load_nesting, PackedData::import_pack(p_path, original_path));
++		}
++#endif
+ 		res = loader[i]->load(p_path, original_path, r_error, p_use_sub_threads, r_progress, p_cache_mode);
+ 		if (res.is_valid()) {
+ 			break;
+@@ -563,6 +576,19 @@
+ 	return res;
+ }
+ 
++#ifdef ANDROID_ENABLED
++Sts2SpineAtlas::Page ResourceLoader::sts2_spine_page(const String &p_path, const String &p_original_path) {
++	using namespace Sts2SpineAtlas;
++	if (!curr_load_task || curr_load_task->sts2_spine_page == Page::Unrelated) {
++		return Page::Unrelated;
++	}
++	if (curr_load_task->local_path != p_original_path || curr_load_task->sts2_spine_pack.is_empty()) {
++		return Page::Excluded;
++	}
++	return same_pack(curr_load_task->sts2_spine_page, view(curr_load_task->sts2_spine_pack), view(PackedData::import_pack(p_path, p_original_path)));
++}
++#endif
++
+ Ref<ResourceLoader::LoadToken> ResourceLoader::_load_start(const String &p_path, const String &p_type_hint, LoadThreadMode p_thread_mode, ResourceFormatLoader::CacheMode p_cache_mode, bool p_for_user) {
+ 	String local_path = _validate_local_path(p_path);
+ 	ERR_FAIL_COND_V(local_path.is_empty(), Ref<ResourceLoader::LoadToken>());
+@@ -570,6 +596,14 @@
+ 	bool ignoring_cache = p_cache_mode == ResourceFormatLoader::CACHE_MODE_IGNORE || p_cache_mode == ResourceFormatLoader::CACHE_MODE_IGNORE_DEEP;
+ 
+ 	Ref<LoadToken> load_token;
++#ifdef ANDROID_ENABLED
++	// A synchronous child load from a worker can move to another worker. Tag
++	// only its new task, never a cache hit, an in-flight task or a descendant.
++	using namespace Sts2SpineAtlas;
++	const auto *atlas = Load<String>::caller(curr_load_task, load_nesting);
++	const Page page = atlas && !p_for_user && p_type_hint.is_empty() && p_cache_mode == ResourceFormatLoader::CACHE_MODE_REUSE ?
++			classify(view(atlas->source), view(atlas->data), view(local_path)) : Page::Unrelated;
++#endif
+ 	bool must_not_register = false;
+ 	ThreadLoadTask *load_task_ptr = nullptr;
+ 	{
+@@ -626,6 +660,12 @@
+ 				}
+ 			}
+ 
++#ifdef ANDROID_ENABLED
++			load_task.sts2_spine_page = page;
++			if (page == Page::Straight || page == Page::Premultiplied) {
++				load_task.sts2_spine_pack = atlas->pack;
++			}
++#endif
+ 			// If we want to ignore cache, but there's another task loading it, we can't add this one to the map.
+ 			must_not_register = ignoring_cache && thread_load_tasks.has(local_path);
+ 			if (must_not_register) {
+diff --git a/core/io/json.cpp b/core/io/json.cpp
+--- a/core/io/json.cpp
++++ b/core/io/json.cpp
+@@ -33,6 +33,9 @@
+ #include "core/config/engine.h"
+ #include "core/object/script_language.h"
+ #include "core/variant/container_type_validate.h"
++#ifdef ANDROID_ENABLED
++#include "platform/android/sts2_spine_atlas.h"
++#endif
+ 
+ const char *JSON::tk_name[TK_MAX] = {
+ 	"'{'",
+@@ -579,6 +582,20 @@
+ 	Error err = _parse_string(p_json_string, data, err_str, err_line);
+ 	if (err == Error::OK) {
+ 		err_line = 0;
++#ifdef ANDROID_ENABLED
++		// Spine 4.2 parses its .spatlas once here. Borrow the two COW strings
++		// before it starts requesting pages, without reopening the packed file.
++		auto *atlas = Sts2SpineAtlas::Load<String>::current;
++		if (atlas && atlas->data.is_empty() && data.get_type() == Variant::DICTIONARY) {
++			const Dictionary content = data;
++			const Variant *source = content.getptr("source_path");
++			const Variant *pages = content.getptr("atlas_data");
++			if (source && pages && source->get_type() == Variant::STRING && pages->get_type() == Variant::STRING) {
++				atlas->source = *source;
++				atlas->data = *pages;
++			}
++		}
++#endif
+ 	}
+ 	if (p_keep_text) {
+ 		text = p_json_string;
+diff --git a/scene/resources/compressed_texture.cpp b/scene/resources/compressed_texture.cpp
+--- a/scene/resources/compressed_texture.cpp
++++ b/scene/resources/compressed_texture.cpp
+@@ -34,6 +34,7 @@
+ #ifdef ANDROID_ENABLED
+ #include "core/io/file_access_pack.h"
+ #include "platform/android/sts2_power_saving.h"
++#include "platform/android/sts2_spine_atlas.h"
+ #endif
+ 
+ Error CompressedTexture2D::_load_data(const String &p_path, int &r_width, int &r_height, Ref<Image> &image, bool &r_request_3d, bool &r_request_normal, bool &r_request_roughness, int &mipmap_limit, int p_size_limit) {
+@@ -152,17 +153,37 @@
+ 	// Resize the private import image before upload. Keep the file's logical lw/lh
+ 	// below, so Sprite2D geometry and source rectangles do not change. Never read
+ 	// textures back from the GPU or expand a device-native compressed format.
+-	if (Sts2PowerSaving::reduce_texture({ p_original_path.get_data(), size_t(p_original_path.length()) }, image->get_width(), image->get_height()) &&
+-			lw == image->get_width() && lh == image->get_height() &&
+-			PackedData::gles_input_owner(p_path) == 1 && PackedData::gles_input_owner(p_original_path + ".import") == 1) {
++	const Sts2SpineAtlas::Page page = ResourceLoader::sts2_spine_page(p_path, p_original_path);
++	const Sts2SpineAtlas::Size size = Sts2SpineAtlas::target(page, lw, lh, image->has_mipmaps());
++	const bool art = page == Sts2SpineAtlas::Page::Unrelated && Sts2PowerSaving::reduce_texture(Sts2SpineAtlas::view(p_original_path), lw, lh) &&
++			PackedData::gles_input_owner(p_path) == 1 && PackedData::gles_input_owner(p_original_path + ".import") == 1;
++	if ((size.width || art) && lw == image->get_width() && lh == image->get_height()) {
+ 		const Image::Format source = image->get_format();
+ 		if (image->is_compressed() && !image->has_mipmaps() &&
+ 				((source == Image::FORMAT_BPTC_RGBA && !RS::get_singleton()->has_os_feature("bptc")) ||
+ 						(source >= Image::FORMAT_DXT1 && source <= Image::FORMAT_DXT5 && !RS::get_singleton()->has_os_feature("s3tc")))) {
+ 			image->decompress(); // The renderer would otherwise decompress the full image on upload.
+ 		}
+-		if (image->has_mipmaps() || image->get_format() == Image::FORMAT_RGBA8 || image->get_format() == Image::FORMAT_RGB8) {
++		const Image::Format decoded = image->get_format();
++		const bool rgb = decoded == Image::FORMAT_RGBA8 || decoded == Image::FORMAT_RGB8;
++		if (image->has_mipmaps() || (rgb && art)) {
+ 			image->shrink_x2();
++		} else if (rgb && lw == image->get_width() && lh == image->get_height()) {
++			Vector<uint8_t> pixels;
++			if (pixels.resize_uninitialized(int64_t(size.width) * size.height * Image::get_format_pixel_size(decoded)) == OK) {
++				if (decoded == Image::FORMAT_RGBA8) {
++					Sts2SpineAtlas::resize<4>(image->ptr(), lw, lh, pixels.ptrw(), size, page == Sts2SpineAtlas::Page::Premultiplied);
++				} else {
++					Sts2SpineAtlas::resize<3>(image->ptr(), lw, lh, pixels.ptrw(), size, false);
++				}
++				image->set_data(size.width, size.height, false, decoded, pixels);
++			}
+ 		}
++		if (size.width && image->get_width() < lw) {
++			static std::atomic<bool> logged{ false };
++			if (!logged.exchange(true, std::memory_order_relaxed)) {
++				print_line("Spine atlas: first reduced page ", lw, "x", lh, " -> ", image->get_width(), "x", image->get_height());
++			}
++		}
+ 	}
+ #endif

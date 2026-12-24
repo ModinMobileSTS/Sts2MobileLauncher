@@ -1,0 +1,586 @@
+diff --git a/platform/android/sts2_spine.h b/platform/android/sts2_spine.h
+new file mode 100644
+--- /dev/null
++++ b/platform/android/sts2_spine.h
+@@ -0,0 +1,37 @@
++#pragma once
++
++#include <cstdint>
++#include <cstring>
++
++namespace Sts2Spine {
++// Only the extension's private mesh created from its draw notification can
++// defer uploads. A separate render thread sees false and uses the normal path.
++inline thread_local bool drawing_slot = false;
++
++inline bool valid_indices(const uint8_t *indices, uint32_t count, uint32_t vertices) {
++	for (uint32_t i = 0; i < count; i++) {
++		uint16_t index;
++		memcpy(&index, indices + 2 * i, 2);
++		if (index >= vertices) {
++			return false;
++		}
++	}
++	return true;
++}
++
++// Exact packed RGBA8 alpha; never infer visibility from the first vertex.
++inline bool transparent(const uint8_t *attributes, uint32_t vertices) {
++	for (uint32_t i = 0; i < vertices; i++) {
++		if (attributes[12 * i + 3]) {
++			return false;
++		}
++	}
++	return true;
++}
++
++// Clip, material, lighting, filter and repeat already break Godot's batch.
++// The slot's vertex color can vary; its instance transform and tint cannot.
++inline bool same_instance(const float *world, const float *other_world, const float *color, const float *other_color) {
++	return memcmp(world, other_world, 6 * sizeof(float)) == 0 && memcmp(color, other_color, 4 * sizeof(float)) == 0;
++}
++} // namespace Sts2Spine
+diff --git a/drivers/gles3/storage/sts2_spine_stream.h b/drivers/gles3/storage/sts2_spine_stream.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/gles3/storage/sts2_spine_stream.h
+@@ -0,0 +1,80 @@
++#pragma once
++
++#include "sts2_spine.h"
++
++namespace Sts2Spine {
++// Short-lived scratch for one canvas pass. All runs share a single vertex
++// upload and one index upload. Indices have been range-checked on admission.
++struct Stream {
++	static constexpr uint32_t MAX_VERTICES = 8192;
++	static constexpr uint32_t MAX_INDICES = 24576;
++	static constexpr uint32_t STRIDE = 20; // float2 xy, RGBA8, float2 uv
++	uint8_t vertices[MAX_VERTICES * STRIDE];
++	uint16_t indices[MAX_INDICES];
++	uint32_t vertex_count = 0;
++	uint32_t index_count = 0;
++	GLuint array = 0, vbo = 0, ibo = 0;
++
++	void reset() {
++		vertex_count = index_count = 0;
++	}
++
++	bool append(const uint8_t *xy, const uint8_t *rgba_uv, uint32_t n, const uint8_t *source, uint32_t count) {
++		if (n > MAX_VERTICES - vertex_count || count > MAX_INDICES - index_count) {
++			return false;
++		}
++		uint8_t *out = vertices + vertex_count * STRIDE;
++		for (uint32_t i = 0; i < n; ++i) {
++			memcpy(out + i * STRIDE, xy + i * 8, 8);
++			memcpy(out + i * STRIDE + 8, rgba_uv + i * 12, 12);
++		}
++		for (uint32_t i = 0; i < count; ++i) {
++			uint16_t index;
++			memcpy(&index, source + i * 2, 2);
++			indices[index_count + i] = uint16_t(index + vertex_count);
++		}
++		vertex_count += n;
++		index_count += count;
++		return true;
++	}
++
++	template <typename Setup>
++	void upload(Setup setup_instance) {
++		if (!index_count) {
++			return;
++		}
++		if (!array) {
++			glGenVertexArrays(1, &array);
++			glGenBuffers(1, &vbo);
++			glGenBuffers(1, &ibo);
++			glBindVertexArray(array);
++			glBindBuffer(GL_ARRAY_BUFFER, vbo);
++			glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
++			glEnableVertexAttribArray(0);
++			glEnableVertexAttribArray(3);
++			glEnableVertexAttribArray(4);
++			glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, STRIDE, nullptr);
++			glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, STRIDE, reinterpret_cast<void *>(8));
++			glVertexAttribPointer(4, 2, GL_FLOAT, GL_FALSE, STRIDE, reinterpret_cast<void *>(12));
++			setup_instance();
++		} else {
++			glBindVertexArray(array);
++			glBindBuffer(GL_ARRAY_BUFFER, vbo);
++		}
++		glBufferData(GL_ARRAY_BUFFER, vertex_count * STRIDE, vertices, GL_STREAM_DRAW);
++		glBufferData(GL_ELEMENT_ARRAY_BUFFER, index_count * sizeof(uint16_t), indices, GL_STREAM_DRAW);
++		glBindVertexArray(0);
++		glBindBuffer(GL_ARRAY_BUFFER, 0);
++	}
++
++	void draw(uint32_t first, uint32_t count) const {
++		glDrawElementsInstanced(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, reinterpret_cast<const void *>(uintptr_t(first) * sizeof(uint16_t)), 1);
++	}
++
++	~Stream() {
++		glDeleteVertexArrays(1, &array);
++		glDeleteBuffers(1, &vbo);
++		glDeleteBuffers(1, &ibo);
++	}
++};
++} // namespace Sts2Spine
+diff --git a/scene/main/canvas_item.cpp b/scene/main/canvas_item.cpp
+--- a/scene/main/canvas_item.cpp
++++ b/scene/main/canvas_item.cpp
+@@ -40,5 +40,9 @@
+ #include "scene/resources/style_box.h"
+ #include "scene/resources/world_2d.h"
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++#include "platform/android/sts2_power_saving.h"
++#include "platform/android/sts2_spine.h"
++#endif
+ 
+ #define ERR_DRAW_GUARD \
+ 	ERR_FAIL_COND_MSG(!drawing, "Drawing is only allowed inside this node's `_draw()`, functions connected to its `draw` signal, or when it receives NOTIFICATION_DRAW.")
+@@ -146,7 +150,17 @@
+ 			ts->set_current_drawn_item_oversampling(get_viewport()->get_oversampling());
+ 		}
+ 		current_item_drawn = this;
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++		// Scope attribution to native draw, not user scripts or later signal handlers.
++		const bool slot = Sts2PowerSaving::textures.load(std::memory_order_relaxed) &&
++				get_class_name() == SNAME("SpineMesh2D") && !get_script_instance() &&
++				get_parent() && get_parent()->get_class_name() == SNAME("SpineSprite");
++		Sts2Spine::drawing_slot = slot;
++#endif
+ 		notification(NOTIFICATION_DRAW);
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++		Sts2Spine::drawing_slot = false;
++#endif
+ 		emit_signal(SceneStringName(draw));
+ 		GDVIRTUAL_CALL(_draw);
+ 		current_item_drawn = nullptr;
+diff --git a/drivers/gles3/storage/mesh_storage.h b/drivers/gles3/storage/mesh_storage.h
+--- a/drivers/gles3/storage/mesh_storage.h
++++ b/drivers/gles3/storage/mesh_storage.h
+@@ -70,6 +70,13 @@
+ 		Vector<uint8_t> last_2d_vertices;
+ 		Vector<uint8_t> last_2d_attributes;
+ 		GLuint canvas_vertex_array = 0;
++#ifdef ANDROID_ENABLED
++		Vector<uint8_t> spine_indices;
++		bool spine_invisible = false;
++		bool spine_position_dirty = false;
++		bool spine_attribute_dirty = false;
++		void flush_spine();
++#endif
+ 
+ 		// Cache vertex arrays so they can be created
+ 		struct Version {
+@@ -243,6 +250,7 @@
+ 	mutable RID_Owner<Mesh, true> mesh_owner;
+ 	uint32_t cached_vertex_bytes = 0;
+ 	uint32_t cached_attribute_bytes = 0;
++	uint32_t spine_index_bytes = 0;
+ 
+ 	void _mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, MeshInstance::Surface *mis = nullptr);
+ 	void _mesh_surface_clear(Mesh *mesh, int p_surface);
+diff --git a/drivers/gles3/storage/mesh_storage.cpp b/drivers/gles3/storage/mesh_storage.cpp
+--- a/drivers/gles3/storage/mesh_storage.cpp
++++ b/drivers/gles3/storage/mesh_storage.cpp
+@@ -34,7 +34,10 @@
+ #include "mesh_storage.h"
+ #include "config.h"
+ #include "texture_storage.h"
+ #include "utilities.h"
++#ifdef ANDROID_ENABLED
++#include "platform/android/sts2_spine.h"
++#endif
+ 
+ using namespace GLES3;
+ 
+@@ -287,6 +290,28 @@
+ 		s->index_count = new_surface.index_count;
+ 		s->index_buffer_size = new_surface.index_data.size();
+ 
++#ifdef ANDROID_ENABLED
++		// Only accept Spine's private xy / RGBA8+UV / u16 triangle layout. Share
++		// the existing bounded snapshots, not a second per-frame copy of the mesh.
++		constexpr uint64_t slot_format = RS::ARRAY_FLAG_FORMAT_CURRENT_VERSION | RS::ARRAY_FLAG_USE_DYNAMIC_UPDATE |
++				RS::ARRAY_FLAG_USE_2D_VERTICES | RS::ARRAY_FORMAT_VERTEX | RS::ARRAY_FORMAT_COLOR | RS::ARRAY_FORMAT_TEX_UV | RS::ARRAY_FORMAT_INDEX;
++		if (Sts2Spine::drawing_slot && mesh->surface_count == 0 && !mesh->blend_shape_count &&
++				s->format == slot_format && s->primitive == RS::PRIMITIVE_TRIANGLES && new_surface.lods.is_empty() &&
++				s->vertex_count > 0 && s->vertex_count <= 16384 / 12 && s->index_count <= 8192 && s->index_count % 3 == 0 &&
++				s->vertex_buffer_size == 8 * s->vertex_count && s->attribute_buffer_size == 12 * s->vertex_count &&
++				s->index_buffer_size == 2 * s->index_count && cached_vertex_bytes + s->vertex_buffer_size <= 256 * 1024 &&
++				cached_attribute_bytes + s->attribute_buffer_size <= 256 * 1024 && spine_index_bytes + s->index_buffer_size <= 128 * 1024 &&
++				Sts2Spine::valid_indices(new_surface.index_data.ptr(), s->index_count, s->vertex_count)) {
++			s->last_2d_vertices = new_surface.vertex_data;
++			s->last_2d_attributes = new_surface.attribute_data;
++			s->spine_indices = new_surface.index_data;
++			s->spine_invisible = Sts2Spine::transparent(s->last_2d_attributes.ptr(), s->vertex_count);
++			cached_vertex_bytes += s->vertex_buffer_size;
++			cached_attribute_bytes += s->attribute_buffer_size;
++			spine_index_bytes += s->index_buffer_size;
++		}
++#endif
++
+ 		if (new_surface.lods.size()) {
+ 			s->lods = memnew_arr(Mesh::Surface::LOD, new_surface.lods.size());
+ 			s->lod_count = new_surface.lods.size();
+@@ -467,6 +492,9 @@
+ 	}
+ 	cached_vertex_bytes -= s.last_2d_vertices.size();
+ 	cached_attribute_bytes -= s.last_2d_attributes.size();
++#ifdef ANDROID_ENABLED
++	spine_index_bytes -= s.spine_indices.size();
++#endif
+ 	if (s.attribute_buffer != 0) {
+ 		GLES3::Utilities::get_singleton()->buffer_free_data(s.attribute_buffer);
+ 		s.attribute_buffer = 0;
+@@ -557,6 +585,24 @@
+ 	return false;
+ }
+ 
++#ifdef ANDROID_ENABLED
++// A custom material, light or full pass buffer must see the latest pose on
++// the original VAO, even after many frames using only the combined stream.
++void Mesh::Surface::flush_spine() {
++	if (spine_position_dirty) {
++		glBindBuffer(GL_ARRAY_BUFFER, vertex_buffer);
++		glBufferData(GL_ARRAY_BUFFER, vertex_buffer_size, last_2d_vertices.ptr(), GL_STREAM_DRAW);
++		spine_position_dirty = false;
++	}
++	if (spine_attribute_dirty) {
++		glBindBuffer(GL_ARRAY_BUFFER, attribute_buffer);
++		glBufferSubData(GL_ARRAY_BUFFER, 0, attribute_buffer_size, last_2d_attributes.ptr());
++		spine_attribute_dirty = false;
++	}
++	glBindBuffer(GL_ARRAY_BUFFER, 0);
++}
++#endif
++
+ void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
+ 	ERR_FAIL_COND(p_data.is_empty());
+ 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+@@ -570,6 +616,12 @@
+ 	if (is_2d && sts2_stream_unchanged(s.last_2d_vertices, cached_vertex_bytes, s.vertex_buffer_size, p_offset, p_data)) {
+ 		return;
+ 	}
++#ifdef ANDROID_ENABLED
++	if (!s.spine_indices.is_empty()) {
++		s.spine_position_dirty = true;
++		return;
++	}
++#endif
+ 	glBindBuffer(GL_ARRAY_BUFFER, s.vertex_buffer);
+ 	if (is_2d && data_size == s.vertex_buffer_size) {
+ 		// Replacing the full stream lets the driver keep an in-flight store.
+@@ -592,6 +644,13 @@
+ 	if ((s.format & RS::ARRAY_FLAG_USE_2D_VERTICES) && sts2_stream_unchanged(s.last_2d_attributes, cached_attribute_bytes, s.attribute_buffer_size, p_offset, p_data)) {
+ 		return;
+ 	}
++#ifdef ANDROID_ENABLED
++	if (!s.spine_indices.is_empty()) {
++		s.spine_invisible = Sts2Spine::transparent(s.last_2d_attributes.ptr(), s.vertex_count);
++		s.spine_attribute_dirty = true;
++		return;
++	}
++#endif
+ 	glBindBuffer(GL_ARRAY_BUFFER, s.attribute_buffer);
+ 	glBufferSubData(GL_ARRAY_BUFFER, p_offset, data_size, p_data.ptr());
+ 	glBindBuffer(GL_ARRAY_BUFFER, 0);
+@@ -622,6 +681,16 @@
+ 	ERR_FAIL_COND(p_offset + data_size > mesh->surfaces[p_surface]->index_buffer_size);
+ 	const uint8_t *r = p_data.ptr();
+ 
++#ifdef ANDROID_ENABLED
++	// Spine replaces the surface when topology changes. An in-place index
++	// write means another owner: retire the fast path before the first edit.
++	Mesh::Surface &s = *mesh->surfaces[p_surface];
++	if (!s.spine_indices.is_empty()) {
++		s.flush_spine();
++		spine_index_bytes -= s.spine_indices.size();
++		s.spine_indices.clear();
++	}
++#endif
+ 	glBindBuffer(GL_ARRAY_BUFFER, mesh->surfaces[p_surface]->index_buffer);
+ 	glBufferSubData(GL_ARRAY_BUFFER, p_offset, data_size, r);
+ 	glBindBuffer(GL_ARRAY_BUFFER, 0);
+@@ -656,4 +725,19 @@
+ 	RS::SurfaceData sd;
+ 	sd.format = s.format;
++#ifdef ANDROID_ENABLED
++	if (!s.spine_indices.is_empty()) {
++		// The extension immediately requests the packed layout on creation.
++		// Returning the COW buffers avoids three synchronous GPU readbacks.
++		sd.vertex_data = s.last_2d_vertices;
++		sd.attribute_data = s.last_2d_attributes;
++		sd.index_data = s.spine_indices;
++		sd.vertex_count = s.vertex_count;
++		sd.index_count = s.index_count;
++		sd.primitive = s.primitive;
++		sd.aabb = s.aabb;
++		sd.uv_scale = s.uv_scale;
++		return sd;
++	}
++#endif
+ 	if (s.vertex_buffer != 0) {
+ 		sd.vertex_data = Utilities::buffer_get_data(GL_ARRAY_BUFFER, s.vertex_buffer, s.vertex_buffer_size);
+diff --git a/drivers/gles3/storage/material_storage.h b/drivers/gles3/storage/material_storage.h
+--- a/drivers/gles3/storage/material_storage.h
++++ b/drivers/gles3/storage/material_storage.h
+@@ -162,5 +162,6 @@
+ 	BlendMode blend_mode;
+ 
++	bool sts2_plain_alpha = false;
+ 	bool uses_screen_texture;
+ 	bool uses_screen_texture_mipmaps;
+ 	bool uses_sdf;
+diff --git a/drivers/gles3/storage/material_storage.cpp b/drivers/gles3/storage/material_storage.cpp
+--- a/drivers/gles3/storage/material_storage.cpp
++++ b/drivers/gles3/storage/material_storage.cpp
+@@ -33,4 +33,5 @@
+ #include "core/config/project_settings.h"
++#include "core/version.h"
+ 
+ #include "config.h"
+ #include "material_storage.h"
+@@ -2598,8 +2599,18 @@
+ 	code = p_code;
+ 	valid = false;
+ 	ubo_size = 0;
+ 	uniforms.clear();
+ 
++#ifdef ANDROID_ENABLED
++	// Only exact Godot CanvasItemMaterial programs. A custom fragment can
++	// replace alpha, and a vertex shader can depend on the original VERTEX_ID.
++#define STS2_PLAIN_CANVAS "// NOTE: Shader automatically converted from " GODOT_VERSION_NAME " " GODOT_VERSION_FULL_CONFIG "'s CanvasItemMaterial.\n\nshader_type canvas_item;\nrender_mode "
++	sts2_plain_alpha = code == STS2_PLAIN_CANVAS "blend_mix;\n" || code == STS2_PLAIN_CANVAS "blend_add;\n" ||
++			code == STS2_PLAIN_CANVAS "blend_sub;\n" || code == STS2_PLAIN_CANVAS "blend_mix,unshaded;\n" ||
++			code == STS2_PLAIN_CANVAS "blend_add,unshaded;\n" || code == STS2_PLAIN_CANVAS "blend_sub,unshaded;\n";
++#undef STS2_PLAIN_CANVAS
++#endif
++
+ 	uses_screen_texture = false;
+ 	uses_screen_texture_mipmaps = false;
+ 	uses_sdf = false;
+diff --git a/drivers/gles3/rasterizer_canvas_gles3.h b/drivers/gles3/rasterizer_canvas_gles3.h
+--- a/drivers/gles3/rasterizer_canvas_gles3.h
++++ b/drivers/gles3/rasterizer_canvas_gles3.h
+@@ -42,5 +42,11 @@
+ #include "drivers/gles3/shaders/canvas_occlusion.glsl.gen.h"
+ 
++#ifdef ANDROID_ENABLED
++namespace Sts2Spine {
++struct Stream;
++}
++#endif
++
+ class RasterizerSceneGLES3;
+ 
+ class RasterizerCanvasGLES3 : public RendererCanvasRender {
+@@ -291,6 +297,11 @@
+ 		Item::Command::Type command_type = Item::Command::TYPE_ANIMATION_SLICE; // Can default to any type that doesn't form a batch.
+ 		uint32_t primitive_points = 0;
+ 
++#ifdef ANDROID_ENABLED
++		uint16_t spine_first = 0;
++		uint16_t spine_count = 0;
++		uint16_t spine_slots = 0;
++#endif
+ 		uint32_t flags = 0;
+ 		uint32_t specular_shininess = 0;
+ 	};
+@@ -312,6 +323,14 @@
+ 		bool orphan_buffers = false;
+ 		int backbuffer_max_level = -1;
+ 
++#ifdef ANDROID_ENABLED
++		Sts2Spine::Stream *spine = nullptr;
++		bool reduce_spine = false;
++		uint32_t spine_passes = 0;
++		uint32_t spine_slots = 0;
++		uint32_t spine_merged = 0;
++		uint32_t spine_culled = 0;
++#endif
+ 		InstanceData *instance_data_array = nullptr;
+ 
+ 		LightUniform *light_uniforms = nullptr;
+@@ -389,4 +408,7 @@
+ 	void _record_item_commands(const Item *p_item, RID p_render_target, const Transform2D &p_canvas_transform_inverse, Item *&current_clip, GLES3::CanvasShaderData::BlendMode p_blend_mode, Light *p_lights, uint32_t &r_index, bool &r_break_batch, bool &r_sdf_used, const Point2 &p_repeat_offset);
++#ifdef ANDROID_ENABLED
++	bool _record_spine_slot(const Item::CommandMesh &p_mesh, const Transform2D &p_transform, const Color &p_color, uint32_t &r_index, bool &r_broken);
++#endif
+ 	void _render_batch(GLuint &r_quad_array, uint32_t p_index, RenderingMethod::RenderInfo *r_render_info = nullptr);
+ 	bool _bind_material(GLES3::CanvasMaterialData *p_material_data, CanvasShaderGLES3::ShaderVariant p_variant, uint64_t p_specialization);
+ 	void _new_batch(bool &r_batch_broken);
+diff --git a/drivers/gles3/rasterizer_canvas_gles3.cpp b/drivers/gles3/rasterizer_canvas_gles3.cpp
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -49,5 +49,7 @@
+ #ifdef ANDROID_ENABLED
++#include "platform/android/sts2_power_saving.h"
+ #include <GLES3/gl31.h>
++#include "storage/sts2_spine_stream.h"
+ #endif
+ 
+ void RasterizerCanvasGLES3::_update_transform_2d_to_mat4(const Transform2D &p_transform, float *p_mat4) {
+@@ -617,5 +619,11 @@
+ 	// Record Batches.
+ 	state.prepared.texture = RID();
++#ifdef ANDROID_ENABLED
++	state.reduce_spine = Sts2PowerSaving::textures.load(std::memory_order_relaxed);
++	if (state.spine) {
++		state.spine->reset();
++	}
++#endif
+ 	// First item always forms its own batch.
+ 	bool batch_broken = false;
+ 	_new_batch(batch_broken);
+@@ -694,6 +702,14 @@
+ 	if (index > 0) {
+ 		_upload_instance_data(index);
+ 	}
++#ifdef ANDROID_ENABLED
++	if (state.spine && state.spine->index_count) {
++		state.spine->upload([this]() { _setup_instance_attributes(false); });
++		if (state.spine_passes < 120 && ++state.spine_passes == 120) {
++			print_line("Spine GLES: first 120 active passes, slots=", state.spine_slots, ", merged=", state.spine_merged, ", transparent=", state.spine_culled);
++		}
++	}
++#endif
+ 
+ 	glDisable(GL_SCISSOR_TEST);
+ 	current_clip = nullptr;
+@@ -866,6 +882,63 @@
+ 	state.last_item_index += index;
+ }
+ 
++#ifdef ANDROID_ENABLED
++bool RasterizerCanvasGLES3::_record_spine_slot(const Item::CommandMesh &p_mesh, const Transform2D &p_transform, const Color &p_color, uint32_t &r_index, bool &r_broken) {
++	Batch &current = state.canvas_instance_batches[state.current_batch_index];
++	const auto *shader = current.material_data ? current.material_data->shader_data : nullptr;
++	if (current.material.is_valid() && (!shader || !shader->valid || !shader->sts2_plain_alpha)) {
++		return false;
++	}
++	if (p_mesh.mesh_instance.is_valid() || p_mesh.texture.is_null() || p_mesh.modulate != Color(1, 1, 1, 1) || p_mesh.transform != Transform2D()) {
++		return false;
++	}
++	const auto *mesh = GLES3::MeshStorage::get_singleton()->get_mesh(p_mesh.mesh);
++	const auto *s = mesh && mesh->surface_count == 1 ? mesh->surfaces[0] : nullptr;
++	if (!s || s->spine_indices.is_empty()) {
++		return false;
++	}
++	if (s->spine_invisible || p_color.a == 0) {
++		state.spine_culled++;
++		return true;
++	}
++	if (!state.spine) {
++		state.spine = memnew(Sts2Spine::Stream);
++	}
++	const uint32_t first = state.spine->index_count;
++	if (!state.spine->append(s->last_2d_vertices.ptr(), s->last_2d_attributes.ptr(), s->vertex_count, s->spine_indices.ptr(), s->index_count)) {
++		return false;
++	}
++	state.spine_slots++;
++	InstanceData &instance = state.instance_data_array[r_index];
++	_update_transform_2d_to_mat2x3(p_transform, instance.world);
++	memcpy(instance.modulation, p_color.components, sizeof(instance.modulation));
++	// Material, blend, lighting, clip, repeat and filtering already break the
++	// batch above. Never compare against a previous instance buffer or pass.
++	if (!r_broken && r_index && current.spine_count && current.tex == p_mesh.texture) {
++		const InstanceData &prev = state.instance_data_array[r_index - 1];
++		if (Sts2Spine::same_instance(prev.world, instance.world, prev.modulation, instance.modulation)) {
++			current.spine_count += s->index_count;
++			current.spine_slots++;
++			state.spine_merged++;
++			return true;
++		}
++	}
++	_new_batch(r_broken);
++	Batch &batch = state.canvas_instance_batches[state.current_batch_index];
++	batch.spine_first = first;
++	batch.spine_count = s->index_count;
++	batch.spine_slots = 1;
++	batch.command_type = Item::Command::TYPE_MESH;
++	batch.command = &p_mesh;
++	batch.tex = p_mesh.texture;
++	batch.flags = 0;
++	batch.specialization = CanvasShaderGLES3::DISABLE_LIGHTING | CanvasShaderGLES3::USE_ATTRIBUTES;
++	(void)_prepare_canvas_texture(r_index);
++	_add_to_batch(r_index, r_broken);
++	return true;
++}
++#endif
++
+ void RasterizerCanvasGLES3::_record_item_commands(const Item *p_item, RID p_render_target, const Transform2D &p_canvas_transform_inverse, Item *&current_clip, GLES3::CanvasShaderData::BlendMode p_blend_mode, Light *p_lights, uint32_t &r_index, bool &r_batch_broken, bool &r_sdf_used, const Point2 &p_repeat_offset) {
+ 	RenderingServer::CanvasItemTextureFilter texture_filter = p_item->texture_filter == RS::CANVAS_ITEM_TEXTURE_FILTER_DEFAULT ? state.default_filter : p_item->texture_filter;
+ 	const uint64_t specialization_command_mask = ~(CanvasShaderGLES3::USE_NINEPATCH | CanvasShaderGLES3::USE_PRIMITIVE | CanvasShaderGLES3::USE_ATTRIBUTES | CanvasShaderGLES3::USE_INSTANCING);
+@@ -1224,7 +1297,13 @@
+ 			case Item::Command::TYPE_MULTIMESH:
+ 			case Item::Command::TYPE_PARTICLES: {
+-				// Meshes can't be batched, so always create a new batch.
++#ifdef ANDROID_ENABLED
++				if (state.reduce_spine && lights_disabled && c->type == Item::Command::TYPE_MESH && !c->next &&
++						c == p_item->commands && !p_item->use_canvas_group && !p_item->copy_back_buffer && !p_item->distance_field &&
++						_record_spine_slot(*static_cast<const Item::CommandMesh *>(c), draw_transform, base_color, r_index, r_batch_broken)) {
++					break;
++				}
++#endif
+ 				_new_batch(r_batch_broken);
+ 
+ 				Color modulate(1, 1, 1, 1);
+ 				state.canvas_instance_batches[state.current_batch_index].specialization &= specialization_command_mask;
+@@ -1356,5 +1435,23 @@
+ 	_bind_canvas_texture(batch.tex, batch.filter, batch.repeat, batch.direct_texture);
+ 
++#ifdef ANDROID_ENABLED
++	if (batch.spine_count) {
++		if (r_quad_array != state.spine->array) {
++			r_quad_array = state.spine->array;
++			glBindVertexArray(r_quad_array);
++		}
++		_bind_instance_attributes(batch, false);
++		state.spine->draw(batch.spine_first, batch.spine_count);
++		if (r_render_info) {
++			auto &counts = r_render_info->info[RS::VIEWPORT_RENDER_INFO_TYPE_CANVAS];
++			counts[RS::VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME] += batch.spine_slots;
++			counts[RS::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME] += batch.spine_count / 3;
++			counts[RS::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME]++;
++		}
++		return;
++	}
++#endif
++
+ 	const bool indexed = batch.command_type == Item::Command::TYPE_RECT || batch.command_type == Item::Command::TYPE_NINEPATCH;
+ 	const GLuint quad_array = indexed ? data.indexed_quad_array : (batch.command_type == Item::Command::TYPE_PRIMITIVE ? data.canvas_quad_array : 0);
+ 	if (quad_array != r_quad_array) {
+@@ -1505,5 +1602,10 @@
+ 			for (uint32_t j = 0; j < mesh_data->surface_count; j++) {
+ 				GLES3::Mesh::Surface *surface = mesh_data->surfaces[j];
++#ifdef ANDROID_ENABLED
++				if (surface->spine_position_dirty || surface->spine_attribute_dirty) {
++					surface->flush_spine();
++				}
++#endif
+ 
+ 				RS::PrimitiveType primitive = mesh_storage->mesh_surface_get_primitive(surface);
+ 				ERR_CONTINUE(primitive < 0 || primitive >= RS::PRIMITIVE_MAX);
+@@ -1641,5 +1743,8 @@
+ 	Batch new_batch = state.canvas_instance_batches[state.current_batch_index];
+ 	new_batch.instance_count = 0;
++#ifdef ANDROID_ENABLED
++	new_batch.spine_count = 0;
++#endif
+ 	new_batch.start = state.canvas_instance_batches[state.current_batch_index].start + state.canvas_instance_batches[state.current_batch_index].instance_count;
+ 	new_batch.instance_buffer_index = state.current_instance_buffer_index;
+ 	state.current_batch_index++;
+@@ -3093,6 +3198,11 @@
+ 	glDeleteBuffers(1, &data.indexed_quad_buffer);
+ 	glDeleteVertexArrays(1, &data.indexed_quad_array);
+ 
++#ifdef ANDROID_ENABLED
++	if (state.spine) {
++		memdelete(state.spine);
++	}
++#endif
+ 	GLES3::TextureStorage::get_singleton()->canvas_texture_free(default_canvas_texture);
+ 	memdelete_arr(state.instance_data_array);
+ 	memdelete_arr(state.light_uniforms);
