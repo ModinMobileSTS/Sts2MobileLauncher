@@ -192,7 +192,11 @@ def run_patch(source_root: Path, action: str = "check") -> str:
     _reject_links(supplied)
     root = Path(os.path.abspath(supplied))
     before = _snapshot(root)
-    data = PATCH_PATH.read_bytes()
+    # The launcher checkout may materialize text files as CRLF on Windows
+    # (`core.autocrlf=true`), while the upstream Godot sources are LF.  Git's
+    # patch matcher treats the line ending as part of the context, so always
+    # hand it a canonical LF patch without changing the reviewed patch on disk.
+    data = PATCH_PATH.read_bytes().replace(b"\r\n", b"\n")
     validate_patch(data)
     git = shutil.which("git")
     if git is None:

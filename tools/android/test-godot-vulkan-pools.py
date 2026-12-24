@@ -27,6 +27,9 @@ HUNK = re.compile(rb"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 def patch_fixture(data: bytes) -> tuple[dict[str, bytes], list[tuple[str, int, list[bytes], list[bytes]]]]:
     """Reconstruct actual old hunk bytes at their original line numbers."""
+    # The patch runner canonicalizes CRLF checkouts before invoking Git. Keep
+    # synthetic source fixtures in the same LF form as upstream Godot.
+    data = data.replace(b"\r\n", b"\n")
     patcher.validate_patch(data)
     lines = data.splitlines(keepends=True)
     files: dict[str, list[bytes]] = {}
