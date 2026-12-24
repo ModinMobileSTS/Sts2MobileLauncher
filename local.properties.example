@@ -12,6 +12,10 @@ android.apk.output=android/build/outputs/apk/mono/release/sts2-re.apk
 android.importer.dist=dist/sts2-re-importer.apk
 android.direct.dist=dist/sts2-re-direct.apk
 
+# Dedicated phone ONLY: every autoplay run imports the APK's full family, replacing
+# the shared installed pack even across versions. Leave unset for normal devices.
+# android.autoplay.sync_compat_serial=SERIAL
+
 # Android signing defaults used by package scripts for local release builds. Prefer the
 # environment variables RELEASE_KEYSTORE_FILE / RELEASE_KEYSTORE_PASSWORD /
 # RELEASE_KEYSTORE_ALIAS for secrets or CI.

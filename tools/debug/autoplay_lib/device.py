@@ -286,8 +286,11 @@ class Device:
     def screenshot(self, dest: Path) -> None:
         self._capture("screencap -p", dest, 15, png=True)
 
+    def installed_apk(self) -> str | None:
+        return _base_apk(self.shell(f"pm list packages -f --user 0 {self.package}"), self.package)
+
     def _installed_hash(self) -> str | None:
-        path = _base_apk(self.shell(f"pm list packages -f --user 0 {self.package}"), self.package)
+        path = self.installed_apk()
         if path is None:
             return None
         output = self.shell(f"sha256sum < {quote(path)}", timeout=60)

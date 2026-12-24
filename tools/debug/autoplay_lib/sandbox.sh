@@ -80,6 +80,23 @@ begin)
     mkdir -p "$root/mods" "$tx/mod"
     printf '%s\n' "$run" > "$tx/mod/.autoplay-owner"
     ;;
+stage-compat)
+    [ "$(cat "$tx/owner")" = "$profile $run" ] || fail 'transaction belongs to another task'
+    pack=sts2-android-compat
+    # Use the installed APK, not a mutable dist/ copy or a sibling build artifact.
+    (set -C; unzip -p "$option" "assets/compat_packs/$pack.zip" > "$tx/$pack.zip") || fail 'missing full APK family'
+    sha256sum "$tx/$pack.zip"
+    unzip -p "$tx/$pack.zip" "$pack/compat_manifest.json" || fail 'missing bundled manifest'
+    ;;
+verify-compat)
+    [ "$(cat "$tx/owner")" = "$profile $run" ] || fail 'transaction belongs to another task'
+    check_path "$option"
+    pack=sts2-android-compat
+    for file in files/.godot/mono/publish/arm64/STS2Mobile.dll files/port_compat.pck; do
+        [ -s "$file" ] && unzip -p "$tx/$pack.zip" "$pack/variants/$option/${file##*/}" | cmp -s "$file" - \
+            || fail "wrong staged ${file##*/} for $option"
+    done
+    ;;
 publish)
     [ "$(cat "$tx/owner")" = "$profile $run" ] || fail 'transaction belongs to another task'
     [ ! -e "$bot" ] || fail 'probe directory already exists'

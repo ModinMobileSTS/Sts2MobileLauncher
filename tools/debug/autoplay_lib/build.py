@@ -18,6 +18,16 @@ def importer_path() -> Path:
     return Path(result.stdout.strip())
 
 
+def sync_compat_for(serial: str) -> bool:
+    # Never authorize an app-wide replacement from a shared scenario file.
+    result = subprocess.run(['bash', '-ec', '''
+        source tools/env/load-local-config.sh
+        sts2_load_dotenv >/dev/null
+        sts2_config_value STS2_AUTOPLAY_SYNC_COMPAT_SERIAL android.autoplay.sync_compat_serial
+    '''], cwd=ROOT, capture_output=True, text=True, check=True)
+    return result.stdout.strip() == serial
+
+
 def build_mod() -> tuple[Path, Path]:
     env = subprocess.run(['bash', '-ec', '''
         source tools/env/load-local-config.sh

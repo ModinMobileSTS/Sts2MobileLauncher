@@ -337,6 +337,8 @@ See [`doc/build/adb-automation-debugging.md`](doc/build/adb-automation-debugging
 
 For [unattended gameplay profiling](doc/build/adb-automation-debugging.md#autoplay), use a dedicated, already initialized **isolated save + isolated MOD** profile on an authorized physical phone without a secure lock. `python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID --goal first-fight` verifies one fight and retrieves the frame records and logs. Omit `--goal first-fight` for a full run. It installs the existing importer only when its hash changes, and builds the ordinary test MOD separately. `python3 tools/debug/autoplay.py pull -s SERIAL` only reads existing records and logs.
 
+On a dedicated test phone only, set `android.autoplay.sync_compat_serial=SERIAL` in `local.properties` to import the APK's full compatibility pack before each game and verify the staged DLL and overlay. This replaces the shared pack for **all profiles** on that phone, even if the installed version is newer. Leave unset to keep the installed pack.
+
 Use `--scenario tools/debug/scenarios/card-screens.json` for reward and deck selection, `--goal first-shop` for a completed purchase, `--goal first-upgrade` for a rest-site upgrade, or `--goal floor --floor 3` to stop after floor three. The reports count actual screens and completed actions. `--cache isolated` restores shader and learning files after every run.
 
 ---

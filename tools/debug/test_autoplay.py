@@ -7,9 +7,10 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
+import zipfile
 
 from autoplay import parse
-from autoplay_lib.launcher import BOT, ConfigurationError, SANDBOX, TX, choose_mods, validate_status
+from autoplay_lib.launcher import BOT, ConfigurationError, SANDBOX, TX, bundled_variant, choose_mods, validate_status
 from autoplay_lib.record_stats import Coverage
 from autoplay_lib.runner import Watchdog, battery_limit, checkpoint_met, completed, summarize
 
@@ -37,6 +38,35 @@ class ProfileRollback(unittest.TestCase):
         proc = subprocess.run(['sh', '-s', '--', action, 'bench', run, cache], cwd=self.home,
                               input=SANDBOX.read_bytes(), capture_output=True)
         self.assertEqual(proc.returncode == 0, success, proc.stderr)
+        return proc.stdout.decode()
+
+    def test_bundled_sync_checks_the_actual_target_and_both_published_files(self):
+        family, target = 'sts2-android-compat', 'v0.115.0'
+        manifest = dict(schema=2, pack_id=family, targets=[{'target_id': target}])
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, 'w') as pack:
+            pack.writestr(f'{family}/compat_manifest.json', json.dumps(manifest))
+            pack.writestr(f'{family}/variants/{target}/STS2Mobile.dll', b'new-code')
+            pack.writestr(f'{family}/variants/{target}/port_compat.pck', b'new-pack')
+        apk = self.home / 'base.apk'
+        with zipfile.ZipFile(apk, 'w') as archive:
+            archive.writestr(f'assets/compat_packs/{family}.zip', data.getvalue())
+        self.script('begin')
+        self.script('stage-compat', 'wrong-owner', apk, success=False)
+        staged = self.script('stage-compat', cache=apk)
+        with self.assertRaises(ConfigurationError):
+            bundled_variant(staged, 'v0.114.0')
+        self.assertEqual(hashlib.sha256(data.getvalue()).hexdigest(), bundled_variant(staged, target)['zip_sha256'])
+        dll = self.home / 'files/.godot/mono/publish/arm64/STS2Mobile.dll'
+        dll.parent.mkdir(parents=True)
+        pck = self.home / 'files/port_compat.pck'
+        for code, overlay, valid in [(b'old-code', b'new-pack', False), (b'new-code', b'old-pack', False),
+                                     (b'new-code', b'new-pack', True)]:
+            dll.write_bytes(code)
+            pck.write_bytes(overlay)
+            self.script('verify-compat', cache=target, success=valid)
+        self.script('restore')
+        self.assertFalse(self.tx.exists())
 
     def test_interrupted_cold_trial_restores_account_pointers_token_and_device_prefs(self):
         auto = self.tx.parent

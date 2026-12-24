@@ -246,6 +246,8 @@ adb shell run-as com.megacrit.sts2re rm -f files/automation/gc-nursery-mib
 <a id="autoplay"></a>
 ## 真机无人值守自动游玩
 
+**仅限专用测试机**：在本地 `local.properties` 写 `android.autoplay.sync_compat_serial=设备序列号`（或用 `STS2_AUTOPLAY_SYNC_COMPAT_SERIAL` 指定），仅当 `-s` 完全匹配时，每局从设备实际安装的 APK 导入 `sts2-android-compat`，不切换配置绑定。**所有配置共用这份包，较新的包也会被覆盖，测试结束不回滚。** 相同 ZIP 由启动器复用。启动前检查所选 target 和安装来源的 ZIP SHA-256，启动后逐字节比对实际发布的 DLL 和 PCK；不匹配即停止。`launcher.json` 的 `bundled_compat` 记录目标、包摘要及清单提供的提交号。要求已绑定同名 full 包，手机上有 `unzip` 和 `cmp`。不配置时沿用原选择；`init`、`pull`、`recover` 不触发覆盖。
+
 `tools/debug/autoplay.py` 面向**专用测试机**，默认一局，死亡和胜利均是正常结算。主机需要 Linux、Python 3.10+、ADB、Android Build Tools 35、.NET 9 和[本地配置](local-configuration.md)。使用已有 `dist/sts2-re-importer.apk` 或 `--apk 路径`，不调用 APK 构建。检测包名、可调试性和本体资源，按实际 APK SHA-256 跳过相同安装；不同则覆盖安装，不降级、不卸载。首次单独编译普通 MOD `Sts2AutoPlay`，编译参考为本地 `STS2_ORIGINAL_V1150_REFERENCE_DIR`，后续按源码及引用内容复用；`python3 tools/debug/autoplay.py build-mod` 可提前准备，不连接设备。MOD 不打包进 APK 或兼容包，不修改原版 DLL。
 
 **首次准备**：使用已授权且不设安全锁屏的 ARM64 真机（Android 主用户），保持电脑运行、ADB 连接、电量和存储充足。先导入本体，绑定匹配的 full 兼容包，创建**存档和 MOD 均隔离**的专用配置；手动完成首次向导、游戏声明及必要 MOD 确认，退出游戏，不留未结束对局。关闭 Steam 原版联机及 Steam/WebDAV 自动云同步，不在测试中操作手机或并发运行其他调试任务。`adb devices -l` 查序列号，`tools/debug/sts2-adb-debug.sh -s SERIAL status` 的 `profiles[].id` 是配置 ID，不是显示名。导入版 APK 不包含本体，不能把一台从未初始化的手机直接当作测试机。
