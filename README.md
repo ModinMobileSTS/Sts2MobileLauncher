@@ -103,6 +103,8 @@ With an updated pack, CoreCLR and the paired Mono runtime warm up the first turn
 
 On supported builds, low-level optimizations also reduce temporary allocations when refreshing the hand and querying combat effects. MODs still see each playability check and can change the roster, card visibility and effect order between queries.
 
+With the updated full pack and supported RitsuLib releases, drawing and playing cards can avoid repeated scans when RitsuLib already has to check all combat effects. No MOD files need to be changed. Disable **Use low-level optimizations** and restart to compare.
+
 On supported solo game versions, low-level optimizations prepare card displays during transitions and on the rewards list, and spread deck selection work across frames. Selection, confirmation, cancellation and rerolls stay with the game.
 
 The older **Preload** controls are disabled, not erased. Turn off low-level optimizations to restore them, including the optional experimental native render-replica warmup. Use the matching full compatibility pack (local matrix `0.8.2-dev.1`) and engine; Vulkan does not use the OpenGL ES cache. See [warmup boundaries and diagnostics](doc/runtime/compat-pack-loading-flow.md#performance-preloading).

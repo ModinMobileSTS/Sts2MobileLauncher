@@ -163,6 +163,7 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/ReplayBufferPatches.cs" \
     "STS2AndroidPortCompat/Patches/CombatListenerSnapshots.cs" \
     "STS2AndroidPortCompat/Patches/CombatQueryLists.cs" \
+    "STS2AndroidPortCompat/Patches/RitsuHookFilter.cs" \
     "STS2AndroidPortCompat/Patches/HandAnimationSteps.cs" \
     "STS2AndroidPortCompat/Patches/EpochFilterPatches.cs" \
     "STS2AndroidPortCompat/Patches/SineTextEnvironment.cs" \
