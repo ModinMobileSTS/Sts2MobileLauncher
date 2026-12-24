@@ -81,6 +81,19 @@ public class LogFileScannerTest {
         assertEquals("logs/current.log", entries.get(0).relativePath);
     }
 
+    @Test public void liveProbesRejectLinkedFilesAndProfilesAndDoNotDuplicateTheFullWalk() throws Exception {
+        File root = temporary.newFolder("viewer");
+        File outside = temporary.newFolder("outside");
+        File live = write(root, "logs/sts2.log");
+        File profile = write(root, "instances/real/logs/godot.log");
+        File secret = write(outside, "logs/godot.log");
+        Files.createSymbolicLink(new File(root, "logs/godot.log").toPath(), secret.toPath());
+        Files.createSymbolicLink(new File(root, "instances/other").toPath(), outside.toPath());
+        List<LogFileScanner.Entry> entries = scan(root);
+        assertEquals(2, entries.size());
+        assertEquals(Set.of(live, profile), Set.of(entries.get(0).file, entries.get(1).file));
+    }
+
     @Test public void prioritizesKnownLogLocationsWithoutDroppingLogsElsewhere() throws Exception {
         File root = temporary.newFolder("locations");
         File current = write(root, "logs/godot.log");

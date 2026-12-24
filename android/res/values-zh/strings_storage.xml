@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="storage_title">存储空间管理</string>
+    <string name="storage_scanning">正在统计文件大小…</string>
+    <string name="storage_cleaning">正在清理…</string>
+    <string name="storage_used">游戏与启动器数据</string>
+    <string name="storage_free">设备可用 %1$s，共 %2$s</string>
+    <string name="storage_scope">统计所有配置的应用私有文件和缓存，按文件大小计算，不含安装包。</string>
+    <string name="storage_incomplete">部分内容无法读取，统计值可能偏小。</string>
+    <string name="storage_breakdown">分类占用</string>
+    <string name="storage_map">空间分布图</string>
+    <string name="storage_explore">查看空间分布图</string>
+    <string name="storage_review">查看可清理项 · %1$s</string>
+    <string name="storage_nothing">暂无可快捷清理的文件</string>
+    <string name="storage_clean">清理</string>
+    <string name="storage_confirm">确认永久删除勾选的文件？不会清理当前日志、下载任务、模组或存档。</string>
+    <string name="storage_cache_choice">工坊首页缓存，以及超过 24 小时的分享副本和临时预览 · %1$s</string>
+    <string name="storage_log_choice">已归档的 Godot 和 STS2 日志 · %1$s</string>
+    <string name="storage_removed">已删除 %1$s</string>
+    <string name="storage_skipped">已删除 %1$s，部分文件已变更或无法删除。</string>
+    <string name="storage_map_hint">方块越大，占用越多。点击方块或列表项查看详情。</string>
+    <string name="storage_empty">此处没有文件</string>
+    <string name="storage_manage">在文件管理中操作</string>
+    <string name="storage_manage_hint">手动修改可能导致游戏数据损坏。卸载模组请在模组页操作，移除本体请使用版本管理。</string>
+    <string name="storage_readonly">缓存仅供查看。可在概览中清理安全可删的文件。</string>
+    <string name="storage_game">游戏本体</string>
+    <string name="storage_imported">导入的模组</string>
+    <string name="storage_workshop">创意工坊模组</string>
+    <string name="storage_saves">游戏存档与设置</string>
+    <string name="storage_snapshots">本地存档快照</string>
+    <string name="storage_cloud">云同步数据与备份</string>
+    <string name="storage_compat">兼容包</string>
+    <string name="storage_downloads">下载与续传文件</string>
+    <string name="storage_logs">日志</string>
+    <string name="storage_recordings">性能记录</string>
+    <string name="storage_runtime">游戏运行环境</string>
+    <string name="storage_shaders">图形缓存</string>
+    <string name="storage_cache">应用缓存</string>
+    <string name="storage_other">其他文件</string>
+</resources>

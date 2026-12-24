@@ -190,6 +190,8 @@ Steam Cloud 与 WebDAV 的非强制同步使用逐文件的共同基线：仅本
 
 ## 7. Godot 启动与 runtime 入口
 
+黑底启动画面跟随 Android 语言，支持简体中文、繁体中文和英文。图形环境初始化后，提示会切换到游戏场景初始化；Godot 主循环启动后，画面自动关闭。下方显示本次运行时、所选渲染器和进入该画面后的用时。进度条按启动阶段推进，不代表资源加载百分比。
+
 `GodotApp.getCommandLine()`：
 
 - 添加 renderer/display 参数。
@@ -203,7 +205,7 @@ Steam Cloud 与 WebDAV 的非强制同步使用逐文件的共同基线：仅本
 - 当前 profile 的 `android_performance_overlay_mode=off/minimal/compact/full` 默认 `off`。启动前清理标记或把所选模式写入 `<files>/launcher/enable_debug_menu.flag`；`1` 仍表示 `full`（旧启动器）。新版 full compat 加载 `godot-debug-menu`：`minimal` 只读 Godot FPS 数字，`compact` 再绘制 FPS 曲线，两档都不启用 CPU/GPU 帧时间与硬件查询；`full` 保留原面板与 F3 切换。只检查标记存在的旧包仍显示完整，离线兜底包不含该面板。旧布尔配置 `true/false` 迁移为 `full/off`；新字段由 `AndroidSettingsMerge` 保留，并同步到 SharedPreferences。ADB 用 `--performance-overlay-mode off|minimal|compact|full`，旧布尔参数仍可用。
 - `android_volume_up_soft_keyboard` 默认关闭；启用后，`GodotApp` 只有在 Activity resumed、有焦点且 Godot render/input proxy 已初始化时才消费音量上键，并在 `ACTION_UP` 通过 `GodotKeyboardBridge` 调用 Godot 自带 `GodotIO.showKeyboard()`。桥接层从现有 View 树复用透明 `GodotEditText`，保留其文本、光标/选区、输入类型与长度限制；文本提交、中文组合、退格和回车继续由 Godot `GodotTextInputWrapper` 送入原生 input pipeline，而软键盘实际产生的 F1–F12 非文本 `KeyEvent` 由该代理直接交给同一个 `GodotInputHandler`。桥不可用时不消费音量键，也不创建无 Godot `InputConnection` 的替代 `EditText`。应用内快捷面板的软键盘入口复用同一路径。
 - `android_block_automatic_keyboard` 默认关闭；启用后只阻止 Godot 文本输入请求自动显示系统 / 内置键盘，仍可通过音量上键、快捷面板或键盘悬浮按钮显式打开。该设置保留在 `AndroidSettingsMerge` 白名单中，不能通过全局 IME 拦截实现。
-- **设置 → 操作 → 外设操作（PC 模式）**（`android_input_mode=peripheral`）：下次启动起沿用原版键鼠、手柄操作，即使触摸也不再切换。不同于只改变三个选项的“原版操作”预设，该模式暂停全部触控辅助，不改已保存的各项偏好，也不拦截引擎的基础触摸输入。鼠标光标恢复、手柄扳机、Android Back、主菜单滚轮和方向焦点仍可用。启动器暂停悬浮键鼠、内置全键盘和自动弹出，音量上键或快捷面板仍可手动打开系统键盘。游戏内部分需要配套的新版 full compat（本地 matrix 构建），v0.8.1 和离线包不支持。关闭后重启恢复自动切换。
+- 在**设置 → 操作**页底部的**键鼠与手柄**卡片中开启**外设操作（PC 模式）**（`android_input_mode=peripheral`）：下次启动起沿用原版键鼠、手柄操作，即使触摸也不再切换。不同于只改变三个选项的“原版操作”预设，该模式暂停全部触控辅助，不改已保存的各项偏好，也不拦截引擎的基础触摸输入。鼠标光标恢复、手柄扳机、Android Back、主菜单滚轮和方向焦点仍可用。启动器暂停悬浮键鼠、内置全键盘和自动弹出，音量上键或快捷面板仍可手动打开系统键盘。游戏内部分需要配套的新版 full compat（本地 matrix 构建），v0.8.1 和离线包不支持。关闭后重启恢复自动切换。
 - 默认模式（`android_input_mode=auto`）下，**full compat** 的 `MobileInputPolicyPatches` 按实际操作自动切换触屏与键鼠策略，不监听设备连接来切模式。真实实体键盘非重复按下、鼠标按键/滚轮或累计至少 4 个逻辑像素的净移动进入键鼠策略；过大的指针 warp 不计入切换，下一次手指按下恢复用户保存的触屏预览、奖励/商店二次确认与 tooltip 模式。实体键鼠使用原版 PC 语义，不改键位映射；实体 Escape 保留原版可重绑定的真实按下/松开，Android Back 才走 cancel/pause 兼容。内置全键盘、IME、音量/返回键及手柄不冒充实体键盘；浮动右键和引擎 `Device=-1` 触摸仿真仍属于触屏。
   - 来源 ABI：`GodotInputSourceHost` singleton 的 `android_input_source(int)`，数值为 Unknown=0、Touch=1、HardwareMouse=2、HardwareKeyboard=3、Virtual=4。C# 先 Connect，再调用 `bindInputSource(long)` 并传入 **plugin 自己**的 `GetInstanceId()`；staged runnable 在实际 native 派发前于 Godot 主线程同步发送来源边界，C# 先 `Input.FlushBufferedEvents()` 排空旧来源，再安装新来源。不能用 UI 线程的瞬时全局布尔值标记后续输入。NGame Ready 后在 root 最后一个 sibling 挂 plain Node + 小型 GDScript `_input` 信号观察器，确保策略更新早于游戏后代 `_Input` 和 GUI；不依赖普通 Microsoft.NET.Sdk 缺少的自定义 Godot C# 虚回调胶水。
   - 游戏只有一个共享指针：手指/触摸仿真鼠标或实体鼠标一旦按下，就保持该手势策略，直至全部相关触点与按钮释放、GUI 完成当前释放事件后才提交待切换模式。另一指针来源的竞争流及其残余松开会被吞掉，不能接管原拖拽或造成第二次点击；键盘热键本身仍正常传递。切换时清理预览 pin、suppressed hover、pending 奖励/购买与 tooltip 计时并恢复 PC hover，不自动出牌、发奖或购买，也不取消原版已开始的 cardplay。暂停/失焦、观察器解绑及恢复时的 Unknown 来源重置走独立的手牌预览纯清理：按旧来源排空缓冲事件的同时让生命周期清理优先于待提交的模式切换，释放已跟踪 pin/suppressed 卡的 holder/hitbox 焦点并执行原版 hover-off，不按最后一次触摸留下的鼠标坐标重建 hover；真实输入模式切换和预览设置热关闭仍保留普通 hover 恢复。此修正避免预览记录已清除后单卡仍被旧坐标重新高亮；不修改卡牌材质、Vulkan 或根 viewport，也不能替代具体机型视觉问题的真机确认。暂停/失焦清理策略暂存，Java epoch 拒绝旧排队输入；恢复时自动重置来源，无需重跑 Ready。无 full compat 绑定时保留原输入调度，offline bootstrap 不包含本策略。
@@ -322,6 +324,10 @@ STS2Mobile.ModEntry
 
    文字布局、卡牌显示与原生 Spine 可见性优化按补丁冲突分别退避。开启普通 MOD 时不复用出牌条件查询结果，不放宽手牌批处理、充能球和战斗特效对象池的限制。
 
+   已核对版本在抽牌、出牌和状态变化时减少手牌列表、参战成员和效果查询的临时分配。每次仍按当前顺序重新判断谁在场、哪些牌可见和能否出牌。MOD 包装监听器返回值时不会绕过包装，直接改写相关迭代器时则沿用原逻辑。
+
+   使用更新的 full 兼容包和已核对的 RitsuLib（0.6.17–0.6.24、0.6.26）时，如果 RitsuLib 已因静态程序集加载不完整而必须遍历全部效果，抽牌和出牌不再为同一次判断反复扫描动态程序集。恢复正常后仍由 RitsuLib 决定能否筛选。无需改装前置库或修改存档；关闭「使用底层优化」并重启游戏可对照。
+
    **单人转场**：在已适配的本体上，黑屏期间补充当前角色、牌组、充能球、能力图标、提示与结算资源；后续房间增量补齐。已加载的局内共享项保留到下一局或回菜单；本房间的怪物、召唤物及专属效果随原版资源集合淘汰。当前牌组和遭遇的待编译代码优先于整个卡池和章节，不等待后台队列清空。联机不加这段等待，不为预热生成怪物、执行出牌或改变存档。
 
    额外时间预算为进局 350 ms、首战 320 ms、后续普通战斗 120 ms、精英或首领 240 ms、其他房间 60 ms。每 8 项或约 2 ms 让帧，不为用完预算而空等。超时的可选项留给原版按需加载；单次同步读取、驱动调用或等待下一帧可能超过预算。结算界面显示后用 Godot 分帧准备主菜单场景及依赖；立即退出仍走原版返回路径，不跳过卸载、图集初始化和存档等待。
@@ -378,6 +384,10 @@ STS2Mobile.ModEntry
    在已核对版本上，手牌动画仍逐帧更新位置、缩放和角度，减少等待下一帧的中间任务；正弦文字仍逐字读取当前颜色和可见性，不为每次读取创建需要终结的字典包装。单人奖励仅在本次未解锁纪元的筛选内复用候选列表，不跨抽取复用，不改变随机数或存档时序。遇到已知冲突时使用原逻辑。战斗中不按思考时间降帧，也不减慢待机动画。
 
    性能分支在已核对的程序集上用路径片段索引减少生成地图时的临时数组与字符串，只对最终的重复组调用原排序键；原版继续遍历路径、修复节点和消耗随机数。有其他 MOD 补丁接管剪枝方法时用原流程。代码预热可复用已只读的存档序列化元数据，不写存档或提前锁定序列化设置。
+
+   **卡组选牌与战后奖励**：开启底层优化后，已适配的单人版本会在事件与商店转场、奖励列表空隙分批准备卡面。普通卡的升级副本在首次查看升级时才生成。卡组选择先显示已准备的卡牌，显示后可点选，完整窗口建立后恢复方向导航。手柄导航已启用时沿用原版同步加载，MOD 同步查询显示列表时会补齐当前窗口。保留原版卡序、选择与确认、跳过、重抽、动画和奖励防误触时间。遇到未匹配版本、已被 MOD 接管的相关方法或自定义模型时，相关优化让回原版。
+
+   性能记录里，`cards.grid_init`、`cards.reward_refresh`、`cards.attach_tree`、`cards.update_visuals` 和 `cards.description` 表示同步工作，文字排版继续看 `engine.text_shape` 和 `engine.label_layout`。`frames.card_selection` 按 `frame_id` / `sample_index` 存首次可见卡面 `first_visible_us` 与可选择 `first_interactive_us`，从选牌界面开始 Ready 到符合条件的绘制前采样计时，后者包含原版防误触时间；不是点击到物理屏幕呈现延迟。未采集不填零。
 
    主菜单和模型就绪后，用一至两个低优先级线程准备首回合、出牌、伤害、常用界面和上次漏掉的代码，包括真实调用的异步辅助方法。CoreCLR 启动/进程累计最多尝试 3072/5500 个不同方法，配套 Mono 为 5000/7000 个。选角和换幕每批最多补 500 个，优先当前牌组与遗物，进房先准备资源再补最多 200 个方法。已核对的 v0.111 及以上单人战斗中，新入手的牌还能优先补最多 32 个方法。不展开所有卡牌、怪物或 MOD，也不模拟出牌。
 

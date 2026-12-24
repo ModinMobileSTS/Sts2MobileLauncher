@@ -51,12 +51,12 @@ public final class AndroidRuntimeEnvironment {
 
 	// The launcher can edit or change profiles after Application.onCreate. Bind the
 	// native namespace only after GodotApp has accepted the prepared launch ticket.
-	static synchronized void loadRuntime(Context context) {
+	static synchronized String loadRuntime(Context context) {
 		boolean core = isCoreClr(context);
 		String runtime = core ? "coreclr" : "mono";
 		if (loadedRuntime != null) {
 			if (!loadedRuntime.equals(runtime)) throw new IllegalStateException("Switching VM requires a fresh game process");
-			return;
+			return loadedRuntime;
 		}
 		configureRuntime(context, core);
 		if (!core && isDual(context)) {
@@ -71,6 +71,7 @@ public final class AndroidRuntimeEnvironment {
 		}
 		loadedRuntime = runtime;
 		Log.i(DEFAULT_TAG, "Managed runtime: " + runtime);
+		return loadedRuntime;
 	}
 
 	static void configureRuntime(Context context, boolean core) {

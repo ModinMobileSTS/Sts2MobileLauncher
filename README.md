@@ -32,6 +32,10 @@ With a matching local compatibility pack and source-built runtime, performance r
 
 [Dual-runtime builds](doc/build/building-and-packaging.md#coreclr) default to [CoreCLR 11.0.1](https://www.nuget.org/packages/Microsoft.NETCore.App.Runtime.android-arm64/11.0.1) with [MonoMod](https://github.com/MonoMod/MonoMod/tree/e7306f4986c01e86241603cd0ecd592c57cca6d1). For compatibility, edit a launch profile under **Versions** and choose **Mono 9**. The change applies at the next game start; you don't need to reinstall, reimport game files or move saves. The APK shares one Godot engine and includes the matching [.NET Android TLS bindings](https://github.com/dotnet/runtime/tree/v11.0.1/src/native/libs/System.Security.Cryptography.Native.Android).
 
+The dual-runtime APK keeps both runtimes offline. The first game launch after installation, upgrade or a runtime switch may take longer while the selected runtime is unpacked. Subsequent launches reuse the prepared files.
+
+On CoreCLR, the updated APK supports the single-argument MonoMod calls used by MODs such as RitsuLib. With the matching full compatibility pack, eligible unsigned x64 IL-only MOD DLLs load from private ARM64 copies. Your installed files stay intact. This does not translate native Windows libraries.
+
 ## Screenshots
 
 <p align="center">
@@ -48,6 +52,8 @@ This project is an experimental, unofficial Android port and launcher framework 
 
 The launcher follows Android’s language setting. Traditional Chinese is shared across Taiwan, Hong Kong and Macao; this does not change the language of the imported game.
 
+The [startup screen](doc/runtime/compat-pack-loading-flow.md#7-godot-启动与-runtime-入口) shows the current stage, selected runtime and renderer, and elapsed time. The clock measures time on this screen, not time remaining.
+
 Expand **About → Contributors** to fetch the launcher and compatibility pack contributors from GitHub. Each person appears once, bot accounts are excluded, and tapping a username opens their GitHub profile.
 
 **Export installed MODs:** Expand a MOD card and tap the download icon, or long-press a card, select MODs and tap **Export**. Choose a destination in the system file picker. One MOD produces a ZIP you can import directly. For multiple MODs, extract the outer ZIP first, then import the individual ZIPs. [Which files are included](doc/modding/mod-and-compat-notes.md#mod-export)
@@ -63,9 +69,11 @@ The first signed pack, [v0.8.0](https://github.com/ModinMobileSTS/sts2-android-c
 **The core architecture consists of three layers:**
 1. **Android Launcher Shell (`android/`):** Handles game data importing, Steam login and game downloading, Steam Workshop public browsing, direct ID/URL opening, and download tracking with default compatible-access routing for networks where Steam Community/API or SteamPipe CDN direct connections time out, local save snapshots, Steam Cloud/WebDAV save syncing, and local file/MOD management. Once everything is ready, it boots up the Godot game process.
 The launcher utility pages use a compact dark Material 3 shell, including toolbars, dialogs, and bottom sheets. File Browser provides clickable breadcrumbs, a clipboard banner, name/time/size sorting, add/import actions, and readable contextual multi-select controls. Logs provides source/date filtering and a **Package latest** action that shares the newest live `godot.log` and `sts2.log`, excluding archives. File multi-selection offers share/export; the line-numbered viewer switches between whole-file actions and copy/share/expand-range actions, with working wrap/horizontal-scroll modes, in-file search, and smooth pinch-to-resize text. The Workshop page is unchanged by this UI update.
-The log list scan runs off the UI thread with an iterative traversal that avoids per-directory sorting and unnecessary canonical-path work. It publishes discovered entries in small batches, so the list can populate progressively while a native circular progress indicator and scanning status remain visible until traversal completes.
+You can **Package latest** while the log list is still scanning. The launcher checks global and profile logs first and uses the newest live files found so far. Long-press a log to select it, then tap **Select all** to include new results that match the current filter. Changing the selection manually stops this automatic selection. Share and export use the selection at the time you tap the action.
 2. **Android Compatibility Pack (`port-mod/` submodule):** Acts as a low-level hook (based on Harmony), loaded at the very beginning of the game boot process. It intercepts and fixes various PC-to-Android incompatibilities (e.g., input adaptation, path redirection, PC-specific shader replacement, Mod loader bridging).
 3. **Base Game (Provided by User):** Supplied by the user either by importing the PC version's `SlayTheSpire2.zip` or another supported archive (including RAR/RAR5, 7z, tar/tgz/tbz/txz, gzip, bzip2, xz, zstd, lz4, cab, cpio, ar, and lha), or by legally downloading it via the SteamPipe API after logging into their Steam account within the app.
+
+**Settings → System → Manage storage:** Compare game versions, imported and Workshop mods, saves, snapshots and other private files across all profiles. Totals include app cache but not the APK. Tap a category or explore the space map to find large folders and select an item in File Browser. Cleanup offers the Workshop listing cache, old shared copies and preview files; archived logs require a separate opt-in. Use Mods or the version manager to uninstall content safely.
 
 **File Browser → Text Editor:** Tap a UTF-8 file (up to 4 MiB) to edit it locally with [Sora Editor](https://github.com/Rosemoe/sora-editor/tree/0.23.7). The editor highlights saves, JSON, YAML, configuration files, markup and common scripts. Tap the syntax label to switch modes or the line/column indicator to jump. Use the scrollable symbol row, undo/redo and find/replace without leaving the file. Wrap and read-only controls are under **More**. Save before opening the file in another app.
 
@@ -87,13 +95,19 @@ Bluetooth/USB keyboards and mice use Godot's existing physical-input path. With 
 
 With the full compatibility pack, swipe up or down on the main menu buttons to reach entries that extend off-screen. Tap to select. No MOD is required; if a MOD such as RitsuLib provides a scrolling menu, it keeps its own layout and scrolling behavior.
 
-**Settings → Controls → Peripheral controls (PC mode)** keeps the original keyboard, mouse and gamepad behavior from the next game launch, even after a touch. Touch previews, extra confirmations, mobile hand and tooltip changes, the floating reaction button and finger scrolling are suspended. The launcher also pauses the built-in keyboard, floating mouse/keyboard and automatic keyboard requests. You can still open the system keyboard manually. Turn the switch off and relaunch to restore your saved touch preferences and automatic switching. The in-game changes require a matching full pack built with this feature; the signed v0.8.1 and offline packs do not provide it.
+Under **Peripherals** at the bottom of **Settings → Controls**, turn on **Peripheral controls (PC mode)** to keep the original keyboard, mouse and gamepad behavior from the next game launch, even after a touch. Touch previews, extra confirmations, mobile hand and tooltip changes, the floating reaction button and finger scrolling are suspended. The launcher also pauses the built-in keyboard, floating mouse/keyboard and automatic keyboard requests. You can still open the system keyboard manually. Turn the switch off and relaunch to restore your saved touch preferences and automatic switching. The in-game changes require a matching full pack built with this feature; the signed v0.8.1 and offline packs do not provide it.
 
 The full compatibility pack also supplies the game's locale-font fallback to Godot popup windows, including `OptionButton` dropdown items and separators. Some Samsung firmware does not reliably select CJK fonts for these separate popup windows; the fix preserves their existing fonts and does not bundle duplicate game fonts.
 
 **Settings → System → Use low-level optimizations** is on by default, including upgrades. Tap the arrow to configure OpenGL ES shader precompilation, combat effect caching, background combat code compilation and learning from cache misses. Restart the game after changes. The first shader pass scans the game's non-debug scene, material and shader directories, not MOD directories; later launches reuse matching disk caches. **Cache common combat effects** keeps a small set of frequently used scenes in memory. Encounter-specific effects and monster visuals can leave the cache when the room changes.
 
 With an updated pack, CoreCLR and the paired Mono runtime warm up the first turn, your deck and newly drawn cards. Each runtime learns its own missed methods for future launches. Startup and fully covered solo combat transitions may last a little longer so background compilation can finish before play. No card plays are simulated. See [warmup and limits](doc/runtime/compat-pack-loading-flow.md#performance-preloading).
+
+On supported builds, low-level optimizations also reduce temporary allocations when refreshing the hand and querying combat effects. MODs still see each playability check and can change the roster, card visibility and effect order between queries.
+
+With the updated full pack and supported RitsuLib releases, drawing and playing cards can avoid repeated scans when RitsuLib already has to check all combat effects. No MOD files need to be changed. Disable **Use low-level optimizations** and restart to compare.
+
+On supported solo game versions, low-level optimizations prepare card displays during transitions and on the rewards list, and spread deck selection work across frames. Selection, confirmation, cancellation and rerolls stay with the game.
 
 The older **Preload** controls are disabled, not erased. Turn off low-level optimizations to restore them, including the optional experimental native render-replica warmup. Use the matching full compatibility pack (local matrix `0.8.2-dev.1`) and engine; Vulkan does not use the OpenGL ES cache. See [warmup boundaries and diagnostics](doc/runtime/compat-pack-loading-flow.md#performance-preloading).
 
@@ -324,6 +338,8 @@ tools/debug/sts2-adb-debug.sh launch --mode perf --preload aggressive --logcat-d
 See [`doc/build/adb-automation-debugging.md`](doc/build/adb-automation-debugging.md) for targeted MOD/compat/preload scenarios.
 
 For [unattended gameplay profiling](doc/build/adb-automation-debugging.md#autoplay), use a dedicated, already initialized **isolated save + isolated MOD** profile on an authorized physical phone without a secure lock. `python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID --goal first-fight` verifies one fight and retrieves the frame records and logs. Omit `--goal first-fight` for a full run. It installs the existing importer only when its hash changes, and builds the ordinary test MOD separately. `python3 tools/debug/autoplay.py pull -s SERIAL` only reads existing records and logs.
+
+On a dedicated test phone only, set `android.autoplay.sync_compat_serial=SERIAL` in `local.properties` to import the APK's full compatibility pack before each game and verify the staged DLL and overlay. This replaces the shared pack for **all profiles** on that phone, even if the installed version is newer. Leave unset to keep the installed pack.
 
 Use `--scenario tools/debug/scenarios/card-screens.json` for reward and deck selection, `--goal first-shop` for a completed purchase, `--goal first-upgrade` for a rest-site upgrade, or `--goal floor --floor 3` to stop after floor three. The reports count actual screens and completed actions. `--cache isolated` restores shader and learning files after every run.
 

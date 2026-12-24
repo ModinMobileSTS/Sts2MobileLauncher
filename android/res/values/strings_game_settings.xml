@@ -11,9 +11,10 @@
     <string name="native_loading_renderer">Configuring renderer…</string>
     <string name="native_loading_audio">Initializing audio…</string>
     <string name="native_loading_engine">Starting game engine…</string>
-    <string name="native_loading_surface">Creating render surface…</string>
-    <string name="native_loading_game">Loading game…</string>
+    <string name="native_loading_surface">Initializing Godot graphics…</string>
+    <string name="native_loading_scene">Initializing the game scene…</string>
     <string name="native_loading_ready">Ready</string>
+    <string name="native_loading_elapsed">Elapsed</string>
     <string name="shortcut_launch_game_short">Launch Game</string>
     <string name="shortcut_launch_game_long">Launch the game</string>
     <string name="shortcut_open_settings_short">Game Settings</string>
@@ -735,6 +736,8 @@
     <string name="operation_preset_touch_desc">Confirm · text · preview</string>
     <string name="operation_preset_original">Original controls</string>
     <string name="operation_preset_original_desc">Turn off three touch aids</string>
+    <string name="peripheral_input_section_title">Peripherals</string>
+    <string name="peripheral_input_section_subtitle">Input switches automatically by default.</string>
     <string name="peripheral_input_switch">Peripheral controls (PC mode)</string>
     <string name="peripheral_input_hint">Use original keyboard, mouse and gamepad controls on next launch. Touch won’t switch modes. Touch aids, floating controls and automatic keyboard pop-ups pause until you switch back. In-game changes require a compatible full pack (not v0.8.1 or the offline pack).</string>
     <string name="welcome_done_title">Ready</string>

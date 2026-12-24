@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -27,6 +28,8 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+
+import org.tukaani.xz.XZInputStream;
 
 /**
  * Performs heavyweight launch preparation away from the Activity main thread.
@@ -49,6 +52,7 @@ public final class GameLaunchPreparationManager {
 	private static final String MONO_PREFIX = ":mono:";
 	private static final String DUAL_RUNTIME_MARKER = "dual.runtime";
 	private static final String MONO_FILES = "mono.files";
+	private static final String PACKED_FILES = "packed.files";
 	private static final String CORECLR_PRIVATE = "coreclr.private";
 	private static final String TEXTURE_CACHE_PREFERENCES_NAME = "sts2_texture_cache";
 	private static final String KEY_TEXTURE_CACHE_PCK_STAMP = "pck_stamp";
@@ -509,7 +513,15 @@ public final class GameLaunchPreparationManager {
 			String[] mono = assets.list("dotnet_mono");
 			if (mono != null) overrides = new HashSet<>(Arrays.asList(mono));
 		}
-		String[] bcl = runtimeBclNames(dual && !coreClr, overrides);
+		String[] loose = assets.list("dotnet_bcl");
+		if (loose == null) throw new IOException("No dotnet_bcl assets found");
+		var packed = new LinkedHashMap<String, PackedAssembly>();
+		List<String> available = new ArrayList<>(Arrays.asList(loose));
+		if (available.contains(PACKED_FILES)) {
+			readPackedIndex(packed, coreClr, available);
+			available.addAll(packed.keySet());
+		}
+		String[] bcl = runtimeBclNames(dual && !coreClr, overrides, available);
 		if (bcl.length == 0) throw new IOException("No runtime BCL assets found");
 		Set<String> protectedBclNames = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
 		Collections.addAll(protectedBclNames, bcl);
@@ -527,7 +539,7 @@ public final class GameLaunchPreparationManager {
 				}
 			}
 			stageSelectedCompatOverlay(manager, enabled, selected == null ? null : selected.overlayPckFile);
-			copyBclAssembliesIfNeeded(destDir, bcl, coreClr, dual, overrides, preferences, manager, enabled, selected == null ? null : selected.dllFile);
+			copyBclAssembliesIfNeeded(destDir, bcl, coreClr, dual, overrides, packed, preferences, manager, enabled, selected == null ? null : selected.dllFile);
 		} finally {
 			FileBrowserSupport.deleteRecursively(work);
 		}
@@ -549,11 +561,38 @@ public final class GameLaunchPreparationManager {
 		Log.i(TAG, "DIAG prepareAssembliesAndOverlay end");
 	}
 
-	private String[] runtimeBclNames(boolean dualMono, Set<String> overrides) throws IOException {
-		String[] shared = assets.list("dotnet_bcl");
-		if (shared == null) throw new IOException("No dotnet_bcl assets found");
-		if (!dualMono) return shared;
-		Set<String> available = new HashSet<>(Arrays.asList(shared));
+	private record PackedAssembly(String group, int size) {}
+
+	private void readPackedIndex(LinkedHashMap<String, PackedAssembly> packed, boolean coreClr,
+			List<String> loose) throws IOException {
+		try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+				assets.open("dotnet_bcl/" + PACKED_FILES), StandardCharsets.UTF_8))) {
+			String line;
+			while ((line = reader.readLine()) != null) {
+				String[] parts = line.split("\t", 3);
+				if (parts.length != 3 || !(parts[0].equals("shared") || parts[0].equals("coreclr") || parts[0].equals("mono"))) {
+					throw new IOException("Invalid runtime index record");
+				}
+				if (parts[0].equals(coreClr ? "mono" : "coreclr")) continue;
+				String name = parts[2];
+				int size = Integer.parseInt(parts[1]);
+				if (size <= 0 || name.contains("/") || name.contains("\\") || name.indexOf(0) >= 0
+						|| !(name.endsWith(".dll") || name.endsWith(".pdb")) || loose.contains(name)
+						|| !isRuntimeAsset(name) || packed.put(name, new PackedAssembly(parts[0], size)) != null) {
+					throw new IOException("Invalid packed assembly: " + name);
+				}
+			}
+		} catch (NumberFormatException e) {
+			throw new IOException("Invalid packed assembly size", e);
+		}
+		if (!packed.containsKey("System.Private.CoreLib.dll") || !packed.containsKey("GodotSharp.dll")) {
+			throw new IOException("Incomplete runtime index");
+		}
+	}
+
+	private String[] runtimeBclNames(boolean dualMono, Set<String> overrides, List<String> shared) throws IOException {
+		if (!dualMono) return shared.toArray(new String[0]);
+		Set<String> available = new HashSet<>(shared);
 		available.addAll(overrides);
 		List<String> names = new ArrayList<>();
 		try (BufferedReader reader = new BufferedReader(new InputStreamReader(
@@ -729,7 +768,8 @@ public final class GameLaunchPreparationManager {
 	}
 
 	private void copyBclAssembliesIfNeeded(File destDir, String[] bcl, boolean coreClr, boolean dual, Set<String> overrides,
-			SharedPreferences preferences, CompatPackManager manager, boolean enabled, File selectedDll) throws IOException {
+			LinkedHashMap<String, PackedAssembly> packed, SharedPreferences preferences, CompatPackManager manager,
+			boolean enabled, File selectedDll) throws IOException {
 		// Keep CoreCLR private assemblies in a sibling TPA directory so they never
 		// overwrite Mono's flat probing files. Runtime mode is transactional: a
 		// preparing marker is durable before old files are removed, so interruption
@@ -772,8 +812,11 @@ public final class GameLaunchPreparationManager {
 		}
 
 		byte[] buffer = new byte[BUFFER_SIZE];
+		if (!packed.isEmpty()) {
+			publishPacked(packed, privateNames, privateDir, destDir, buffer);
+		}
 		for (String name : bcl) {
-			if (!isRuntimeAsset(name)) continue;
+			if (!isRuntimeAsset(name) || packed.containsKey(name)) continue;
 			File directory = privateNames.contains(name) ? privateDir : destDir;
 			try (InputStream inputStream = assets.open(runtimeAssetPath(name, overrides))) {
 				publishStream(inputStream, new File(directory, name), buffer);
@@ -787,13 +830,32 @@ public final class GameLaunchPreparationManager {
 		Log.i(TAG, "DIAG copyBclAssemblies copied_bcl_assets count=" + bcl.length + " stamp=" + stamp + " dest=" + describeFile(destDir));
 	}
 
+	// Stream only the selected VM and common files. Read through the XZ footer
+	// before the caller can commit the cache stamp, even on the last assembly.
+	private void publishPacked(LinkedHashMap<String, PackedAssembly> packed, Set<String> privateNames,
+			File privateDir, File destDir, byte[] buffer) throws IOException {
+		for (String group : new String[] {"shared", "coreclr", "mono"}) {
+			if (packed.values().stream().noneMatch(entry -> group.equals(entry.group()))) continue;
+			try (InputStream asset = assets.open(group + ".xz");
+					XZInputStream input = new XZInputStream(new BufferedInputStream(asset, BUFFER_SIZE), 16 * 1024)) {
+				for (var item : packed.entrySet()) {
+					if (!group.equals(item.getValue().group())) continue;
+					String name = item.getKey();
+					File dir = privateNames.contains(name) ? privateDir : destDir;
+					publishStream(input, new File(dir, name), buffer, false, item.getValue().size());
+				}
+				if (input.read() != -1) throw new IOException("Extra runtime bytes: " + group);
+			}
+		}
+	}
+
 	private static boolean isRuntimeAsset(String name) {
 		return !CompatPackManager.ENTRY_DLL.equals(name) && !"MonoMod.Utils.dll".equals(name) && !isRuntimeMetadata(name);
 	}
 
 	private static boolean isRuntimeMetadata(String name) {
 		return AndroidRuntimeEnvironment.CORECLR_MARKER.equals(name) || DUAL_RUNTIME_MARKER.equals(name)
-			|| CORECLR_PRIVATE.equals(name) || MONO_FILES.equals(name);
+			|| CORECLR_PRIVATE.equals(name) || MONO_FILES.equals(name) || PACKED_FILES.equals(name);
 	}
 
 	private void syncMonoModUtils(File destDir, String assetName) throws IOException {
@@ -1109,9 +1171,13 @@ public final class GameLaunchPreparationManager {
 	}
 
 	private void publishStream(InputStream input, File dest, byte[] buffer, boolean adapt) throws IOException {
+		publishStream(input, dest, buffer, adapt, -1);
+	}
+
+	private void publishStream(InputStream input, File dest, byte[] buffer, boolean adapt, int length) throws IOException {
 		File temp = File.createTempFile("publish-", ".tmp", dest.getParentFile());
 		try {
-			writeStream(input, temp, buffer);
+			writeStream(input, temp, buffer, length);
 			if (adapt && CoreClrGameImage.prepare(temp, buffer)) {
 				Log.i(TAG, "CoreCLR ARM64 IL publish: " + dest.getName());
 			}
@@ -1122,10 +1188,19 @@ public final class GameLaunchPreparationManager {
 	}
 
 	private void writeStream(InputStream inputStream, File temp, byte[] buffer) throws IOException {
-		try (OutputStream outputStream = new FileOutputStream(temp)) {
-			int read;
-			while ((read = inputStream.read(buffer)) != -1) {
-				outputStream.write(buffer, 0, read);
+		writeStream(inputStream, temp, buffer, -1);
+	}
+
+	private void writeStream(InputStream input, File temp, byte[] buffer, int remaining) throws IOException {
+		try (OutputStream out = new FileOutputStream(temp)) {
+			while (remaining != 0) {
+				int count = input.read(buffer, 0, remaining < 0 ? buffer.length : Math.min(buffer.length, remaining));
+				if (count < 0) {
+					if (remaining > 0) throw new IOException("Truncated runtime assembly");
+					break;
+				}
+				out.write(buffer, 0, count);
+				if (remaining > 0) remaining -= count;
 			}
 		}
 	}

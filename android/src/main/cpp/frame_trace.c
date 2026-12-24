@@ -8,7 +8,7 @@
 // record scopes, and a stop on another thread immediately invalidates them.
 enum { MAX_PHASES = 40, MAX_DEPTH = 32, PHASE_LENGTH = 64, DETAIL_LENGTH = 192 };
 // PerformanceRecorder.MemoryProbe: counters, followed by packed pause records.
-enum { COUNTERS = 8, MAX_GC = 8, GC_WIDTH = 7, REASON_BYTES = 64 };
+enum { COUNTERS = 10, MAX_GC = 8, GC_WIDTH = 7, REASON_BYTES = 64 };
 
 typedef struct {
     uint16_t phase[PHASE_LENGTH], detail[DETAIL_LENGTH];
@@ -68,6 +68,7 @@ static void begin_frame(uint64_t epoch) {
     trace.draws = 0;
     trace.counters[0] = -1;
     trace.counters[4] = -1;
+    trace.counters[8] = trace.counters[9] = -1;
     trace.gc_count = 0;
     trace.epoch = epoch;
     trace.open = true;
@@ -122,6 +123,14 @@ __attribute__((visibility("default"))) void sts2_trace_coreclr_v1(int64_t jit_ns
     trace.counters[5] = methods;
     trace.counters[6] = pause_ns;
     trace.counters[7] = gen2;
+}
+
+// Independent of the slow-frame threshold: the visible and input-ready markers
+// can coincide or land on different draws. Neither is a CPU phase.
+__attribute__((visibility("default"))) void sts2_trace_selection_v1(int64_t visible_us, int64_t interactive_us) {
+    if (!sts2_trace_active_v1()) return;
+    if (visible_us >= 0) trace.counters[8] = visible_us;
+    if (interactive_us >= 0) trace.counters[9] = interactive_us;
 }
 
 // Mono calls after restart_world, before ending the existing mono.gc_* scope.

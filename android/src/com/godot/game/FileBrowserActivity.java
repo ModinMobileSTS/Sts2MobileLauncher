@@ -58,6 +58,9 @@ import java.util.Locale;
 
 public class FileBrowserActivity extends AppCompatActivity {
 	public static final String EXTRA_INITIAL_PATH = "com.godot.game.extra.FILE_BROWSER_INITIAL_PATH";
+	private static final String EXTRA_SELECTION = "com.godot.game.extra.FILE_BROWSER_SELECTION";
+	private File pendingSelection;
+	private File returnDirectory;
 
 	private static final int REQUEST_IMPORT_DOCUMENTS = 3001;
 	private static final int REQUEST_IMPORT_TREE = 3002;
@@ -142,6 +145,12 @@ public class FileBrowserActivity extends AppCompatActivity {
 
         rootDirectory = getFilesDir();
         currentDirectory = resolveInitialDirectory(getIntent() == null ? null : getIntent().getStringExtra(EXTRA_INITIAL_PATH));
+        String selected = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_SELECTION);
+        if (selected != null) {
+            returnDirectory = currentDirectory;
+            pendingSelection = new File(selected);
+            showHiddenFiles = pendingSelection.getName().startsWith(".");
+        }
         FileBrowserSupport.ensureDirectory(rootDirectory);
         if (savedInstanceState != null) {
             String editedPath = savedInstanceState.getString(STATE_EXTERNAL_EDIT);
@@ -173,6 +182,10 @@ public class FileBrowserActivity extends AppCompatActivity {
 			intent.putExtra(EXTRA_INITIAL_PATH, initialDirectory.getAbsolutePath());
 		}
 		return intent;
+	}
+
+	static Intent selectIntent(android.content.Context context, File entry) {
+		return createIntent(context, entry.getParentFile()).putExtra(EXTRA_SELECTION, entry.getAbsolutePath());
 	}
 
 	private File resolveInitialDirectory(String initialPath) {
@@ -260,7 +273,7 @@ public class FileBrowserActivity extends AppCompatActivity {
         if (selectAllMenuItem != null) {
             selectAllMenuItem.setIcon(MaterialSymbols.drawable(this, "select_all", getColor(R.color.sts2_crash_on_surface), 24));
         }
-        updateSelectionChrome();
+        // onPrepareOptionsMenu applies the current selection. Updating chrome here invalidates this menu again.
         return true;
     }
 
@@ -439,7 +452,7 @@ public class FileBrowserActivity extends AppCompatActivity {
             }
             return;
         }
-        if (!isRootDirectory(currentDirectory)) {
+        if (!currentDirectory.equals(returnDirectory) && !isRootDirectory(currentDirectory)) {
             File parent = currentDirectory.getParentFile();
             if (parent != null && FileBrowserSupport.isSameOrDescendant(parent, rootDirectory)) {
                 navigateToDirectory(parent);
@@ -518,6 +531,17 @@ public class FileBrowserActivity extends AppCompatActivity {
         allEntries.addAll(refreshedEntries);
         sortEntries();
         applyFilter(filterQuery);
+        if (pendingSelection != null) {
+            File target = pendingSelection;
+            pendingSelection = null;
+            for (int i = 0; i < entries.size(); i++) {
+                if (target.equals(entries.get(i).file)) {
+                    startSelection(i);
+                    recyclerView.scrollToPosition(i);
+                    break;
+                }
+            }
+        }
         updateBreadcrumbs();
         updateClipboardBanner();
         supportInvalidateOptionsMenu();

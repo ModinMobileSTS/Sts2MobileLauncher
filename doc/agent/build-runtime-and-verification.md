@@ -8,7 +8,7 @@
 
 - AGP `8.6.1` / Gradle wrapper `8.13` / Kotlin `2.1.20` / Java `17`
 - compileSdk & targetSdk `35` / minSdk `24` / buildTools `35.0.0` / NDK `28.1.13356709` / CMake `3.22.1`（`libworkshop_zstd.so`、`libsts2_steam.so`、`libsts2_frame_trace.so` JNI）
-- DEX 打包：`useLegacyPackaging = false`（APK 内不压缩直接映射）
+- DEX 打包：`useLegacyPackaging = true`（APK 内压缩）。release 开启 R8 与资源裁剪，`android/runtime.pro` 保留 Godot、FMOD、托管桥、TLS、归档和 JavaSteam 反射入口；改动需检查签名验证、运行时切换、Steam 登录/云、MOD 和 JNI 回调。
 - Steam 子模块：`android/steam-protocol`、`android/steam-content`（JavaSteam `1.6.0`、OkHttp `5.3.2`、protobuf `4.31.1`、AndroidX Security Crypto、Android Prefab zstd、XZ）
 - flavor `mono` / 默认 build type `release`（`assembleMonoRelease`）/ ABI `arm64-v8a`
 - `applicationId`：`com.megacrit.sts2re` / `versionName`：`v0.1.15` / `versionCode`：`117`
@@ -51,8 +51,11 @@
 6. **[双运行时](../build/building-and-packaging.md#coreclr)**：`dual` 和 `coreclr` 只用 ARM64 release 和配套兼容包。`coreclr.patch` 接在完整主线补丁之后，`out/dual-godot` 独立验配方；`dual` 还要 `out/mono`。单进程只按 `STS2_MANAGED_RUNTIME` 加载一套 VM，只有 Mono 注册预加载/终结线程钩子，Mono 原生 PAL 别名保留 SONAME 并在 P/Invoke 前预载。两版 TLS JNI 的构造签名和证书校验回调不同，均需保留。共用 `dotnet_bcl`，`dotnet_mono` 只存差异，`mono.files` 定义 Mono 的完整视图。切换前持久失效旧缓存，新增 CoreCLR BCL 在同级 `publish/coreclr`。打包只清理最终 package 任务，保留编译缓存；核对双集合散列、原生库及签名。回归：`LaunchProfileRuntimePersistenceTest`、`LaunchProfileEditorRuntimeUiTest`、`CompatPackBundledDowngradeProtectionTest`、`CompatLaunchReadinessTest`、`AndroidRuntimeEnvironmentTest`、`PerformanceRecordingSettingsTest`、`test-frame-trace.c` 和 `DOTNET_BIN=/path/to/dotnet11 port-mod/tools/test-coreclr-harmony.sh`。Linux 宿主不能代替 Android ARM64 真机。
 
    - Android 原生库目录不属于 Godot 的文件存储作用域。CoreCLR/JIT 必须使用本次安装的 `ApplicationInfo.nativeLibraryDir`，通过系统加载器校验，禁止 `FileAccess::exists()` 预判原生库或从可写 publish 目录加载。初始化失败时 `Main::setup2` 必须在资源加载前返回，JNI 不得推进启动帧或清理尚未创建的主循环。
+   - `CoreClrAndroid` 对锁定的 prerelease.4 保留 `PlatformTriple.TryDisableInlining`、`Compile`、`GetNativeMethodBody` 的 `MethodBase` 单参数重载，转发到真实双参数方法的默认 handle；不要伪造内联保护成功或替换新版后端。用 .NET 11 的 `test-coreclr-harmony.sh` 验证精确反射绑定、先编译再打补丁、JIT 事件和入口地址。
 
 ## 4. APK 打包与本体重导出关键红线
+
+- CoreCLR / dual：`pack_runtime.py` 只生成构建目录中的资产视图；共用、CoreCLR 和 Mono 分组 XZ，APK 中不得二次压缩。`MonoMod.Utils.dll` 与 `STS2Mobile.dll` 必须独立以支持热启动修复。命中缓存只读索引、不解压；缓存失效只顺序释放所选组，校验末尾后才能提交缓存标志。`verify-libs.py` 用实际解压内容核对原始运行时 SHA。回归 `CompatPackBundledDowngradeProtectionTest`、`CompatLaunchReadinessTest`。
 
 - **导入版 APK**：`tools/package/build_importer_apk.sh` → 依次执行 `sync-runtime-from-references.sh` → `build-port-mod.sh` → `stage-bundled-compat-artifacts.sh`（默认验签内置官方 ZIP + offline bootstrap）→ `assembleMonoRelease` → 签名与证书连续性校验 → 输出 `android/build/outputs/apk/mono/release/sts2-re.apk` 与稳定副本 `dist/sts2-re-importer.apk`。
 - **直装版 APK**：`tools/package/build_direct_apk.sh "/path/to/SlayTheSpire2.zip"` → 临时复制到 `android/assets/payload/SlayTheSpire2.zip`（带 trap 清理，不提交），启动器按内置 zip SHA-256 判断首装或升级自动解压到 payload store → 输出 `dist/sts2-re-direct.apk`。
@@ -120,6 +123,8 @@ adb shell run-as com.megacrit.sts2re cat files/launcher/selected_instance.json
 自动化调试脚本会通过 `run-as` 写 `<files>/automation/token.txt` 并推文件到 `files/automation/inbox/<run_id>/`，结果拉回到 ignored 的 `.agent/debug/runs/<run_id>/`。`--preload` 支持 `aggressive`/`tree_warmup`/`vfx_full_tree`/`animation_full`，需最高明细日志时传 `--settings-json '{"preload_debug_enabled":true}'`。
 
 ### 真机无人值守基准
+
+- 专用测试机可在本地登记 `android.autoplay.sync_compat_serial`。只允许精确匹配的 `autoplay.py run` 在双隔离选定后逐局导入 APK 自带的同名 full family；不可借场景文件开启、顺带重绑 target 或削弱启动器自动安装防降级。导入保留，临时 ZIP 随事务清除；核对已安装 ZIP SHA 和实际发布的 DLL、PCK，不能只看版本名或 MOD 勾选。
 
 - [整局工具](../build/adb-automation-debugging.md#autoplay) 使用普通 importer、专用双隔离配置和独立普通 MOD；保留 `benchmark-gameplay.sh` 的 `.perf` 双战基准隔离限制。不能以启动 Activity 成功替代局内握手、动作进展、终态和录制完整性。`run` 在选择 profile **之前**应用设置：先单独选中，再带 `require_isolated_profile` 配置和启动。`performance_recording` 只改设备偏好，不是存档字段或 `--mode perf`。
 - 断线/异常恢复必须校验事务归属，保留应用私有目录中的存档原件，不能清除应用数据或解锁安全锁屏。结束时先切后台，等 `paused` 尾标，不把 `rotated` 当整局结束；长局边跑边拉取，不能假定设备上还留有全部分段。实显与 swap/step 必须分开统计。

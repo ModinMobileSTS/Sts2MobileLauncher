@@ -7,9 +7,16 @@ import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
 
 /** Latest live runtime logs; archives are deliberately not candidates. Call off the UI thread. */
 public final class RuntimeLogFiles {
+    static final String GODOT_LOG = "godot.log";
+    static final String STS2_LOG = "sts2.log";
+
+    static boolean isLiveName(String name) {
+        return GODOT_LOG.equals(name) || STS2_LOG.equals(name);
+    }
     private RuntimeLogFiles() {
     }
 
@@ -25,19 +32,24 @@ public final class RuntimeLogFiles {
     }
 
     public static List<File> selectLatest(List<File> candidates) {
-        File godot = null;
-        File sts2 = null;
-        for (File file : candidates) {
-            if (file == null || !file.isFile()) {
+        return selectLatest(candidates, Function.identity());
+    }
+
+    static <T> List<T> selectLatest(List<T> candidates, Function<T, File> fileOf) {
+        T godot = null;
+        T sts2 = null;
+        for (T candidate : candidates) {
+            File file = fileOf.apply(candidate);
+            if (file == null || !isLiveName(file.getName()) || !file.isFile()) {
                 continue;
             }
-            if ("godot.log".equals(file.getName()) && newer(file, godot)) {
-                godot = file;
-            } else if ("sts2.log".equals(file.getName()) && newer(file, sts2)) {
-                sts2 = file;
+            if (GODOT_LOG.equals(file.getName())) {
+                if (godot == null || newer(file, fileOf.apply(godot))) godot = candidate;
+            } else if (sts2 == null || newer(file, fileOf.apply(sts2))) {
+                sts2 = candidate;
             }
         }
-        List<File> latest = new ArrayList<>(2);
+        List<T> latest = new ArrayList<>(2);
         if (godot != null) {
             latest.add(godot);
         }
@@ -48,9 +60,6 @@ public final class RuntimeLogFiles {
     }
 
     private static boolean newer(File candidate, File previous) {
-        if (previous == null) {
-            return true;
-        }
         long candidateTime = candidate.lastModified();
         long previousTime = previous.lastModified();
         return candidateTime > previousTime || (candidateTime == previousTime
@@ -78,7 +87,7 @@ public final class RuntimeLogFiles {
                         if (child.getAbsoluteFile().equals(child.getCanonicalFile())) {
                             pending.addLast(child);
                         }
-                    } else if (("godot.log".equals(child.getName()) || "sts2.log".equals(child.getName()))
+                    } else if (isLiveName(child.getName())
                             && child.isFile() && child.getAbsoluteFile().equals(child.getCanonicalFile())) {
                         candidates.add(child);
                     }

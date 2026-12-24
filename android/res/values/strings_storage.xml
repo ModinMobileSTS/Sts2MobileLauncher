@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="storage_title">Manage storage</string>
+    <string name="storage_scanning">Calculating file sizes…</string>
+    <string name="storage_cleaning">Cleaning up…</string>
+    <string name="storage_used">Game and launcher data</string>
+    <string name="storage_free">%1$s free of %2$s on this device</string>
+    <string name="storage_scope">Includes files and cache across all profiles, not the APK. Sizes are based on file lengths.</string>
+    <string name="storage_incomplete">Some items could not be read. Totals may be lower than actual usage.</string>
+    <string name="storage_breakdown">By category</string>
+    <string name="storage_map">Space map</string>
+    <string name="storage_explore">Explore space map</string>
+    <string name="storage_review">Review cleanup · %1$s</string>
+    <string name="storage_nothing">No disposable files found</string>
+    <string name="storage_clean">Clean up</string>
+    <string name="storage_confirm">Permanently delete selected files? Live logs, downloads, mods and saves are excluded.</string>
+    <string name="storage_cache_choice">Workshop listings, plus shared copies and temporary previews older than 24 hours · %1$s</string>
+    <string name="storage_log_choice">Archived Godot and STS2 logs · %1$s</string>
+    <string name="storage_removed">Deleted %1$s</string>
+    <string name="storage_skipped">Deleted %1$s. Skipped changed or unavailable files.</string>
+    <string name="storage_map_hint">Larger blocks take more space. Tap a block or row to inspect it.</string>
+    <string name="storage_empty">No files in this location</string>
+    <string name="storage_manage">Manage in File Browser</string>
+    <string name="storage_manage_hint">Manual changes can break game data. Uninstall mods from Mods and remove game versions from the version manager.</string>
+    <string name="storage_readonly">Cache is read-only here. Use cleanup on the overview to remove disposable files.</string>
+    <string name="storage_game">Game versions</string>
+    <string name="storage_imported">Imported mods</string>
+    <string name="storage_workshop">Workshop mods</string>
+    <string name="storage_saves">Game saves and settings</string>
+    <string name="storage_snapshots">Local save snapshots</string>
+    <string name="storage_cloud">Cloud sync data and backups</string>
+    <string name="storage_compat">Compatibility packs</string>
+    <string name="storage_downloads">Downloads and partial files</string>
+    <string name="storage_logs">Logs</string>
+    <string name="storage_recordings">Performance recordings</string>
+    <string name="storage_runtime">Game runtime</string>
+    <string name="storage_shaders">Graphics caches</string>
+    <string name="storage_cache">App cache</string>
+    <string name="storage_other">Other files</string>
+</resources>

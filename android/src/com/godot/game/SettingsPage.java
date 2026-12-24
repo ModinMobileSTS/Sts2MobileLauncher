@@ -1,6 +1,7 @@
 package com.godot.game;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -621,19 +622,28 @@ public final class SettingsPage {
 
 	private void buildInputSettings(LinearLayout root, JSONObject settings) {
 		boolean peripheral = ExtraSettingsRepository.isPeripheralInput(settings);
-		MaterialSwitch mode = addSwitchRow(root, R.drawable.ic_gamepad_24, R.string.peripheral_input_switch,
-			R.string.peripheral_input_hint, peripheral);
 		View presets = buildInputPresetCard(settings);
 		LinearLayout touchOptions = ExtraSettingsUi.vertical(context);
-		addResponsiveCards(root, presets, buildInputDetailsCard(settings, touchOptions));
+		View details = buildInputDetailsCard(settings, touchOptions);
 		setTouchOptionsEnabled(presets, !peripheral);
 		setTouchOptionsEnabled(touchOptions, !peripheral);
-		bindSwitch(mode, checked -> {
+		View peripheralCard = buildPeripheralInputCard(peripheral, checked -> {
 			repository.saveSetting(json -> json.put(ExtraSettingsRepository.KEY_INPUT_MODE,
 				checked ? ExtraSettingsRepository.INPUT_MODE_PERIPHERAL : ExtraSettingsRepository.INPUT_MODE_AUTO));
 			setTouchOptionsEnabled(presets, !checked);
 			setTouchOptionsEnabled(touchOptions, !checked);
 		});
+		addResponsiveCards(root, presets, details, peripheralCard);
+	}
+
+	private View buildPeripheralInputCard(boolean peripheral, BoolSettingOperation onChange) {
+		MaterialCardView card = ExtraSettingsUi.card(context);
+		LinearLayout content = ExtraSettingsUi.cardContent(context, card);
+		content.addView(ExtraSettingsUi.iconTitleRow(context, R.drawable.ic_ms_keyboard_24,
+			R.string.peripheral_input_section_title, R.string.peripheral_input_section_subtitle, null));
+		addSwitchRow(content, R.drawable.ic_gamepad_24, R.string.peripheral_input_switch,
+			R.string.peripheral_input_hint, peripheral, onChange);
+		return card;
 	}
 
 	private static void setTouchOptionsEnabled(View group, boolean enabled) {
@@ -698,6 +708,9 @@ public final class SettingsPage {
 		MaterialCardView card = ExtraSettingsUi.card(context);
 		LinearLayout content = ExtraSettingsUi.cardContent(context, card);
 		content.addView(ExtraSettingsUi.iconTitleRow(context, R.drawable.ic_dashboard_24, R.string.settings_system_title, R.string.settings_system_subtitle, null));
+		MaterialButton storage = ExtraSettingsUi.tonalButton(context, R.string.storage_title, R.drawable.ic_layers_24);
+		storage.setOnClickListener(v -> context.startActivity(new Intent(context, StorageActivity.class)));
+		ExtraSettingsUi.addSmallSpacing(content, storage);
 		addSpinnerRow(content, R.drawable.ic_rocket_launch_24, R.string.launcher_startup_behavior_title, buildLauncherStartupBehaviorLabels(), findStringIndex(LAUNCHER_STARTUP_VALUES, ExtraSettingsPreferences.getLauncherStartupBehavior(context)), position -> ExtraSettingsPreferences.setLauncherStartupBehavior(context, LAUNCHER_STARTUP_VALUES[position]));
 		addSpinnerRow(content, R.drawable.ic_speed_24, R.string.performance_overlay_title, Arrays.asList(
 			context.getString(R.string.performance_overlay_off),

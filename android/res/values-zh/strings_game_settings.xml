@@ -4,6 +4,17 @@
     <string name="game_settings_header">附加设置</string>
     <string name="game_settings_hint">这里的修改会在完全重启游戏后生效。</string>
     <string name="launch_game">启动游戏</string>
+    <string name="native_loading_title">正在启动 STS2</string>
+    <string name="native_loading_starting">正在启动运行环境…</string>
+    <string name="native_loading_verifying">正在校验启动文件…</string>
+    <string name="native_loading_configuring">正在配置运行环境…</string>
+    <string name="native_loading_renderer">正在配置渲染器…</string>
+    <string name="native_loading_audio">正在初始化音频…</string>
+    <string name="native_loading_engine">正在启动游戏引擎…</string>
+    <string name="native_loading_surface">正在初始化 Godot 图形环境…</string>
+    <string name="native_loading_scene">正在初始化游戏场景…</string>
+    <string name="native_loading_ready">准备就绪</string>
+    <string name="native_loading_elapsed">已用时间</string>
     <string name="shortcut_launch_game_short">启动游戏</string>
     <string name="shortcut_launch_game_long">启动游戏</string>
     <string name="shortcut_open_settings_short">附加设置</string>
@@ -725,6 +736,8 @@
     <string name="operation_preset_touch_desc">确认 · 文本 · 预览</string>
     <string name="operation_preset_original">原版操作</string>
     <string name="operation_preset_original_desc">关闭三项触控辅助</string>
+    <string name="peripheral_input_section_title">键鼠与手柄</string>
+    <string name="peripheral_input_section_subtitle">默认在触屏和外设之间自动切换。</string>
     <string name="peripheral_input_switch">外设操作（PC 模式）</string>
     <string name="peripheral_input_hint">下次启动使用原版键鼠和手柄操作，触屏不再切回触控模式。暂停触控辅助、悬浮键鼠和键盘自动弹出，关闭后恢复原设置。游戏内需支持此模式的完整兼容包，v0.8.1 及离线包不支持。</string>
     <string name="welcome_done_title">准备就绪</string>

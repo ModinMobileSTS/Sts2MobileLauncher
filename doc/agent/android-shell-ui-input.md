@@ -53,11 +53,13 @@
   - `SettingsPage`：顶部“画面 / 操作 / 存档 / 系统”分段切换，下拉改为 BottomSheet 单选；首次/默认推荐图形设置为 OpenGL ES、`msaa=0`、`vsync=off`、`android_screen_rotation_mode=user_landscape`（`android_flip_screen_180` 仅兼容同步）；新建配置在支持高刷（> 60 Hz）的设备默认 `fps_limit=120`，否则 `60`。系统分区默认开启 `android_low_level_optimization_enabled` 及其四个细项（`gles`/`combat_code`/`vfx`/`learning`），并提供默认关闭的独立「降低战斗渲染分辨率」开关与比例选择（`android_combat_render_scale_enabled=false`、`android_combat_render_scale_percent=80`）、默认关闭的设备偏好「性能记录」（`sts2_extra_settings.android_performance_recording_enabled`，不写入存档）。
   - `ModsPage`：MOD 总开关、搜索框、横向滚动 Chip（Nexus 入口当前隐藏）、折叠卡片与本地备注显示名（只用于 UI）、自动依赖/版本/文件与平面 `mod_list` 顺序告警（可一键按 `ModManager.SortModList` 重写）、纯展示分组（仅存 `sts2_mod_profiles`，不移动真实文件、不参与加载顺序，旧 `.sts2_mod_group` 仅兼容读取）。
   - **MOD 搜索快照性能护栏**：搜索快照包含归一化搜索文本、manifest mtime、展示分组与保存顺序 rank；**禁止**每次输入重算依赖告警、读文件时间或扫描分组目录；拖拽同步内存顺序/分组并失效旧扫描。
+- **设置 → 系统 → 存储空间管理**：`StorageActivity` 后台只读扫描 `files` 和 `cache`，跳过链接。按全局/隔离 MOD 安装归属与工坊索引分类，不按目录名猜来源，不触发事务恢复或索引迁移。空间图与列表同层同序，仅 `files` 条目能跳转文件管理预选。快捷清理严格限定可重建的工坊首页、旧分享/临时预览和单独勾选的归档日志，删除前复核路径、长度和修改时间，不递归删除缓存目录。回归：`StorageUsageTest`、`StorageCleanupTest`、`StorageTreemapTest`、`StorageActivityTest`、`FileBrowserSelectionTest`。
 - **文件浏览器与日志查看器（`FileBrowserActivity` / `LogViewerActivity` / `LogFileViewerActivity`）**：
   - 独立 `Theme.Sts2Tools`（选择态标题固定白色）；文件页关闭选择态须取消底栏动画并立即移除。
   - 日志列表多选仅分享/导出，“一键打包最新”经 `RuntimeLogFiles` 选每类最新 live `godot.log`/`sts2.log`（不含归档）；详情页未选时复制全部/分享/导出/所在位置，按行号选择后改为复制/分享片段/上下各扩 20 行，菜单提供搜索和 LLM 分析。
   - `LogViewportCanvas` 在 `HorizontalScrollView` 无限宽探测下守住换行宽度，关换行允横向滚动；双指按每帧合并 typography payload 连续调 10–30sp 并保持阅读锚点/选择/搜索状态。
-  - **后台日志扫描**：无排序迭代遍历（优先已知日志目录但不缩小发现范围），首条立即发布，后续按批次最多每 150ms 合并刷新 UI；未发现任何日志时居中显示加载动画，发现任意日志后切为顶栏下 4dp 横向不确定进度条（筛选暂时隐藏全部条目也不能退回居中加载态），完成/失败隐藏全部指示器。最新 live 选择不得在主线程重查全部候选；销毁取消扫描与未投递批次。回归：`FileBrowserSelectionTest`、`LogViewportCanvasTest`、`LogFileScannerTest`、`RuntimeLogFilesTest`。
+  - **后台日志扫描**：先探测两处存储的全局和配置 live 日志，再无排序迭代遍历（不得缩小发现范围或跟随链接），首批立即发布，后续最多每 150ms 合并刷新 UI；未发现任何日志时居中显示加载动画，发现任意日志后切为顶栏下 4dp 横向不确定进度条（筛选暂时隐藏全部条目也不能退回居中加载态），完成/失败隐藏全部指示器。销毁取消扫描与未投递批次。
+  - **扫描中操作**：按批次在后台更新最新 live 候选，不等待全树完成，不在主线程重查文件。手选跟随带存储根的路径，列表重排/扫描结束不得退出多选；显式全选跟随当前筛选的新增结果，手动勾选停止追加，分享/导出固定点击时的清单。回归：`LogViewerActivityTest`、`LogFileScannerTest`、`RuntimeLogFilesTest`、`FileBrowserSelectionTest`、`LogViewportCanvasTest`。
   - **性能分析器**：默认打开性能记录走 `FileBrowserActivity.openEntry` → 私有只读 `PerformanceAnalyzerActivity`，外部打开、普通 JSONL 和分享路径互不替代。后台按段统计，不把全部帧 JSON 留在内存；下钻仅重读所选批次。无有效间隔时墙钟耗时仅用于峰值/慢帧判定；`visible` 按批内状态区间筛选，不靠遮罩猜测。回归：`PerformanceReportTest`、`PerformanceTimelineTest`、`PerformanceAnalyzerActivityTest`、`FileBrowserSelectionTest`。
 - **内置文本编辑器（`TextEditorActivity`）**：
   - 基于 Sora Editor 核心，按扩展名增量高亮，未知文本可手动切换语法；保持 4 MiB 上限、严格 UTF-8、原 BOM/换行符与 MOD 清单缓存失效。

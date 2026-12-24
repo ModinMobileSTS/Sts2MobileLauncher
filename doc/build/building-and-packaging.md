@@ -230,11 +230,15 @@ tools/package/build_importer_apk.sh
 
 安装前退出游戏、备份存档。可直接同签名覆盖，**不要清数据或卸载**。新配置与未指定运行时的旧配置均使用 CoreCLR。若游戏或 MOD 不兼容，在「版本管理 → 启动配置 → 编辑」选择 Mono 9，下次启动游戏生效。每个配置独立记录，切换只重建运行缓存，不复制 PCK 或修改存档。CoreCLR 使用全局化不变模式，区域格式可能与原版不同。
 
+双运行时与 CoreCLR 构建使用 Python 3.11+ 的 `lzma` 模块压缩托管文件，不裁剪 .NET API。首次启动、升级或切换运行时需要解压选定环境，可能比普通启动耗时更长；缓存有效时不会重复解压。无需联网补下载运行时。
+
 支持双运行时的官方包沿用原有签名和匹配规则。选择旧版标准兼容包时，CoreCLR 使用 APK 中同 target 的适配变体，不覆盖用户已安装的包；第三方自定义兼容包需自行确认运行时支持。`coreclr` 单运行时仍可用于隔离诊断，使用同一双宿主引擎，不装 Mono。两个打包脚本只重建最终 APK，不清空其他 Gradle 编译缓存。
 
 日志 `Android CoreCLR: GodotSharp initialized, compat=true` 表示已完成宿主及兼容入口调用，不代表每个 MOD 已通过验证。建议使用相同配置和存档对照首战、选牌、切后台、保存后重进。打开「性能记录」时，`coreclr_samples` 与 `samples` 按行对齐：渲染线程累计 JIT 纳秒、累计编译方法数、进程累计 GC 暂停纳秒、Gen2 次数。只对连续有效样本取差，不把采样区间的累计差当作原生独占阶段；缺行不代表零耗时。Mono 专属代码预热、SGen 参数、暂停事件和终结线程优化不适用。
 
-CoreCLR 会校验程序集的 CPU 类型。对仅含 IL、标记为 x64 的 `sts2.dll` 和 `Steamworks.NET.dll`，只在启动缓存副本中适配 ARM64 标记，不更改导入本体或 MOD；覆盖装回 Mono 时自动重建原始副本。
+CoreCLR 会校验程序集的 CPU 类型。对仅含 IL、标记为 x64 的 `sts2.dll` 和 `Steamworks.NET.dll`，只在启动缓存副本中适配 ARM64 标记；切回 Mono 时自动重建原始副本。
+
+新版 APK 保留 MonoMod 的旧版单参数接口，供 RitsuLib 等 MOD 使用。配套完整兼容包在 CoreCLR 下按需为当前 MOD 目录中符合条件的无签名 x64 纯 IL DLL 生成 ARM64 缓存副本，包括按路径加载的依赖。不会改写安装目录、清单、PCK 或导出内容；更新后无需手动清缓存，Mono 直接使用原件。原生 Windows 库、混合模式、已签名或带预编译机器码的 DLL 不转换。
 
 若启动即退出，请导出实例的 `godot.log` 和启动器 `sts2.log`。按 `nativeLibraryDir`、`libclrjit.so`、`coreclr_initialize rc=`、`GodotSharp initialized` 查找最后成功的阶段。原生库加载失败不需要重新导入游戏，也不需要额外授予文件管理权限。
 

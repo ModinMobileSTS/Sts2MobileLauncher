@@ -55,6 +55,7 @@ cp local.properties.example local.properties
 | --- | --- | --- |
 | `android.gradle.task` | `assembleMonoRelease` | package 脚本执行的 Gradle task。 |
 | `android.apk.output` | `android/build/outputs/apk/mono/release/sts2-re.apk` | Gradle APK 输出路径。 |
+| `android.autoplay.sync_compat_serial` | 空 | 仅填写允许[自动游玩](adb-automation-debugging.md#autoplay)每局覆盖共享 full 兼容包的专用测试机序列号。`STS2_AUTOPLAY_SYNC_COMPAT_SERIAL` 优先。 |
 | `android.importer.dist` | `dist/sts2-re-importer.apk` | 导入版稳定副本；若已有旧 APK 则先检查签名证书一致。只发布 v1/v2/v3 APK，清除残留 `.idsig`。 |
 | `android.direct.dist` | `dist/sts2-re-direct.apk` | 直装版稳定副本；若已有旧 APK 则先检查签名证书一致。只发布 v1/v2/v3 APK，清除残留 `.idsig`。 |
 | `android.release_keystore_*` | debug keystore 兼容默认值 | 本地签名 fallback；更建议把密码类值放到 `.env` 或 CI secrets。 |

@@ -68,7 +68,7 @@ public final class LogFileScanner {
         try {
             scan(consumer, () -> {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
-            }, roots);
+            }, true, roots);
         } catch (InterruptedIOException ignored) {
             // The viewer cancels by interrupting its worker. Leave the flag set.
         }
@@ -77,21 +77,42 @@ public final class LogFileScanner {
     /** A fresh, metadata-only traversal with stable, storage-qualified archive paths. */
     public static List<Entry> discover(File internal, File external, Checkpoint checkpoint) throws InterruptedIOException {
         List<Entry> entries = new ArrayList<>();
-        scan(entries::addAll, checkpoint, new Root(internal, "internal", "internal"),
+        scan(entries::addAll, checkpoint, false, new Root(internal, "internal", "internal"),
                 new Root(external, "external", "external"));
         return entries;
     }
 
-    private static void scan(BatchConsumer consumer, Checkpoint checkpoint, Root... roots) throws InterruptedIOException {
+    private static void scan(BatchConsumer consumer, Checkpoint checkpoint, boolean prioritizeLive, Root... roots)
+            throws InterruptedIOException {
         Scan scan = new Scan(consumer, checkpoint);
-        for (Root root : roots) {
+        String[] canonicalRoots = new String[roots.length];
+        for (int i = 0; i < roots.length; i++) {
             checkpoint.check();
-            if (root != null && root.directory != null && root.directory.isDirectory()) {
-                scan.collect(root);
+            Root root = roots[i];
+            if (root == null || root.directory == null || !root.directory.isDirectory()) continue;
+            canonicalRoots[i] = verifiedRoot(root.directory);
+            if (prioritizeLive && canonicalRoots[i] != null) {
+                scan.collectLiveLogs(root, canonicalRoots[i]);
             }
+        }
+        // Publish both stores' normal runtime locations together, before walking unrelated trees.
+        scan.publish();
+        for (int i = 0; i < roots.length; i++) {
+            checkpoint.check();
+            if (canonicalRoots[i] != null) scan.collect(roots[i], canonicalRoots[i]);
         }
         checkpoint.check();
         scan.publish();
+    }
+
+    private static String verifiedRoot(File directory) {
+        File absoluteRoot = directory.getAbsoluteFile();
+        File parent = absoluteRoot.getParentFile();
+        String path = canonicalPath(absoluteRoot);
+        if (parent == null) return path;
+        // OS-provided parents can have aliases, but the root itself must not be a link.
+        String parentPath = canonicalPath(parent);
+        return parentPath != null && new File(parentPath, absoluteRoot.getName()).getPath().equals(path) ? path : null;
     }
 
     private static final class Scan {
@@ -108,16 +129,26 @@ public final class LogFileScanner {
             this.checkpoint = checkpoint;
         }
 
-        void collect(Root root) throws InterruptedIOException {
-            String canonicalRoot = canonicalPath(root.directory);
-            if (canonicalRoot == null) return;
-            File absoluteRoot = root.directory.getAbsoluteFile();
-            File parent = absoluteRoot.getParentFile();
-            if (parent != null) {
-                // OS-provided parents can have aliases, but the root itself must not be a link.
-                String parentPath = canonicalPath(parent);
-                if (parentPath == null || !new File(parentPath, absoluteRoot.getName()).getPath().equals(canonicalRoot)) return;
+        void collectLiveLogs(Root root, String canonicalRoot) throws InterruptedIOException {
+            probeLiveLogs(root, canonicalRoot, "logs/");
+            File instances = new File(root.directory, "instances");
+            if (!new File(canonicalRoot, "instances").getPath().equals(canonicalPath(instances))) return;
+            String[] profiles = instances.list();
+            if (profiles == null) return;
+            for (String profile : profiles) {
+                checkpoint.check();
+                probeLiveLogs(root, canonicalRoot, "instances/" + profile + "/logs/");
             }
+        }
+
+        void probeLiveLogs(Root root, String canonicalRoot, String prefix) {
+            String godot = prefix + RuntimeLogFiles.GODOT_LOG;
+            String sts2 = prefix + RuntimeLogFiles.STS2_LOG;
+            addFile(root, canonicalRoot, new File(root.directory, godot), godot);
+            addFile(root, canonicalRoot, new File(root.directory, sts2), sts2);
+        }
+
+        void collect(Root root, String canonicalRoot) throws InterruptedIOException {
             Set<String> visitedDirectories = new HashSet<>();
             visitedDirectories.add(canonicalRoot);
             ArrayDeque<DirectoryState> preferred = new ArrayDeque<>();
@@ -153,29 +184,26 @@ public final class LogFileScanner {
                     }
 
                     String fileName = child.getName();
-                    if ((!current.allFilesRelevant && !isLogFileName(fileName)) || !child.isFile()) {
-                        continue;
-                    }
-                    String relativePath = appendPath(current.relativePath, fileName);
-                    String expected = new File(canonicalRoot, relativePath).getPath();
-                    // Even an in-root link can turn a non-log (e.g. a private setting) into a log.
-                    if (!expected.equals(canonicalPath(child)) || !seenPaths.add(expected)) {
-                        continue;
-                    }
-                    String archivePath = appendPath(root.archiveRootName, relativePath);
-                    batch.add(new Entry(
-                            child,
-                            relativePath,
-                            root.displayRootName.equals(root.archiveRootName) ? archivePath : appendPath(root.displayRootName, relativePath),
-                            archivePath,
-                            root.displayRootName,
-                            expected));
-                    // A handful of logs must not wait for a full batch or a huge unrelated tree.
-                    if (!published || batch.size() >= BATCH_SIZE) {
+                    if (!current.allFilesRelevant && !isLogFileName(fileName)) continue;
+                    if (!addFile(root, canonicalRoot, child, appendPath(current.relativePath, fileName))) continue;
+                    // Don't strand a new live candidate in a partial batch behind a slow subtree.
+                    if (!published || batch.size() >= BATCH_SIZE || RuntimeLogFiles.isLiveName(fileName)) {
                         publish();
                     }
                 }
             }
+        }
+
+        boolean addFile(Root root, String canonicalRoot, File file, String relativePath) {
+            String expected = new File(canonicalRoot, relativePath).getPath();
+            // Even an in-root link can turn a non-log (e.g. a private setting) into a log.
+            if (seenPaths.contains(expected) || !file.isFile() || !expected.equals(canonicalPath(file))) return false;
+            seenPaths.add(expected);
+            String archivePath = appendPath(root.archiveRootName, relativePath);
+            String displayPath = root.displayRootName.equals(root.archiveRootName)
+                    ? archivePath : appendPath(root.displayRootName, relativePath);
+            batch.add(new Entry(file, relativePath, displayPath, archivePath, root.displayRootName, expected));
+            return true;
         }
 
         void publish() {

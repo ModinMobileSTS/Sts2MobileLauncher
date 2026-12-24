@@ -20,6 +20,8 @@
 
 配合新版兼容包，CoreCLR 和自编 Mono 的「战斗代码预热」都会优先准备首回合、当前牌组和新入手的牌，分别学习实战中漏掉的方法，供下次启动使用。启动及单人战斗黑屏可能略长，换取更少的首次出牌停顿；不模拟出牌。见[预热范围和等待上限](doc/runtime/compat-pack-loading-flow.md#performance-preloading)。
 
+「底层优化」也会利用奖励列表和转场提前准备卡面，单人卡组选牌按帧准备，保留原版确认、取消与重抽。仅在匹配的游戏版本和卡牌界面启用。
+
 搭配本地兼容包和自编运行时，性能记录可区分托管分配、GC 暂停与延迟释放原生资源。扩大新生代也可能延长单次暂停，建议先做[同机 GC 对照](doc/build/adb-automation-debugging.md#gc-trials)。
 
 [真机自动游玩](doc/build/adb-automation-debugging.md#autoplay)支持整局、首战、商店购买、卡牌奖励和删牌、休息点锻造及指定楼层。使用专用双隔离配置，运行 `python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID --scenario tools/debug/scenarios/card-screens.json` 即可记录两类选牌界面的开关和耗时，收尾保留测试 APK。
@@ -41,6 +43,8 @@
 本项目是一个实验性的、非官方的《杀戮尖塔2》Android 移植与启动器框架。它**不包含**任何游戏本体文件，而是提供了一个 Android 运行外壳，让玩家能在手机上导入并运行自己合法拥有的 PC 版游戏文件，同时支持 MOD 加载、Steam 创意工坊公开浏览/下载记录（未登录时可匿名浏览公开条目，并默认启用兼容访问路径以绕过部分网络下 Steam Community 直连超时）、本地存档快照、Steam Cloud/WebDAV 云存档同步，以及关于页的启动器更新检查。
 
 启动器跟随 Android 系统语言。台湾、香港、澳门的繁中用户共用一套繁体中文界面，无需手动切换；这不会改变导入游戏的语言。
+
+[启动画面](doc/runtime/compat-pack-loading-flow.md#7-godot-启动与-runtime-入口)会显示当前阶段、本次使用的运行时和所选渲染器。计时从进入该画面开始，不是倒计时。
 
 **Steam 创意工坊**：5 分钟内再次进入相同的公开列表可复用首页，超过 5 分钟但未满一天时先显示有标记的旧列表并刷新。前置 MOD 会核对 Steam 依赖和当前目录内实际安装的文件，检查不完整时可重试。「创意工坊兼容访问」只为公开页面、图片和 API 选路，不切换 MOD 下载源。UGC 分块默认在非计费网络用 6 路、计费网络用 2 路，手动设置优先。[工坊设置说明](doc/modding/mod-and-compat-notes.md)
 

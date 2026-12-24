@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="storage_title">儲存空間管理</string>
+    <string name="storage_scanning">正在統計檔案大小…</string>
+    <string name="storage_cleaning">正在清理…</string>
+    <string name="storage_used">遊戲與啟動器資料</string>
+    <string name="storage_free">裝置可用 %1$s，共 %2$s</string>
+    <string name="storage_scope">統計所有設定檔的應用程式私有檔案與快取，按檔案大小計算，不含安裝包。</string>
+    <string name="storage_incomplete">部分內容無法讀取，統計值可能偏小。</string>
+    <string name="storage_breakdown">分類用量</string>
+    <string name="storage_map">空間分布圖</string>
+    <string name="storage_explore">查看空間分布圖</string>
+    <string name="storage_review">查看可清理項目 · %1$s</string>
+    <string name="storage_nothing">目前沒有可快速清理的檔案</string>
+    <string name="storage_clean">清理</string>
+    <string name="storage_confirm">確認永久刪除勾選的檔案？不會清理目前的記錄檔、下載工作、模組或存檔。</string>
+    <string name="storage_cache_choice">工作坊首頁快取，以及超過 24 小時的分享副本和暫存預覽 · %1$s</string>
+    <string name="storage_log_choice">已封存的 Godot 和 STS2 記錄檔 · %1$s</string>
+    <string name="storage_removed">已刪除 %1$s</string>
+    <string name="storage_skipped">已刪除 %1$s，部分檔案已變更或無法刪除。</string>
+    <string name="storage_map_hint">方塊越大，佔用越多。點選方塊或清單項目查看詳情。</string>
+    <string name="storage_empty">這裡沒有檔案</string>
+    <string name="storage_manage">在檔案管理中操作</string>
+    <string name="storage_manage_hint">手動修改可能導致遊戲資料損壞。解除安裝模組請在模組頁操作，移除遊戲本體請使用版本管理。</string>
+    <string name="storage_readonly">快取僅供檢視。可在概覽中清理可安全刪除的檔案。</string>
+    <string name="storage_game">遊戲本體</string>
+    <string name="storage_imported">匯入的模組</string>
+    <string name="storage_workshop">創意工坊模組</string>
+    <string name="storage_saves">遊戲存檔與設定</string>
+    <string name="storage_snapshots">本機存檔快照</string>
+    <string name="storage_cloud">雲端同步資料與備份</string>
+    <string name="storage_compat">相容套件</string>
+    <string name="storage_downloads">下載與續傳檔案</string>
+    <string name="storage_logs">記錄檔</string>
+    <string name="storage_recordings">效能記錄</string>
+    <string name="storage_runtime">遊戲執行環境</string>
+    <string name="storage_shaders">圖形快取</string>
+    <string name="storage_cache">應用程式快取</string>
+    <string name="storage_other">其他檔案</string>
+</resources>

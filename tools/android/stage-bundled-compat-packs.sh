@@ -98,6 +98,7 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/DeferredModPatchQueue.cs" \
     "STS2AndroidPortCompat/Patches/ModelDbInitPatch.cs" \
     "STS2AndroidPortCompat/Patches/ModLoaderPatches.cs" \
+    "STS2AndroidPortCompat/Patches/CoreClrModImages.cs" \
     "STS2AndroidPortCompat/Patches/RunHistoryPatches.cs" \
     "STS2AndroidPortCompat/Patches/SavePathPatches.cs" \
     "STS2AndroidPortCompat/Patches/RenderDiagnosticPatches.cs" \
@@ -109,6 +110,7 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/CombatBackgroundPatches.cs" \
     "STS2AndroidPortCompat/Patches/EventLayoutPatches.cs" \
     "STS2AndroidPortCompat/Patches/MobileLayoutPatches.cs" \
+    "STS2AndroidPortCompat/Patches/MobileHandLayoutPatches.cs" \
     "STS2AndroidPortCompat/Patches/MainMenuTouchScrollPatches.cs" \
     "STS2AndroidPortCompat/Patches/BackdropLayoutPatches.cs" \
     "STS2AndroidPortCompat/Patches/CardViewLayoutPatches.cs" \
@@ -135,6 +137,10 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/TextLayoutPatches.cs" \
     "STS2AndroidPortCompat/Patches/BestiaryPatches.cs" \
     "STS2AndroidPortCompat/Patches/LibraryGridPatches.cs" \
+    "STS2AndroidPortCompat/Patches/DeckGridPatches.cs" \
+    "STS2AndroidPortCompat/Patches/CardSelectionPreview.cs" \
+    "STS2AndroidPortCompat/Patches/CardSelectionTrace.cs" \
+    "STS2AndroidPortCompat/Patches/RewardDisplayWarmup.cs" \
     "STS2AndroidPortCompat/Patches/CollectionListPatches.cs" \
     "STS2AndroidPortCompat/Patches/OrbReusePatches.cs" \
     "STS2AndroidPortCompat/Patches/HandBatchPatches.cs" \
@@ -156,6 +162,8 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/PoolSignalVisitor.cs" \
     "STS2AndroidPortCompat/Patches/ReplayBufferPatches.cs" \
     "STS2AndroidPortCompat/Patches/CombatListenerSnapshots.cs" \
+    "STS2AndroidPortCompat/Patches/CombatQueryLists.cs" \
+    "STS2AndroidPortCompat/Patches/RitsuHookFilter.cs" \
     "STS2AndroidPortCompat/Patches/HandAnimationSteps.cs" \
     "STS2AndroidPortCompat/Patches/EpochFilterPatches.cs" \
     "STS2AndroidPortCompat/Patches/SineTextEnvironment.cs" \

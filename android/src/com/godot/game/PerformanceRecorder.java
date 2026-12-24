@@ -227,7 +227,7 @@ public final class PerformanceRecorder {
 	// Layout shared with frame_trace.c. No strings, boxing or per-frame buffers
 	// on the render thread. The allocation baseline outlives a batch, not a pause.
 	static final class MemoryProbe {
-		static final int COUNTERS = 8, MAX_GC = 8, GC_WIDTH = 7, REASON_BYTES = 64;
+		static final int COUNTERS = 10, MAX_GC = 8, GC_WIDTH = 7, REASON_BYTES = 64;
 		final long[] metrics = new long[COUNTERS + MAX_GC * GC_WIDTH];
 		final byte[] reasons = new byte[MAX_GC * REASON_BYTES];
 		int events;
@@ -238,6 +238,7 @@ public final class PerformanceRecorder {
 		void read(long epoch, boolean continuous) {
 			metrics[0] = -1;
 			metrics[4] = -1;
+			metrics[8] = metrics[9] = -1;
 			if (!unavailable) {
 				try {
 					events = nativeReadMemory(epoch, metrics, reasons);
@@ -266,7 +267,7 @@ public final class PerformanceRecorder {
 		private final long[] events = new long[CAPACITY * MemoryProbe.GC_WIDTH];
 		private final byte[] reasons = new byte[CAPACITY * MemoryProbe.REASON_BYTES];
 		private int size, dropped;
-		private boolean sampled, coreClr;
+		private boolean sampled, coreClr, selection;
 
 		void add(int index, MemoryProbe probe) {
 			int offset = index * MemoryProbe.COUNTERS;
@@ -274,6 +275,7 @@ public final class PerformanceRecorder {
 			else {
 				sampled = true;
 				coreClr |= probe.metrics[4] >= 0;
+				selection |= probe.metrics[8] >= 0 || probe.metrics[9] >= 0;
 				System.arraycopy(probe.metrics, 0, counters, offset, MemoryProbe.COUNTERS);
 			}
 			if (probe.events == 0) return;
@@ -283,6 +285,22 @@ public final class PerformanceRecorder {
 			System.arraycopy(probe.reasons, 0, reasons, size * MemoryProbe.REASON_BYTES, n * MemoryProbe.REASON_BYTES);
 			size += n;
 			dropped += probe.events - n;
+		}
+
+		void describeSelection(JSONObject batch, long firstId, int frames) throws JSONException {
+			if (!selection) return;
+			JSONArray markers = new JSONArray();
+			for (int i = 0; i < frames; ++i) {
+				int offset = i * MemoryProbe.COUNTERS;
+				if (counters[offset + 1] < 0) continue;
+				long visible = counters[offset + 8], interactive = counters[offset + 9];
+				if (visible < 0 && interactive < 0) continue;
+				JSONObject marker = new JSONObject().put("frame_id", firstId + i).put("sample_index", i);
+				if (visible >= 0) marker.put("first_visible_us", visible);
+				if (interactive >= 0) marker.put("first_interactive_us", interactive);
+				markers.put(marker);
+			}
+			batch.put("card_selection", markers);
 		}
 
 		void describeGc(JSONObject batch, long firstId) throws JSONException {
@@ -323,7 +341,7 @@ public final class PerformanceRecorder {
 		}
 
 		void clear() {
-			sampled = coreClr = false;
+			sampled = coreClr = selection = false;
 			size = dropped = 0;
 		}
 	}
@@ -495,6 +513,7 @@ public final class PerformanceRecorder {
 		dropped += batch.dropped;
 		errors += batch.errors;
 		batch.memory.describeGc(stats, batch.firstId);
+		batch.memory.describeSelection(stats, batch.firstId, batch.size);
 		batch.memory.appendSamples(rows, batch.size);
 		String prefix = stats.toString();
 		writer.write(prefix, 0, prefix.length() - 1);
