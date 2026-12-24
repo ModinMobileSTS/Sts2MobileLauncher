@@ -8,12 +8,13 @@
     <string name="native_loading_starting">正在啟動執行環境…</string>
     <string name="native_loading_verifying">正在驗證啟動檔案…</string>
     <string name="native_loading_configuring">正在設定執行環境…</string>
-    <string name="native_loading_renderer">正在設定算繪器…</string>
+    <string name="native_loading_renderer">正在設定渲染器…</string>
     <string name="native_loading_audio">正在初始化音訊…</string>
     <string name="native_loading_engine">正在啟動遊戲引擎…</string>
     <string name="native_loading_surface">正在初始化 Godot 圖形環境…</string>
     <string name="native_loading_scene">正在初始化遊戲場景…</string>
     <string name="native_loading_ready">準備就緒</string>
+    <string name="native_loading_elapsed">已用時間</string>
     <string name="shortcut_launch_game_short">啟動遊戲</string>
     <string name="shortcut_launch_game_long">啟動遊戲</string>
     <string name="shortcut_open_settings_short">附加設定</string>

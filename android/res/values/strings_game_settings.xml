@@ -14,6 +14,7 @@
     <string name="native_loading_surface">Initializing Godot graphics…</string>
     <string name="native_loading_scene">Initializing the game scene…</string>
     <string name="native_loading_ready">Ready</string>
+    <string name="native_loading_elapsed">Elapsed</string>
     <string name="shortcut_launch_game_short">Launch Game</string>
     <string name="shortcut_launch_game_long">Launch the game</string>
     <string name="shortcut_open_settings_short">Game Settings</string>

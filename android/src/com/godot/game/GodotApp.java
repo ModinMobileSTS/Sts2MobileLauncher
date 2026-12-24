@@ -98,7 +98,8 @@ public class GodotApp extends GodotActivity {
 	private GodotInputSourceHost inputSourceHostPlugin;
 	private BionicSteam bionicSteam;
 	private volatile NativeGameLoadingScreen nativeLoadingScreen;
-	private String nativeLoadingDetails;
+	private String nativeLoadingRuntime;
+	private String nativeLoadingRenderer;
 	private volatile int nativeLoadingProgress;
 	private volatile int nativeLoadingDescriptionRes = R.string.native_loading_starting;
 	private boolean nativeLoadingScreenDismissed;
@@ -204,8 +205,8 @@ public class GodotApp extends GodotActivity {
 		logGodotAppLaunchSnapshot("onCreate_after_logcat_start");
 		GlesShaderCache.Mode cacheMode = RendererPreference.getShaderCacheMode(this);
 		String renderer = RendererPreference.getSelectedRenderer(this);
-		nativeLoadingDetails = ("coreclr".equals(runtime) ? "CoreCLR" : "Mono") + "  ·  "
-			+ (RendererPreference.RENDERER_VULKAN.equals(renderer) ? "Vulkan" : "OpenGL ES");
+		nativeLoadingRuntime = "coreclr".equals(runtime) ? "CoreCLR" : "Mono";
+		nativeLoadingRenderer = RendererPreference.RENDERER_VULKAN.equals(renderer) ? "Vulkan" : "OpenGL ES";
 		updateNativeLoadingState(40, R.string.native_loading_renderer);
 		try {
 			GlesShaderCache.apply(getFilesDir(), renderer, cacheMode);
@@ -272,7 +273,7 @@ public class GodotApp extends GodotActivity {
 			Log.w(TAG, "Unable to attach native loading screen: content root is unavailable.");
 			return;
 		}
-		NativeGameLoadingScreen screen = new NativeGameLoadingScreen(this, nativeLoadingDetails);
+		NativeGameLoadingScreen screen = new NativeGameLoadingScreen(this, nativeLoadingRuntime, nativeLoadingRenderer);
 		nativeLoadingScreen = screen;
 		((ViewGroup) content).addView(screen, new ViewGroup.LayoutParams(
 			ViewGroup.LayoutParams.MATCH_PARENT,
