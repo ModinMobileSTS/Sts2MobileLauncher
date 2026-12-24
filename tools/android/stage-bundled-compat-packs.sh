@@ -110,6 +110,7 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/CombatBackgroundPatches.cs" \
     "STS2AndroidPortCompat/Patches/EventLayoutPatches.cs" \
     "STS2AndroidPortCompat/Patches/MobileLayoutPatches.cs" \
+    "STS2AndroidPortCompat/Patches/MobileHandLayoutPatches.cs" \
     "STS2AndroidPortCompat/Patches/MainMenuTouchScrollPatches.cs" \
     "STS2AndroidPortCompat/Patches/BackdropLayoutPatches.cs" \
     "STS2AndroidPortCompat/Patches/CardViewLayoutPatches.cs" \
@@ -161,6 +162,7 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/PoolSignalVisitor.cs" \
     "STS2AndroidPortCompat/Patches/ReplayBufferPatches.cs" \
     "STS2AndroidPortCompat/Patches/CombatListenerSnapshots.cs" \
+    "STS2AndroidPortCompat/Patches/CombatQueryLists.cs" \
     "STS2AndroidPortCompat/Patches/HandAnimationSteps.cs" \
     "STS2AndroidPortCompat/Patches/EpochFilterPatches.cs" \
     "STS2AndroidPortCompat/Patches/SineTextEnvironment.cs" \

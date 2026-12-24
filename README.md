@@ -97,6 +97,8 @@ The full compatibility pack also supplies the game's locale-font fallback to God
 
 With an updated pack, CoreCLR and the paired Mono runtime warm up the first turn, your deck and newly drawn cards. Each runtime learns its own missed methods for future launches. Startup and fully covered solo combat transitions may last a little longer so background compilation can finish before play. No card plays are simulated. See [warmup and limits](doc/runtime/compat-pack-loading-flow.md#performance-preloading).
 
+On supported builds, low-level optimizations also reduce temporary allocations when refreshing the hand and querying combat effects. MODs still see each playability check and can change the roster, card visibility and effect order between queries.
+
 On supported solo game versions, low-level optimizations prepare card displays during transitions and on the rewards list, and spread deck selection work across frames. Selection, confirmation, cancellation and rerolls stay with the game.
 
 The older **Preload** controls are disabled, not erased. Turn off low-level optimizations to restore them, including the optional experimental native render-replica warmup. Use the matching full compatibility pack (local matrix `0.8.2-dev.1`) and engine; Vulkan does not use the OpenGL ES cache. See [warmup boundaries and diagnostics](doc/runtime/compat-pack-loading-flow.md#performance-preloading).
