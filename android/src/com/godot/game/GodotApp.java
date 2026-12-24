@@ -91,7 +91,7 @@ public class GodotApp extends GodotActivity {
 	private InGameOverlayController inGameOverlayController;
 	private final HighRefreshRateController highRefreshRateController = new HighRefreshRateController();
 	private boolean peripheralInput;
-	private boolean powerSavingModeAtLaunch;
+	private boolean powerSavingModeAtLaunch = ExtraSettingsRepository.DEFAULT_POWER_SAVING_MODE;
 	private FloatingMouseInputController floatingMouseInputController;
 	private BuiltinKeyboardController builtinKeyboardController;
 	private PerformanceRecorder performanceRecorder;
@@ -225,7 +225,7 @@ public class GodotApp extends GodotActivity {
 			JSONObject settings = new ExtraSettingsRepository(this).loadSettingsJson();
 			// The full pack selects its Harmony patches once, before the game enters the tree.
 			peripheralInput = ExtraSettingsRepository.isPeripheralInput(settings);
-			powerSavingModeAtLaunch = settings.optBoolean(ExtraSettingsRepository.KEY_POWER_SAVING_MODE, false);
+			powerSavingModeAtLaunch = settings.optBoolean(ExtraSettingsRepository.KEY_POWER_SAVING_MODE, ExtraSettingsRepository.DEFAULT_POWER_SAVING_MODE);
 			audioCompatibilityMode = settings.optBoolean("audio_compatibility_mode", false);
 		} catch (Exception exception) {
 			Log.w(TAG, "Unable to read launch settings; using defaults.", exception);

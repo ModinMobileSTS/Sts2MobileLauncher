@@ -179,15 +179,15 @@ public class OptimizationSettingsTest {
 		}
 		Intent intent = new Intent().putExtra("require_isolated_profile", bench.id)
 			.putExtra("performance_recording", "true").putExtra("mods_only", "Sts2AutoPlay")
-			.putExtra("settings_json", "{\"fps_limit\":120,\"android_power_saving_mode\":true}");
+			.putExtra("settings_json", "{\"fps_limit\":120,\"android_power_saving_mode\":false}");
 		DebugAutomationRunner runner = ReflectionHelpers.callConstructor(DebugAutomationRunner.class,
 			ClassParameter.from(Context.class, context), ClassParameter.from(Intent.class, intent),
 			ClassParameter.from(String.class, "trial"), ClassParameter.from(Runnable.class, null));
 		JSONObject result = ReflectionHelpers.callInstanceMethod(runner, "runScenario");
 		assertTrue(result.getJSONObject("status").getBoolean("performance_recording"));
-		assertTrue(result.getJSONObject("status").getJSONObject("settings").getBoolean("android_power_saving_mode"));
+		assertFalse(result.getJSONObject("status").getJSONObject("settings").getBoolean("android_power_saving_mode"));
 		JSONObject settings = persistedSettings();
-		assertEquals(true, settings.get("android_power_saving_mode"));
+		assertEquals(false, settings.get("android_power_saving_mode"));
 		assertEquals(120, settings.getInt("fps_limit"));
 		assertTrue(repository.isModLoadingEnabled(settings));
 		assertFalse(repository.isModDisabled(settings, "Sts2AutoPlay"));
@@ -196,7 +196,7 @@ public class OptimizationSettingsTest {
 		assertThrows(RuntimeException.class, () -> configure(intent));
 		JSONObject originalSettings = persistedSettings();
 		assertEquals(60, originalSettings.getInt("fps_limit"));
-		assertEquals(false, originalSettings.get("android_power_saving_mode"));
+		assertEquals(true, originalSettings.get("android_power_saving_mode"));
 	}
 
 	@Test

@@ -28,7 +28,7 @@ public class PowerSavingSettingsTest {
 		@Override public void showError(Exception exception) { throw new AssertionError(exception); }
 	}
 
-	@Test public void graphicsSwitchSurvivesPresetsWithoutChangingFrameCapOrRenderTargets() throws Exception {
+	@Test public void missingSettingEnablesPowerSavingAndPresetsRespectOptOut() throws Exception {
 		try (ActivityController<Host> host = Robolectric.buildActivity(Host.class)) {
 			Host activity = host.get();
 			activity.setTheme(R.style.Theme_Sts2ExtraSettings);
@@ -45,19 +45,19 @@ public class PowerSavingSettingsTest {
 			View page = new SettingsPage(activity, repository, activity).build();
 			clickLabel(page, R.string.settings_segment_graphics);
 			MaterialSwitch mode = powerSwitch(page);
-			assertFalse(mode.isChecked());
-			assertSettings(repository, false, false, 1920, 1080);
-			mode.performClick();
+			assertTrue(mode.isChecked());
 			assertSettings(repository, true, false, 1920, 1080);
+			mode.performClick();
+			assertSettings(repository, false, false, 1920, 1080);
 			clickLabel(page, R.string.graphics_preset_compatibility);
-			assertSettings(repository, true, true, 1920, 1080);
+			assertSettings(repository, false, true, 1920, 1080);
 			// The mobile display preset deliberately selects Auto; the switch must leave it there.
 			clickLabel(page, R.string.display_preset_mobile);
-			assertSettings(repository, true, true, 0, 0);
-			mode = powerSwitch(new SettingsPage(activity, new ExtraSettingsRepository(activity), activity).build());
-			assertTrue(mode.isChecked());
-			mode.performClick();
 			assertSettings(repository, false, true, 0, 0);
+			mode = powerSwitch(new SettingsPage(activity, new ExtraSettingsRepository(activity), activity).build());
+			assertFalse(mode.isChecked());
+			mode.performClick();
+			assertSettings(repository, true, true, 0, 0);
 		}
 	}
 
