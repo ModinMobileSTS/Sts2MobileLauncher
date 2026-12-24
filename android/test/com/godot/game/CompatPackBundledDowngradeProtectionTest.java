@@ -349,6 +349,49 @@ public class CompatPackBundledDowngradeProtectionTest {
 		assertEquals("mono", readUtf8(new File(publish, "GodotSharp.dll")));
 	}
 
+	@Test public void packedRuntimeReadsOnlySelectedStreamsAndRetriesBrokenSwitch() throws Exception {
+		assets.dual();
+		assets.zip = dualZip(TARGET, "apk");
+		packs.installBundledCompatPacks();
+		profile("Compact", FULL, TARGET, MANUAL, true);
+		assets.bcl.remove("GodotSharp.dll");
+		assets.bcl.remove("System.Private.CoreLib.dll");
+		assets.bcl.remove("System.New.dll");
+		assets.mono.remove("System.Private.CoreLib.dll");
+		assets.bcl.put("packed.files", "shared\t6\tGodotSharp.dll\ncoreclr\t4\tSystem.Private.CoreLib.dll\n"
+			+ "coreclr\t3\tSystem.New.dll\nmono\t4\tSystem.Private.CoreLib.dll\n");
+		assets.streams.put("shared.xz", xz("shared"));
+		assets.streams.put("coreclr.xz", xz("corenew"));
+		var preparation = new GameLaunchPreparationManager(context, assets);
+		File publish = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
+		File core = new File(publish, "System.Private.CoreLib.dll");
+		File extra = new File(publish.getParentFile(), "coreclr/System.New.dll");
+		preparation.prepareAssembliesAndOverlay();
+		assertEquals("core", readUtf8(core));
+		assertEquals("new", readUtf8(extra));
+		assets.streams.clear(); // cache hits must not open even the shared stream
+		preparation.prepareAssembliesAndOverlay();
+		assertEquals("shared", readUtf8(new File(publish, "GodotSharp.dll")));
+		selectRuntime(true);
+		assets.streams.put("shared.xz", xz("shared"));
+		for (byte[] invalid : new byte[][] {xz("bad"), xz("extra"), java.util.Arrays.copyOf(xz("mono"), 32)}) {
+			assets.streams.put("mono.xz", invalid);
+			assertThrows(IOException.class, preparation::prepareAssembliesAndOverlay);
+		}
+		assets.streams.put("mono.xz", xz("mono"));
+		preparation.prepareAssembliesAndOverlay();
+		assertEquals("mono", readUtf8(core));
+		assertFalse(extra.exists());
+	}
+
+	private static byte[] xz(String value) throws IOException {
+		var bytes = new java.io.ByteArrayOutputStream();
+		try (var out = new org.tukaani.xz.XZOutputStream(bytes, new org.tukaani.xz.LZMA2Options(0))) {
+			out.write(value.getBytes(StandardCharsets.UTF_8));
+		}
+		return bytes.toByteArray();
+	}
+
 	@Test public void interruptedDualCutoverCannotReuseStaleRuntimeOrPayloadStamps() throws Exception {
 		assets.dual();
 		assets.zip = dualZip(TARGET, "apk");
@@ -680,6 +723,7 @@ public class CompatPackBundledDowngradeProtectionTest {
 		String family = FULL;
 		final Map<String, String> bcl = new LinkedHashMap<>();
 		final Map<String, String> mono = new LinkedHashMap<>();
+		final Map<String, byte[]> streams = new LinkedHashMap<>();
 
 		@Override public boolean isDual(Context context) {
 			return bcl.containsKey("dual.runtime");
@@ -725,6 +769,7 @@ public class CompatPackBundledDowngradeProtectionTest {
 			return zip == null ? new String[0] : new String[] { family + ".zip" };
 		}
 		@Override public InputStream open(String name) throws IOException {
+			if (streams.containsKey(name)) return new ByteArrayInputStream(streams.get(name));
 			if (name.equals("compat_packs/" + family + ".zip") && zip != null) return Files.newInputStream(zip.toPath());
 			if (name.startsWith("dotnet_mono/")) {
 				String value = mono.get(name.substring("dotnet_mono/".length()));

@@ -8,7 +8,7 @@
 
 - AGP `8.6.1` / Gradle wrapper `8.13` / Kotlin `2.1.20` / Java `17`
 - compileSdk & targetSdk `35` / minSdk `24` / buildTools `35.0.0` / NDK `28.1.13356709` / CMake `3.22.1`（`libworkshop_zstd.so`、`libsts2_steam.so`、`libsts2_frame_trace.so` JNI）
-- DEX 打包：`useLegacyPackaging = false`（APK 内不压缩直接映射）
+- DEX 打包：`useLegacyPackaging = true`（APK 内压缩）。release 开启 R8 与资源裁剪，`android/runtime.pro` 保留 Godot、FMOD、托管桥、TLS、归档和 JavaSteam 反射入口；改动需检查签名验证、运行时切换、Steam 登录/云、MOD 和 JNI 回调。
 - Steam 子模块：`android/steam-protocol`、`android/steam-content`（JavaSteam `1.6.0`、OkHttp `5.3.2`、protobuf `4.31.1`、AndroidX Security Crypto、Android Prefab zstd、XZ）
 - flavor `mono` / 默认 build type `release`（`assembleMonoRelease`）/ ABI `arm64-v8a`
 - `applicationId`：`com.megacrit.sts2re` / `versionName`：`v0.1.15` / `versionCode`：`117`
@@ -54,6 +54,8 @@
    - `CoreClrAndroid` 对锁定的 prerelease.4 保留 `PlatformTriple.TryDisableInlining`、`Compile`、`GetNativeMethodBody` 的 `MethodBase` 单参数重载，转发到真实双参数方法的默认 handle；不要伪造内联保护成功或替换新版后端。用 .NET 11 的 `test-coreclr-harmony.sh` 验证精确反射绑定、先编译再打补丁、JIT 事件和入口地址。
 
 ## 4. APK 打包与本体重导出关键红线
+
+- CoreCLR / dual：`pack_runtime.py` 只生成构建目录中的资产视图；共用、CoreCLR 和 Mono 分组 XZ，APK 中不得二次压缩。`MonoMod.Utils.dll` 与 `STS2Mobile.dll` 必须独立以支持热启动修复。命中缓存只读索引、不解压；缓存失效只顺序释放所选组，校验末尾后才能提交缓存标志。`verify-libs.py` 用实际解压内容核对原始运行时 SHA。回归 `CompatPackBundledDowngradeProtectionTest`、`CompatLaunchReadinessTest`。
 
 - **导入版 APK**：`tools/package/build_importer_apk.sh` → 依次执行 `sync-runtime-from-references.sh` → `build-port-mod.sh` → `stage-bundled-compat-artifacts.sh`（默认验签内置官方 ZIP + offline bootstrap）→ `assembleMonoRelease` → 签名与证书连续性校验 → 输出 `android/build/outputs/apk/mono/release/sts2-re.apk` 与稳定副本 `dist/sts2-re-importer.apk`。
 - **直装版 APK**：`tools/package/build_direct_apk.sh "/path/to/SlayTheSpire2.zip"` → 临时复制到 `android/assets/payload/SlayTheSpire2.zip`（带 trap 清理，不提交），启动器按内置 zip SHA-256 判断首装或升级自动解压到 payload store → 输出 `dist/sts2-re-direct.apk`。

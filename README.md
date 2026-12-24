@@ -32,6 +32,8 @@ With a matching local compatibility pack and source-built runtime, performance r
 
 [Dual-runtime builds](doc/build/building-and-packaging.md#coreclr) default to [CoreCLR 11.0.1](https://www.nuget.org/packages/Microsoft.NETCore.App.Runtime.android-arm64/11.0.1) with [MonoMod](https://github.com/MonoMod/MonoMod/tree/e7306f4986c01e86241603cd0ecd592c57cca6d1). For compatibility, edit a launch profile under **Versions** and choose **Mono 9**. The change applies at the next game start; you don't need to reinstall, reimport game files or move saves. The APK shares one Godot engine and includes the matching [.NET Android TLS bindings](https://github.com/dotnet/runtime/tree/v11.0.1/src/native/libs/System.Security.Cryptography.Native.Android).
 
+The dual-runtime APK keeps both runtimes offline. The first game launch after installation, upgrade or a runtime switch may take longer while the selected runtime is unpacked. Subsequent launches reuse the prepared files.
+
 On CoreCLR, the updated APK supports the single-argument MonoMod calls used by MODs such as RitsuLib. With the matching full compatibility pack, eligible unsigned x64 IL-only MOD DLLs load from private ARM64 copies. Your installed files stay intact. This does not translate native Windows libraries.
 
 ## Screenshots

@@ -230,9 +230,8 @@ public class CompatLaunchReadinessTest {
 			assertEquals("synthetic-game-assembly", text(game));
 			assertEquals("synthetic-compat", text(stagedDll));
 			assertEquals("GDPCsynthetic-overlay", text(stagedOverlay));
-			try (var packaged = context.getAssets().open("dotnet_bcl/GodotSharp.dll")) {
-				assertArrayEquals(packaged.readAllBytes(), Files.readAllBytes(bcl.toPath()));
-			}
+			assertArrayEquals(Files.readAllBytes(new File("assets/dotnet_bcl/GodotSharp.dll").toPath()),
+				Files.readAllBytes(bcl.toPath()));
 			assertEquals("already-prepared-game", new String(oldGame.readAllBytes(), StandardCharsets.UTF_8));
 			assertEquals("old-compat", new String(oldCompat.readAllBytes(), StandardCharsets.UTF_8));
 			assertEquals("prior-bridge", new String(oldBridge.readAllBytes(), StandardCharsets.UTF_8));
