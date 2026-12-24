@@ -81,6 +81,7 @@ public final class GameLaunchPreparationManager {
 		prepared = null;
 		long startedAt = System.currentTimeMillis();
 		AndroidRuntimeEnvironment.configure(context, TAG);
+		MonoModTempCleanup.PROCESS.schedule(context.getFilesDir());
 		ExtraSettingsRepository repository = new ExtraSettingsRepository(context);
 		File modsRoot = repository.prepareModsForLaunch();
 		Log.i(TAG, "DIAG prepareForLaunch begin versionCode=" + BuildConfig.VERSION_CODE + " versionName=" + BuildConfig.VERSION_NAME + " flavor=" + BuildConfig.FLAVOR + " filesDir=" + context.getFilesDir().getAbsolutePath() + " thread=" + Thread.currentThread().getName());

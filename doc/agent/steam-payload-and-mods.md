@@ -46,6 +46,8 @@
 
 - **原生 `HOME` 与 `tmp` 红线**：`AndroidRuntimeEnvironment.configure()` 在 `Sts2Application.onCreate()` 中、Godot/Mono 之前初始化，启动准备与 `GodotApp.onCreate()` 保留同一兜底。`HOME` 固定为 `<files>`，先创建并写探测 `.config`；HOME 与 temp 初始化独立且串行幂等，失败部分可重试，HOME 失败不得阻断既有 Harmony temp。当前 Mono `ApplicationData` 使用 `HOME/.config`（不读 `XDG_CONFIG_HOME`）且缓存环境与特殊目录；**禁止**仅改 Java system property、等用户 MOD `.cctor` 失败后再改 HOME，或在同一进程按 profile 反复切换 HOME。不修改 Colorless Run 等普通 MOD DLL；MOD 自有 `.config` 应用级共享，不自动进入隔离存档/快照/云同步。回归：`AndroidRuntimeEnvironmentTest`。
 
+- **MonoMod 临时程序集**：启动器就绪与直启准备共用 `MonoModTempCleanup`，每进程只在后台、VM 加载前取一次文件名清单，再异步删除。不要从 `Application.onCreate()`（也在崩溃页进程执行）、存储扫描或运行中的 VM 触发重新枚举。只处理 `<files>/tmp/` 顶层 `MonoMod_DMD_[0-9a-f]{32}\.dll` 普通文件，不递归、不跟随链接，不依赖修改时间。回归：`MonoModTempCleanupTest`、`CompatLaunchReadinessTest`。
+
 ## 3. Steam 登录、SteamPipe 下载与 Manifest 选择
 
 - **首次安全提示**：`SteamAccountActivity` 首次打开显示带 5 秒倒计时的账号安全提示，页面底部常驻“安全说明”按钮。

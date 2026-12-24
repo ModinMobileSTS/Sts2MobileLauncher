@@ -146,7 +146,10 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 			pendingModExport = (ExtraSettingsRepository.ModSelection[]) savedInstanceState.getSerializable("pending_mod_export");
 		}
 		// Resolving the selected roots also bootstraps launch profiles, on the readiness worker.
-		ModInstallReadiness.open(this, repository::ensureAppDirectories, () -> openSettings(savedInstanceState));
+		ModInstallReadiness.open(this, () -> {
+			MonoModTempCleanup.PROCESS.schedule(getFilesDir());
+			repository.ensureAppDirectories();
+		}, () -> openSettings(savedInstanceState));
 	}
 
 	private void openSettings(Bundle savedInstanceState) {
