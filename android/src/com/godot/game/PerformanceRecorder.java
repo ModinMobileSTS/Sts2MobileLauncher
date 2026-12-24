@@ -65,6 +65,7 @@ public final class PerformanceRecorder {
 	}
 
 	private final long traceEpoch;
+	private final boolean powerSavingModeAtLaunch;
 	private final Context context;
 	private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(r -> {
 		Thread thread = new Thread(r, "Sts2PerfWriter");
@@ -95,8 +96,9 @@ public final class PerformanceRecorder {
 	private final long[] intervals = new long[Batch.CAPACITY];
 	private long count, totalNs, maxNs, frames, dropped, errors;
 
-	private PerformanceRecorder(Context context) {
+	private PerformanceRecorder(Context context, boolean powerSavingModeAtLaunch) {
 		this.context = context.getApplicationContext();
+		this.powerSavingModeAtLaunch = powerSavingModeAtLaunch;
 		traceEpoch = startTrace();
 	}
 
@@ -107,9 +109,9 @@ public final class PerformanceRecorder {
 		return directory;
 	}
 
-	static PerformanceRecorder startIfEnabled(Context context) {
+	static PerformanceRecorder startIfEnabled(Context context, boolean powerSavingModeAtLaunch) {
 		if (!ExtraSettingsPreferences.isPerformanceRecordingEnabled(context)) return null;
-		PerformanceRecorder recorder = new PerformanceRecorder(context);
+		PerformanceRecorder recorder = new PerformanceRecorder(context, powerSavingModeAtLaunch);
 		PerformanceRecorder previous = active.getAndSet(recorder);
 		if (previous != null) previous.stop();
 		recorder.worker.scheduleWithFixedDelay(() -> recorder.flush(false), 0, 1, TimeUnit.SECONDS);
@@ -405,6 +407,7 @@ public final class PerformanceRecorder {
 			.put("package", context.getPackageName()).put("version", BuildConfig.VERSION_NAME).put("code", BuildConfig.VERSION_CODE)
 			.put("manufacturer", Build.MANUFACTURER).put("model", Build.MODEL).put("sdk", Build.VERSION.SDK_INT)
 			.put("renderer_setting", RendererPreference.getSelectedRenderer(context))
+			.put(ExtraSettingsRepository.KEY_POWER_SAVING_MODE, powerSavingModeAtLaunch)
 			.put("measurement", "GLES successful EGL swap return; swap_ns=-1: Vulkan GodotLib.step return. Not presentation or GPU time.")
 			.put("slow_frame_threshold_ns", SLOW_FRAME_NS)
 			.put("frame_trace_available", traceEpoch != 0)

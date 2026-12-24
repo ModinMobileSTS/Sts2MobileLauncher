@@ -131,7 +131,7 @@ def stage(out, mode):
                'particle-variants.patch', 'shader-trace.patch', 'shader-learning.patch']
     if has_coreclr:
         patches.append('coreclr.patch')
-    patches.extend(['text-fallback.patch', 'mod-pack-scope.patch', 'canvas-primitive.patch', 'material-remap.patch'])
+    patches.extend(['text-fallback.patch', 'mod-pack-scope.patch', 'canvas-primitive.patch', 'material-remap.patch', 'power-saving.patch'])
     check_build(engine, {ENGINE}, [*patches, 'apply-series.sh', 'build-godot.sh', 'PatchGodotSwap.java'])
     root = out.parent
     notices = {

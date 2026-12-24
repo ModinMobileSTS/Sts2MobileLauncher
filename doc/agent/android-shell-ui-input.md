@@ -97,6 +97,8 @@
 
 ### 4.3 `settings.save` 协议与启动主路径
 
+- **省电模式(实验)**：画面页唯一开关 `android_power_saving_mode`，默认关，保留在 Android-only 合并集合，按游戏启动快照生效。不能随画质预设、底层优化、着色器兼容、刷新率或分辨率自动切换。回归 `PowerSavingSettingsTest`、`AndroidSettingsMerge.Tests`。
+
 - **Android-only key 维护协议**：改动 `settings.save` 的 Android-only key 须同步 `ExtraSettingsRepository`、页面 UI、`AndroidSettingsMerge`、`AndroidSettingsBridge`（或 `GodotApp.getCommandLine()`）及对应 patches，并记入 `.agent/agent-docs/changelog/`。`log_level`、`android_performance_overlay_mode`、`android_display_refresh_rate_mode` 额外同步到 SharedPreferences 防游戏保存时丢失；旧布尔值只在读旧配置时迁移，不双写旧 key。`<files>/default/<account>` 多账号/自定义 platform player id 改动需同时核对 Java 与兼容 MOD。
 - **性能记录（`PerformanceRecorder` & `sts2_frame_trace`）**：设备级偏好 `sts2_extra_settings.android_performance_recording_enabled`（默认关，不写入存档）；渲染线程不做文件 IO、统计排序或等待写盘，暂停即断开采样；只在用户分享时为选中接收方授予临时只读 URI。回归：`PerformanceRecordingSettingsTest`、`FileBrowserSelectionTest`、`OptimizationSettingsTest`。
 - **`AndroidSettingsBridge` 缓存**：以不可变快照支持安全 `JsonElement` 生命周期，metadata 检查间隔 250ms；`InvalidateCache` 必须绕过间隔与相同 metadata，前台恢复/热设置失效入口不可删。

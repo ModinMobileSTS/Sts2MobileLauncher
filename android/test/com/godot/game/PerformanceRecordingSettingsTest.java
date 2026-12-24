@@ -58,7 +58,7 @@ public class PerformanceRecordingSettingsTest {
 	@Test public void deviceOptInSurvivesGameSettingsRewriteAndOpensTheEmptyDirectory() throws Exception {
 		ExtraSettingsRepository settings = new ExtraSettingsRepository(context);
 		settings.saveSettingsJson(new JSONObject().put("android_performance_recording_enabled", true));
-		assertNull(PerformanceRecorder.startIfEnabled(context));
+		assertNull(PerformanceRecorder.startIfEnabled(context, true));
 		glesFrame(1, 1, EGL14.EGL_SUCCESS);
 		assertFalse(new File(context.getFilesDir(), "performance-records").exists());
 		try (ActivityController<GameSettingsActivity> host = Robolectric.buildActivity(GameSettingsActivity.class)) {
@@ -78,9 +78,20 @@ public class PerformanceRecordingSettingsTest {
 			assertTrue(initial.isDirectory());
 			assertEquals(new File(context.getFilesDir(), "performance-records").getCanonicalFile(), initial);
 			toggle.performClick();
-			assertNull(PerformanceRecorder.startIfEnabled(context));
+			assertNull(PerformanceRecorder.startIfEnabled(context, false));
 			find(page, R.string.settings_segment_graphics, View.FIND_VIEWS_WITH_TEXT).performClick();
 		}
+	}
+
+	@Test public void recordingReportsLaunchPowerSavingModeInsteadOfThePendingChoice() throws Exception {
+		new ExtraSettingsRepository(context).saveSettingsJson(new JSONObject()
+			.put(ExtraSettingsRepository.KEY_POWER_SAVING_MODE, false).put("fps_limit", 120));
+		ExtraSettingsPreferences.setPerformanceRecordingEnabled(context, true);
+		recorder = PerformanceRecorder.startIfEnabled(context, true);
+		stop();
+		JSONObject header = read(onlyRecording()).get(0);
+		assertEquals(true, header.get("android_power_saving_mode"));
+		assertEquals(120, header.getInt("fps_limit"));
 	}
 
 	@Test public void successfulSwapsMeasureRenderAndBlockingSeparatelyAndRejectFailedIntervals() throws Exception {
@@ -481,7 +492,7 @@ public class PerformanceRecordingSettingsTest {
 
 	private void start() {
 		ExtraSettingsPreferences.setPerformanceRecordingEnabled(context, true);
-		recorder = PerformanceRecorder.startIfEnabled(context);
+		recorder = PerformanceRecorder.startIfEnabled(context, false);
 		assertNotNull(recorder);
 	}
 

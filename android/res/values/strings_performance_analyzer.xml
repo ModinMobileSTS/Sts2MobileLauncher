@@ -108,6 +108,7 @@
     <string name="perf_copied">Copied</string>
     <string name="perf_copy">Copy</string>
     <string name="perf_combat_scale">Combat scale</string>
+    <string name="perf_power_saving">Power saving</string>
     <string name="perf_low_level_opt">Low-level opt</string>
     <string name="perf_enabled">On</string>
     <string name="perf_disabled">Off</string>

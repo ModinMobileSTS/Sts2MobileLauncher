@@ -91,6 +91,7 @@ public class PerformanceAnalyzerActivityTest {
 		await(root, "mono.jit");
 		tabs.getTabAt(2).select();
 		await(root, "Sample phone");
+		assertNull(findExact(root, host.get().getString(R.string.perf_power_saving)));
 		await(root, "34.5 °C");
 		assertEquals(RECORD, FileBrowserSupport.readTextFile(source));
 	}
@@ -103,13 +104,15 @@ public class PerformanceAnalyzerActivityTest {
 
 	@Test public void sessionWithoutFramesStillShowsDeviceSamples() throws Exception {
 		View root = open(RuntimeEnvironment.getApplication().getFilesDir(), """
-			{"event":"session_start","schema":2}
+			{"event":"session_start","schema":2,"android_power_saving_mode":true}
 			{"event":"system","elapsed_ns":1000,"battery_current_ua":-750000}
 			{"event":"session_end"}
 			""");
 		await(root, host.get().getString(R.string.perf_empty));
 		((TabLayout) find(root, TabLayout.class)).getTabAt(2).select();
 		await(root, "-750 mA");
+		assertNotNull(findExact(root, host.get().getString(R.string.perf_power_saving)));
+		assertNotNull(findExact(root, host.get().getString(R.string.perf_enabled)));
 	}
 
 	private static View await(View root, String title) throws Exception {

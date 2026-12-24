@@ -106,6 +106,8 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/DebugMenuPatches.cs" \
     "STS2AndroidPortCompat/Patches/AndroidAssetCacheLifecyclePatches.cs" \
     "STS2AndroidPortCompat/Patches/AndroidParticlePreprocessPatches.cs" \
+    "STS2AndroidPortCompat/Patches/PowerSavingBackgrounds.cs" \
+    "STS2AndroidPortCompat/Patches/PowerSavingEffects.cs" \
     "STS2AndroidPortCompat/Patches/LearnedWarmAssetStore.cs" \
     "STS2AndroidPortCompat/Patches/UiScalePatches.cs" \
     "STS2AndroidPortCompat/Patches/CombatBackgroundPatches.cs" \
@@ -246,6 +248,8 @@ if mod_entry.is_file():
     if "SavePathPatches.Apply(_harmony);" not in text and release_info_line in text:
         text = text.replace(release_info_line, release_info_line + "            SavePathPatches.Apply(_harmony);\n", 1)
     shader_compat_line = '            ShaderCompatibilityPatches.Apply(_harmony);\n'
+    if "PowerSavingBackgrounds.Apply(_harmony);" not in text and shader_compat_line in text:
+        text = text.replace(shader_compat_line, shader_compat_line + "            PowerSavingBackgrounds.Apply(_harmony);\n", 1)
     if "TransitionMaterialPatches.Apply(_harmony);" not in text and shader_compat_line in text:
         text = text.replace(shader_compat_line, shader_compat_line + "            TransitionMaterialPatches.Apply(_harmony);\n", 1)
     map_drawing_line = '            MapDrawingSceneCachePatches.Apply(_harmony);\n'

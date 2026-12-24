@@ -20,7 +20,7 @@ case ${STS2_NATIVE_MODE:-template} in
     template|godot|full) output="$root/out/godot" ;;
     *) echo 'STS2_NATIVE_MODE must be template, godot, full, coreclr or dual' >&2; exit 1 ;;
 esac
-patches+=(text-fallback.patch mod-pack-scope.patch canvas-primitive.patch material-remap.patch)
+patches+=(text-fallback.patch mod-pack-scope.patch canvas-primitive.patch material-remap.patch power-saving.patch)
 bash "$here/apply-series.sh" "${patches[@]/#/$here/}"
 archive="$root/godot-swappy.zip"
 if [[ ! -f $archive ]]; then

@@ -432,6 +432,9 @@ public final class SettingsPage {
 			}
 		});
 		addSpinnerRow(content, R.drawable.ic_text_fields_24, R.string.font_scale, buildFontScaleLabels(), findIntIndex(FONT_SCALE_OPTIONS, settings.optInt("ui_font_scale_percent", 100)), position -> repository.saveSetting(root -> root.put("ui_font_scale_percent", FONT_SCALE_OPTIONS[position])));
+		addSwitchRow(content, R.drawable.ic_bolt_24, R.string.power_saving_mode_switch, R.string.power_saving_mode_hint,
+			settings.optBoolean(ExtraSettingsRepository.KEY_POWER_SAVING_MODE, false),
+			checked -> repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_POWER_SAVING_MODE, checked)));
 		addSwitchRow(content, R.drawable.ic_build_24, R.string.shader_compatibility_switch, R.string.shader_compatibility_hint, settings.optBoolean("shader_compatibility_mode", false), checked -> repository.saveSetting(root -> root.put("shader_compatibility_mode", checked)));
 		addSpinnerRow(content, R.drawable.ic_layers_24, R.string.gles_cache_disable_title,
 			Arrays.asList(context.getString(R.string.gles_cache_off), context.getString(R.string.gles_cache_particles), context.getString(R.string.gles_cache_all)),

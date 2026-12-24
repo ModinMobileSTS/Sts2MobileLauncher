@@ -960,6 +960,8 @@
     <string name="fps_limit">影格率</string>
     <string name="fps_unlimited">不限制</string>
     <string name="font_scale">字型大小</string>
+    <string name="power_saving_mode_switch">省電模式（實驗）</string>
+    <string name="power_saving_mode_hint">減少環境粒子、光效和部分畫面特效，降低部分材質的解析度。細節可能變模糊，影格率上限不變。下次啟動遊戲時生效。</string>
     <string name="shader_compatibility_switch">著色器相容</string>
     <string name="shader_compatibility_hint">儘量使用更保守的行動版相容著色器。</string>
     <string name="gles_cache_disable_title">停用 OpenGL 著色器快取</string>

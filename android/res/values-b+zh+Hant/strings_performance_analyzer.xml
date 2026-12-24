@@ -108,6 +108,7 @@
     <string name="perf_copied">已複製</string>
     <string name="perf_copy">複製</string>
     <string name="perf_combat_scale">戰鬥繪製縮放</string>
+    <string name="perf_power_saving">省電模式</string>
     <string name="perf_low_level_opt">底層優化</string>
     <string name="perf_enabled">開啟</string>
     <string name="perf_disabled">關閉</string>

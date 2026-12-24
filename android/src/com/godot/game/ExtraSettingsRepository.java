@@ -59,6 +59,7 @@ public final class ExtraSettingsRepository {
 	public static final String DISPLAY_REFRESH_RATE_60HZ = "60hz";
 	public static final String DISPLAY_REFRESH_RATE_SYSTEM = "system";
 	public static final String KEY_SCREEN_ROTATION_MODE = "android_screen_rotation_mode";
+	static final String KEY_POWER_SAVING_MODE = "android_power_saving_mode";
 	public static final String KEY_COMBAT_RENDER_SCALE_ENABLED = "android_combat_render_scale_enabled";
 	public static final String KEY_COMBAT_RENDER_SCALE_PERCENT = "android_combat_render_scale_percent";
 	public static final int DEFAULT_COMBAT_RENDER_SCALE_PERCENT = 80;
@@ -201,6 +202,7 @@ public final class ExtraSettingsRepository {
 		settings.put("resize_windows", true);
 		settings.put("fps_limit", getDefaultFpsLimit());
 		settings.put("msaa", 0);
+		settings.put(KEY_POWER_SAVING_MODE, false);
 		settings.put("shader_compatibility_mode", false);
 		settings.put("vsync", "off");
 		putVector(settings, "window_position", -1, -1);
@@ -275,6 +277,7 @@ public final class ExtraSettingsRepository {
 		boolean changed = false;
 		changed |= putIfMissing(settings, "schema_version", SETTINGS_SCHEMA_VERSION);
 		changed |= putIfMissing(settings, "aspect_ratio", "auto");
+		changed |= putIfMissing(settings, KEY_POWER_SAVING_MODE, false);
 		changed |= putIfMissing(settings, "shader_compatibility_mode", false);
 		changed |= ensureOptimizationDefaults(settings);
 		changed |= putIfMissing(settings, "preload_enabled", true);

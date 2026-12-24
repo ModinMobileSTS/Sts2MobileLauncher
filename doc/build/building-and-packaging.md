@@ -200,6 +200,7 @@ c++ -std=c++17 -I"$STS2_NATIVE_ROOT/godot" tools/android/native/test-frame-pacer
 cc -std=gnu17 -Wall -Wextra -Werror -pthread tools/android/native/test-frame-trace.c -o "$STS2_NATIVE_ROOT/test-trace" && "$STS2_NATIVE_ROOT/test-trace"
 c++ -std=c++17 -Wall -Wextra -Werror -pthread -I"$STS2_NATIVE_ROOT/godot" tools/android/native/test-deferred-release.cpp -o "$STS2_NATIVE_ROOT/test-release" && "$STS2_NATIVE_ROOT/test-release"
 c++ -std=c++17 -I"$STS2_NATIVE_ROOT/godot/drivers/gles3/storage" tools/android/native/test-particle-preprocess.cpp -o "$STS2_NATIVE_ROOT/test-particles" && "$STS2_NATIVE_ROOT/test-particles"
+c++ -std=c++17 -I"$STS2_NATIVE_ROOT/godot/platform/android" tools/android/native/test-power-saving.cpp -o "$STS2_NATIVE_ROOT/test-power-saving" && "$STS2_NATIVE_ROOT/test-power-saving"
 python3 tools/debug/test_native_frames.py
 export DOTNET_ROOT="$(dirname "$(realpath "$DOTNET_BIN")")"
 ref=$(sts2_compat_reference_dir_for_flavor original-v0.115.0)

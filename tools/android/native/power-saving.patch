@@ -1,0 +1,180 @@
+diff --git a/platform/android/sts2_power_saving.h b/platform/android/sts2_power_saving.h
+new file mode 100644
+--- /dev/null
++++ b/platform/android/sts2_power_saving.h
+@@ -0,0 +1,31 @@
++#pragma once
++
++#include <atomic>
++#include <cstdint>
++#include <string_view>
++
++namespace Sts2PowerSaving {
++// The full pack opts in once, before room loads. Texture imports may run on workers.
++inline std::atomic<bool> textures{ false };
++
++inline void enable_textures() {
++	textures.store(true, std::memory_order_relaxed);
++}
++
++inline bool reduce_texture(std::u32string_view path, int width, int height) {
++	if (!textures.load(std::memory_order_relaxed) || width < 128 || height < 128 || int64_t(width) * height < 512 * 512) {
++		return false;
++	}
++	if (path.find(U"res://images/rooms/") != 0 && path.find(U"res://images/vfx/") != 0 && path.find(U"res://images/events/") != 0) {
++		return false;
++	}
++	return path.find(U"..") == path.npos && path.find(U'\\') == path.npos && path.find(U"mask") == path.npos &&
++			path.find(U"gradient") == path.npos && path.find(U"atlas") == path.npos && path.find(U"lookup") == path.npos;
++}
++
++// A normal CPU particle tick ends at position += velocity * dt. Reconstruct the
++// previous point from that same velocity; don't interpolate across respawns.
++inline double position_offset(int fps, double remainder, double speed_scale) {
++	return fps > 0 ? (remainder - 1.0 / fps) * speed_scale : 0.0;
++}
++} // namespace Sts2PowerSaving
+diff --git a/core/core_bind.cpp b/core/core_bind.cpp
+--- a/core/core_bind.cpp
++++ b/core/core_bind.cpp
+@@ -44,5 +44,6 @@
+ #ifdef ANDROID_ENABLED
+ #include "core/io/file_access_pack.h"
++#include "platform/android/sts2_power_saving.h"
+ #include "platform/android/sts2_swap_work.h"
+ #ifdef GLES3_ENABLED
+ #include "drivers/gles3/shader_gles3.h"
+@@ -2102,6 +2103,7 @@
+ #ifdef ANDROID_ENABLED
+ 	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_offer_after_swap", "work"), &Sts2SwapWork::offer);
+ 	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_loading_budget_usec"), &Sts2SwapWork::loading_budget);
++	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_reduce_art_textures"), &Sts2PowerSaving::enable_textures);
+ #ifdef GLES3_ENABLED
+ 	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_cache_key"), &ShaderGLES3::warmup_key);
+ 	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_input_owner", "path"), &PackedData::gles_input_owner);
+diff --git a/scene/2d/cpu_particles_2d.h b/scene/2d/cpu_particles_2d.h
+--- a/scene/2d/cpu_particles_2d.h
++++ b/scene/2d/cpu_particles_2d.h
+@@ -81,6 +81,10 @@
+ private:
+ 	bool emitting = false;
+ 	bool active = false;
++#ifdef ANDROID_ENABLED
++	bool sts2_interpolate = false;
++	void _sts2_interpolate_ambient() { sts2_interpolate = true; }
++#endif
+ 
+ 	struct Particle {
+ 		Transform2D transform;
+diff --git a/scene/2d/cpu_particles_2d.cpp b/scene/2d/cpu_particles_2d.cpp
+--- a/scene/2d/cpu_particles_2d.cpp
++++ b/scene/2d/cpu_particles_2d.cpp
+@@ -40,5 +40,8 @@
+ #include "scene/resources/gradient_texture.h"
+ #include "scene/resources/particle_process_material.h"
++#ifdef ANDROID_ENABLED
++#include "platform/android/sts2_power_saving.h"
++#endif
+ 
+ void CPUParticles2D::set_emitting(bool p_emitting) {
+ 	if (emitting == p_emitting) {
+@@ -1153,10 +1156,18 @@
+ 		}
+ 	}
+ 
++#ifdef ANDROID_ENABLED
++	const real_t offset = sts2_interpolate ? Sts2PowerSaving::position_offset(fixed_fps, frame_remainder, speed_scale) : 0;
++#endif
+ 	for (int i = 0; i < pc; i++) {
+ 		int idx = order ? order[i] : i;
+ 
+ 		Transform2D t = r[idx].transform;
++#ifdef ANDROID_ENABLED
++		if (offset != 0 && r[idx].active && r[idx].time > 0) {
++			t[2] += r[idx].velocity * offset;
++		}
++#endif
+ 
+ 		if (!local_coords) {
+ 			t = inv_emission_transform * t;
+@@ -1423,6 +1434,9 @@
+ 	ClassDB::bind_method(D_METHOD("set_randomness_ratio", "ratio"), &CPUParticles2D::set_randomness_ratio);
+ 	ClassDB::bind_method(D_METHOD("set_lifetime_randomness", "random"), &CPUParticles2D::set_lifetime_randomness);
+ 	ClassDB::bind_method(D_METHOD("set_use_local_coordinates", "enable"), &CPUParticles2D::set_use_local_coordinates);
++#ifdef ANDROID_ENABLED
++	ClassDB::bind_method(D_METHOD("_sts2_interpolate_ambient"), &CPUParticles2D::_sts2_interpolate_ambient);
++#endif
+ 	ClassDB::bind_method(D_METHOD("set_fixed_fps", "fps"), &CPUParticles2D::set_fixed_fps);
+ 	ClassDB::bind_method(D_METHOD("set_fractional_delta", "enable"), &CPUParticles2D::set_fractional_delta);
+ 	ClassDB::bind_method(D_METHOD("set_speed_scale", "scale"), &CPUParticles2D::set_speed_scale);
+diff --git a/scene/resources/compressed_texture.h b/scene/resources/compressed_texture.h
+--- a/scene/resources/compressed_texture.h
++++ b/scene/resources/compressed_texture.h
+@@ -62,4 +62,6 @@
+ private:
++	friend class ResourceFormatLoaderCompressedTexture2D;
++	Error _load_import(const String &p_path, const String &p_original_path);
+ 	String path_to_file;
+ 	mutable RID texture;
+ 	Image::Format format = Image::FORMAT_L8;
+diff --git a/scene/resources/compressed_texture.cpp b/scene/resources/compressed_texture.cpp
+--- a/scene/resources/compressed_texture.cpp
++++ b/scene/resources/compressed_texture.cpp
+@@ -31,6 +31,10 @@
+ #include "compressed_texture.h"
+ 
+ #include "scene/resources/bit_map.h"
++#ifdef ANDROID_ENABLED
++#include "core/io/file_access_pack.h"
++#include "platform/android/sts2_power_saving.h"
++#endif
+ 
+ Error CompressedTexture2D::_load_data(const String &p_path, int &r_width, int &r_height, Ref<Image> &image, bool &r_request_3d, bool &r_request_normal, bool &r_request_roughness, int &mipmap_limit, int p_size_limit) {
+ 	alpha_cache.unref();
+@@ -126,6 +130,10 @@
+ }
+ 
+ Error CompressedTexture2D::load(const String &p_path) {
++	return _load_import(p_path, get_path());
++}
++
++Error CompressedTexture2D::_load_import(const String &p_path, const String &p_original_path) {
+ 	int lw, lh;
+ 	Ref<Image> image;
+ 	image.instantiate();
+@@ -139,7 +147,26 @@
+ 	if (err) {
+ 		return err;
+ 	}
+ 
++#ifdef ANDROID_ENABLED
++	// Resize the private import image before upload. Keep the file's logical lw/lh
++	// below, so Sprite2D geometry and source rectangles do not change. Never read
++	// textures back from the GPU or expand a device-native compressed format.
++	if (Sts2PowerSaving::reduce_texture({ p_original_path.get_data(), size_t(p_original_path.length()) }, image->get_width(), image->get_height()) &&
++			lw == image->get_width() && lh == image->get_height() &&
++			PackedData::gles_input_owner(p_path) == 1 && PackedData::gles_input_owner(p_original_path + ".import") == 1) {
++		const Image::Format source = image->get_format();
++		if (image->is_compressed() && !image->has_mipmaps() &&
++				((source == Image::FORMAT_BPTC_RGBA && !RS::get_singleton()->has_os_feature("bptc")) ||
++						(source >= Image::FORMAT_DXT1 && source <= Image::FORMAT_DXT5 && !RS::get_singleton()->has_os_feature("s3tc")))) {
++			image->decompress(); // The renderer would otherwise decompress the full image on upload.
++		}
++		if (image->has_mipmaps() || image->get_format() == Image::FORMAT_RGBA8 || image->get_format() == Image::FORMAT_RGB8) {
++			image->shrink_x2();
++		}
++	}
++#endif
++
+ 	if (texture.is_valid()) {
+ 		RID new_texture = RS::get_singleton()->texture_2d_create(image);
+ 		RS::get_singleton()->texture_replace(texture, new_texture);
+@@ -465,7 +492,7 @@
+ Ref<Resource> ResourceFormatLoaderCompressedTexture2D::load(const String &p_path, const String &p_original_path, Error *r_error, bool p_use_sub_threads, float *r_progress, CacheMode p_cache_mode) {
+ 	Ref<CompressedTexture2D> st;
+ 	st.instantiate();
+-	Error err = st->load(p_path);
++	Error err = st->_load_import(p_path, p_original_path);
+ 	if (r_error) {
+ 		*r_error = err;
+ 	}

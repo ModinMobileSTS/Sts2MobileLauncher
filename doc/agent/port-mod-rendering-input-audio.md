@@ -83,6 +83,11 @@
 - **性能记录遮罩**：选角后 `RoomFadeIn` 只归零 `threshold`，不会移除角色内嵌 shader。`FrameMask` 只在 shader 切换时核对代码指纹，逐帧读取阈值、背景和扫掠；不能凭子资源路径、`InTransition` 或房间类型推断透明。`FrameMaskPolicy` 证据位与 `FrameState.describe` 顺序一致，只追加。回归时将 `STS2_FRAME_TRANSITION_MATERIAL` 指向解包的 `materials/transitions/fool_transition_mat.tres` 或其他原版角色转场文件，检查实际像素与遮罩端点。
 - **`FramePreparation.Tests` 回归注意**：使用官方 Godot 4.5.1 .NET 真实 renderer（RenderWarmup/GLES 像素/CrystalSphere/Particles 检查**不能**用 `--headless`，无显示器用 Xvfb/Mesa）；Linux Ekyso Harmony 需 `LD_PRELOAD=libgcc_s.so.1`；`STS2_FRAME_REFERENCE_DLLS` 可传分号分隔原版 DLL 仅做只读 Cecil 合约检查；v0.113+ 宝箱/渲染加 `-p:Sts2Target1130=true -p:TreasureHolderLayoutShape=true`（普通旧形状仍须通过）。
 
+### 省电模式(实验)
+
+- `PowerSavingBackgrounds` 只处理原版背景工厂、菜单和先古背景；粒子使用实际数量而非仅调密度，GPU 开插值，CPU 仅在有原生插值时降低模拟频率。避免重复进树叠减、冻结整个背景、改角色骨骼或玩家意图。独立攻击光点只处理按计时结束的火焰爆发、重击、华丽收场，不改等待 `Finished` 的命中特效。
+- `PowerSavingEffects` 按已知场景和材质减少非必要读屏，不依赖着色器兼容开关，不改共享资源。上述文件都需在 legacy 清单中。用 `FramePreparation.Tests` 两种形状分别在默认和 `STS2_FRAME_POWER_SAVING=1` 下跑真实 GLES。真机对照同帧率的普通战斗、无厌沙虫、帝皇蟹、攻击特效和关闭后重启。
+
 ## 4. Shader 兼容与 Maleoon 降级（`ShaderCompatibilityPatches`）
 
 - 仅在 `shader_compatibility_mode` 开启时生效：`NGame._Ready` 后按开关订阅单节点 `SceneTree.NodeAdded`，同批节点在父子 `_Ready` 栈结束后的 idle 回调合并处理；关闭退订清队列；设置变更由 canonical display apply、游戏内开关、DevTools apply 同步刷新；**禁止**恢复 `Node.AddChild`/`AddChildSafely` 双重递归扫描（仅初始/启用允许一次遍历）。

@@ -660,6 +660,10 @@ final class PerformanceDetails {
 			specs.add(metricTile(context.getString(R.string.perf_combat_scale),
 				h.optInt("combat_scale_percent", 80) + "%", null, ACCENT, 0));
 		}
+		if (h.has(ExtraSettingsRepository.KEY_POWER_SAVING_MODE)) {
+			boolean saving = h.optBoolean(ExtraSettingsRepository.KEY_POWER_SAVING_MODE);
+			addSpecTile(specs, R.string.perf_power_saving, context.getString(saving ? R.string.perf_enabled : R.string.perf_disabled));
+		}
 		if (h.has(ExtraSettingsRepository.KEY_LOW_LEVEL_OPTIMIZATION_ENABLED)) {
 			boolean opt = h.optBoolean(ExtraSettingsRepository.KEY_LOW_LEVEL_OPTIMIZATION_ENABLED, true);
 			specs.add(metricTile(context.getString(R.string.perf_low_level_opt),

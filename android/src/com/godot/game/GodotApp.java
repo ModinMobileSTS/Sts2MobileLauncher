@@ -91,6 +91,7 @@ public class GodotApp extends GodotActivity {
 	private InGameOverlayController inGameOverlayController;
 	private final HighRefreshRateController highRefreshRateController = new HighRefreshRateController();
 	private boolean peripheralInput;
+	private boolean powerSavingModeAtLaunch;
 	private FloatingMouseInputController floatingMouseInputController;
 	private BuiltinKeyboardController builtinKeyboardController;
 	private PerformanceRecorder performanceRecorder;
@@ -224,9 +225,10 @@ public class GodotApp extends GodotActivity {
 			JSONObject settings = new ExtraSettingsRepository(this).loadSettingsJson();
 			// The full pack selects its Harmony patches once, before the game enters the tree.
 			peripheralInput = ExtraSettingsRepository.isPeripheralInput(settings);
+			powerSavingModeAtLaunch = settings.optBoolean(ExtraSettingsRepository.KEY_POWER_SAVING_MODE, false);
 			audioCompatibilityMode = settings.optBoolean("audio_compatibility_mode", false);
 		} catch (Exception exception) {
-			Log.w(TAG, "Unable to read input and audio modes; using defaults.", exception);
+			Log.w(TAG, "Unable to read launch settings; using defaults.", exception);
 		}
 		try {
 			FMOD.setAudioCompatibilityMode(audioCompatibilityMode);
@@ -746,7 +748,7 @@ public class GodotApp extends GodotActivity {
 		currentResumed = true;
 		currentWindowFocused = hasWindowFocus();
 		if (performanceRecorder == null) {
-			performanceRecorder = PerformanceRecorder.startIfEnabled(this);
+			performanceRecorder = PerformanceRecorder.startIfEnabled(this, powerSavingModeAtLaunch);
 		}
 		highRefreshRateController.onResumed(this, getGodot(), currentWindowFocused);
 		applyConfiguredScreenOrientation();

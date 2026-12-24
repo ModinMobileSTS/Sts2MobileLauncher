@@ -981,6 +981,7 @@ final class DebugAutomationRunner {
 			ExtraSettingsRepository.KEY_LOG_LEVEL,
 			ExtraSettingsRepository.KEY_PERFORMANCE_OVERLAY_MODE,
 			ExtraSettingsRepository.KEY_DISPLAY_REFRESH_RATE_MODE,
+			ExtraSettingsRepository.KEY_POWER_SAVING_MODE,
 			ExtraSettingsRepository.KEY_COMBAT_RENDER_SCALE_ENABLED,
 			ExtraSettingsRepository.KEY_COMBAT_RENDER_SCALE_PERCENT,
 			ExtraSettingsRepository.KEY_LOW_LEVEL_OPTIMIZATION_ENABLED,
