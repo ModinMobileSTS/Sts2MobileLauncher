@@ -1,6 +1,6 @@
 # Vulkan 描述符池分配恢复（原生源码补丁）
 
-**状态：维护者审阅草案，未接入默认构建或发行运行库。**
+**状态：维护者审阅补丁；已接入显式源码构建，未接入默认模板运行库或发行内置运行库。**
 
 ## 作用与边界
 
@@ -16,11 +16,11 @@ Parameter "us" is null.
 
 `-12` 是 `VK_ERROR_FRAGMENTED_POOL`，不是普通内存不足错误。补丁也处理 `VK_ERROR_OUT_OF_POOL_MEMORY`；host/device OOM、device lost 等其他失败保持立即返回，不重试。该错误证明原生资源绑定失败，不能单凭它确认某张卡牌、某个 CanvasGroup 或具体材质的故障来源。无需小窗或失焦事件即可触发，不在输入生命周期层修补。
 
-**交付的是原生引擎源码差异，不是已生效的运行库修复。** 本仓库不包含完整定制 Godot 源码；[补丁](<../../tools/android/godot-patches/0001-vulkan-descriptor-pool-retry.patch>) 必须应用到匹配的引擎源码后，才会改变未来重新编译的运行库。只运行启动器或 C# 兼容包构建不会应用此补丁；当前同步脚本仍复制外部已编译的 AAR/native 库，不会改写参考运行库。仅重新构建 APK 不能使源码补丁生效。
+**交付的是原生引擎源码差异，不是当前设备上已生效的运行库修复。** 本仓库不包含完整定制 Godot 源码；[补丁](<../../tools/android/godot-patches/0001-vulkan-descriptor-pool-retry.patch>) 已加入 `tools/android/native/build-godot.sh` 的显式源码构建序列，只有 `STS2_NATIVE_MODE=godot|full|coreclr|dual` 重编匹配引擎时才会改变输出运行库。默认 `template` 同步、启动器构建、C# 兼容包构建仍不会应用此补丁；当前同步脚本仍复制外部已编译的 AAR/native 库，不会改写参考运行库。仅重新构建默认模板 APK 不能使源码补丁生效。
 
 ## PR 范围与行为兼容性
 
-- 本仓库增加维护者显式使用的源码差异、离线工具、测试与说明，不修改游戏程序集、兼容层、shader、输入、存档、联机或默认渲染设置，也不接入原有构建流程。补丁工具默认只读检查，只有 `--apply` 才写源码。
+- 本仓库增加维护者显式使用的源码差异、离线工具、测试与说明，不修改游戏程序集、兼容层、shader、输入、存档、联机或默认渲染设置；补丁只接入显式的自编引擎序列，不改变默认模板流程。补丁工具默认只读检查，只有 `--apply` 才写源码。
 - 应用到引擎后，正常路径仍复用可用池并执行一次描述符集分配；增加隔离状态过滤和创建失败的空句柄防护，不增加成功分配的 Vulkan 调用次数。这不等于逐指令零改动或零开销。
 - 只有两类明确的池级错误触发换池，且最多重试一次；保留原有资源退休时机和最终失败返回，不新增清缓存、强制 GPU 等待、延时重试或场景重载。卡牌渲染的实际改善仍须通过原场景真机对照确认。
 
@@ -78,7 +78,7 @@ python3 tools/android/test-godot-vulkan-native.py --source-root /path/to/matchin
 
 原生回归不在 Python 中复制恢复算法：第一套提取实际 allocation block，在 fake Vulkan/池 helper 下验证正常分配、两类换池恢复、重试上限、非池级错误、创建失败与空池回滚；第二套提取完整 `_descriptor_set_pool_find_or_create`、`_descriptor_set_pool_unreference` 与 `linear_uniform_set_pools_reset`，用容器 API 形状适配器验证隔离池跳过、强制新池、计数/隔离回收、桶删除重建及 reset 成功/失败/其他 index 边界。适配器不等于真实 Godot 容器，也不验证多线程或 GPU；即使这些测试通过，也不能代替完整 Godot 编译、Vulkan Validation Layers、跨帧线性池压力测试和真实 Mali GPU 视觉回归。
 
-未来重建定制引擎时，应保留原有 Mono/Spine/FMOD ABI 与来源校验，并确认实际打包的 debug/release 原生库均来自补丁后的源码。真机重点验证正常长局、Boss 场景切换、能力药水三选一、频繁卡牌提示及反复分配/释放；成功重试后不应再为该次分配产生无效 uniform-set 连锁错误，持续失败仍必须可见。
+未来重建定制引擎时，`build-godot.sh` 会在既有 Godot patch series 之后应用本补丁；仍应保留原有 Mono/Spine/FMOD ABI 与来源校验，并确认实际打包的 debug/release 原生库均来自补丁后的源码。真机重点验证正常长局、Boss 场景切换、能力药水三选一、频繁卡牌提示及反复分配/释放；成功重试后不应再为该次分配产生无效 uniform-set 连锁错误，持续失败仍必须可见。
 
 ## 来源与许可
 
