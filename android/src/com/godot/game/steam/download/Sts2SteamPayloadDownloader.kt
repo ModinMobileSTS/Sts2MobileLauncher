@@ -118,26 +118,12 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
         val appContext = context.applicationContext
         val normalizedBranch = selection.requestBranch
         val snapshotId = selection.snapshotId
-        val concurrentChunks = SteamSettings.getPayloadConcurrentChunks(appContext)
         val auth = SteamAuthStore.readAuthMaterial(appContext)
             ?: throw IOException("Steam account is not logged in.")
         val steamId = authSteamId(appContext)
         val identity = SteamClientIdentity(appContext)
         val client = SteamNetworkClientFactory.createDefaultClient()
         val directoryClient = SteamDirectoryClient(client)
-        val downloader = SteamDepotDirectoryDownloader(
-            client = client,
-            directoryClient = directoryClient,
-            sessionFactory = { identity.createSession(client) },
-            sessionConnector = { session, servers ->
-                session.connectWithRefreshToken(servers, SteamAccountSession(
-                    accountName = auth.accountName,
-                    steamId = steamId,
-                    refreshToken = auth.refreshToken,
-                    machineName = identity.machineName,
-                ))
-            },
-        )
         val account = SteamAccountSession(
             accountName = auth.accountName,
             steamId = steamId,
@@ -147,12 +133,12 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
         emit(listener, Progress("connect", 1, "Connecting to Steam…"))
         control?.throwIfCancelled()
         val cmServers = directoryClient.loadServers()
-        var candidates: List<DepotManifestCandidate> = emptyList()
-        val manifests = mutableListOf<PreparedCandidate>()
         identity.createSession(client).use { session ->
             session.connectWithRefreshToken(cmServers, account)
+            val downloader = SteamDepotDirectoryDownloader(client, directoryClient, session)
+            val manifests = mutableListOf<PreparedCandidate>()
             emit(listener, Progress("resolve", 5, if (snapshotId.isNotEmpty()) "Reading specified Steam manifest…" else "Reading Steam app info…"))
-            candidates = if (snapshotId.isNotEmpty()) {
+            val candidates = if (snapshotId.isNotEmpty()) {
                 listOf(DepotManifestCandidate(STS2_APP_ID, WINDOWS_DEPOT_ID, snapshotId.toULong(), normalizedBranch))
             } else {
                 val appInfo = parseAppInfo(session.requestAppProductInfo(STS2_APP_ID))
@@ -179,9 +165,6 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
                         waitIfPaused = { control?.throwIfCancelled() },
                     )
                     control?.throwIfCancelled()
-                    if (manifest.depotId != candidate.depotId || manifest.manifestId != candidate.manifestId) {
-                        throw IOException("Steam returned a different depot/manifest than requested.")
-                    }
                     manifests += PreparedCandidate(candidate, depotKey, manifest)
                     val percent = 8 + ((index + 1) * 12 / candidates.size.coerceAtLeast(1))
                     emit(listener, Progress("resolve", percent, "Manifest ${candidate.depotId}: ${manifest.files.size} file(s)"))
@@ -198,17 +181,29 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
                     }
                 }
             }
+            if (manifests.isEmpty()) {
+                throw IOException("Unable to download any Steam depot manifest for STS2 branch=$normalizedBranch")
+            }
+            downloadSelected(downloader, selection, selectManifests(manifests), listener, control)
         }
-        if (manifests.isEmpty()) {
-            throw IOException("Unable to download any Steam depot manifest for STS2 branch=$normalizedBranch")
-        }
-        val selected = selectManifests(manifests)
+    }
+
+    private suspend fun downloadSelected(
+        downloader: SteamDepotDirectoryDownloader,
+        selection: Selection,
+        selected: List<PreparedCandidate>,
+        listener: ((Progress) -> Unit)?,
+        control: PayloadManager.ImportControl?,
+    ): PayloadManager.Status {
+        val appContext = context.applicationContext
+        val normalizedBranch = selection.requestBranch
+        val concurrentChunks = SteamSettings.getPayloadConcurrentChunks(appContext)
         val covered = selected.flatMap { prepared -> REQUIRED_PAYLOAD_PATHS.filter { prepared.manifest.containsPath(it) } }.toSet()
         if (!covered.containsAll(REQUIRED_PAYLOAD_PATHS)) {
             throw IOException("Steam depot manifests did not contain all required STS2 payload files. Missing: ${(REQUIRED_PAYLOAD_PATHS - covered).joinToString()}")
         }
         val totalBytes = selected.sumOf { it.manifest.totalRegularBytes(::includePayloadFile) }
-        prepareStagingTask(selection, selected.map { it.manifest }, totalBytes).use { lockedTask ->
+        return prepareStagingTask(selection, selected.map { it.manifest }, totalBytes).use { lockedTask ->
             val staging = lockedTask.directory
             val depotsJson = JSONArray()
             var completedDepotBytes = 0L

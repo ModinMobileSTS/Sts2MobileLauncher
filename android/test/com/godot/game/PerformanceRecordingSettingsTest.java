@@ -95,6 +95,17 @@ public class PerformanceRecordingSettingsTest {
 		stop();
 		List<JSONObject> lines = read(onlyRecording());
 		assertEquals(120, lines.get(0).getInt("fps_limit"));
+		assertEquals(2, lines.get(0).getInt("schema"));
+		long id = 1;
+		for (JSONObject line : lines) {
+			if (!line.has("first_frame_id")) continue;
+			assertEquals(id, line.getLong("first_frame_id"));
+			id += line.getJSONArray("samples").length();
+			JSONObject initial = line.getJSONArray("state_runs").getJSONObject(0);
+			assertEquals(0, initial.getInt("sample_index"));
+			assertEquals("unknown", initial.getString("mask")); // no managed draw probe on host
+		}
+		assertEquals(4, id);
 		assertFalse(lines.toString().contains("never-include-me"));
 		assertFalse(lines.stream().anyMatch(line -> line.has("slow_attribution")));
 		List<JSONArray> rows = samples(lines);
@@ -108,7 +119,115 @@ public class PerformanceRecordingSettingsTest {
 		assertEquals(1, end.getInt("egl_errors"));
 		assertEquals(100, end.getDouble("fps"), 0.001);
 		assertEquals(10, end.getDouble("max_ms"), 0.001);
+		PerformanceReport report = PerformanceReport.read(onlyRecording());
+		assertEquals(3, report.all.frames);
+		assertEquals(1, report.all.intervals);
+		assertEquals(100, report.all.fps, 0.001);
+		assertEquals(1, report.errors);
+		assertEquals(0, report.visible.frames);
 		assertTrue(lines.stream().anyMatch(line -> "system".equals(line.optString("event")) && line.has("cpu_process_ms")));
+	}
+
+	@Test public void oldCompatKeepsTimingRowsAndRecordsOnlyTheCollectorPolicy() throws Exception {
+		String policy = "major=marksweep,nursery-size=16m";
+		String old = AndroidLinuxTestShadow.environment.put("MONO_GC_PARAMS", policy);
+		try {
+			start();
+			glesFrame(20, 1, EGL14.EGL_SUCCESS);
+			stop();
+			List<JSONObject> lines = read(onlyRecording());
+			assertEquals(policy, lines.get(0).getString("mono_gc_params"));
+			assertEquals(5, samples(lines).get(0).length());
+			assertFalse(lines.stream().anyMatch(line -> line.has("managed_samples") || line.has("gc_events")));
+		} finally {
+			if (old == null) AndroidLinuxTestShadow.environment.remove("MONO_GC_PARAMS");
+			else AndroidLinuxTestShadow.environment.put("MONO_GC_PARAMS", old);
+		}
+	}
+
+	@Test public void allocationDeltasDoNotCrossGapsOrCounterResetsAndPreserveMissingRows() throws Exception {
+		PerformanceRecorder.MemoryProbe probe = new PerformanceRecorder.MemoryProbe();
+		PerformanceRecorder.MemoryBatch batch = new PerformanceRecorder.MemoryBatch();
+		long[] bytes = {500, 550, -1, 600, 610, 20, 20, 100};
+		for (int i = 0; i < bytes.length; i++) {
+			probe.metrics[0] = bytes[i];
+			probe.metrics[1] = 7_000_000_000L;
+			probe.metrics[2] = 43;
+			probe.metrics[3] = 5;
+			probe.finish(i != 0 && i != 7);
+			batch.add(i, probe);
+		}
+		StringBuilder rows = new StringBuilder("{\"samples\":[");
+		batch.appendSamples(rows, bytes.length);
+		JSONArray samples = new JSONObject(rows.append("]}").toString()).getJSONArray("managed_samples");
+		assertEquals(bytes.length, samples.length());
+		assertTrue(samples.isNull(2));
+		for (int index : new int[]{0, 3, 5, 7}) assertEquals(-1, samples.getJSONArray(index).getLong(0));
+		assertEquals(50, samples.getJSONArray(1).getLong(0));
+		assertEquals(10, samples.getJSONArray(4).getLong(0));
+		assertEquals(0, samples.getJSONArray(6).getLong(0));
+		assertEquals(7_000_000_000L, samples.getJSONArray(1).getLong(1));
+		assertEquals(43, samples.getJSONArray(1).getInt(2));
+		assertEquals(5, samples.getJSONArray(1).getInt(3));
+	}
+
+	@Test public void coreClrCountersStayAlignedAcrossMissingDrawsAndBatchReuse() throws Exception {
+		PerformanceRecorder.MemoryProbe probe = new PerformanceRecorder.MemoryProbe();
+		PerformanceRecorder.MemoryBatch batch = new PerformanceRecorder.MemoryBatch();
+		probe.metrics[1] = 100;
+		probe.metrics[4] = 5_000_000_000L;
+		probe.metrics[5] = 22;
+		probe.metrics[6] = 31_000_000;
+		probe.metrics[7] = 1;
+		batch.add(0, probe);
+		probe.metrics[1] = -1;
+		batch.add(1, probe);
+		StringBuilder rows = new StringBuilder("{\"samples\":[");
+		batch.appendSamples(rows, 2);
+		JSONObject frames = new JSONObject(rows.append("]}").toString());
+		assertEquals(4, frames.getJSONArray("managed_samples").getJSONArray(0).length());
+		assertEquals("[5000000000,22,31000000,1]", frames.getJSONArray("coreclr_samples").getJSONArray(0).toString());
+		assertTrue(frames.getJSONArray("coreclr_samples").isNull(1));
+		batch.clear();
+		probe.metrics[1] = 200;
+		probe.metrics[4] = -1;
+		batch.add(0, probe);
+		rows = new StringBuilder("{\"samples\":[");
+		batch.appendSamples(rows, 1);
+		assertFalse(new JSONObject(rows.append("]}").toString()).has("coreclr_samples"));
+	}
+
+	@Test public void gcEventsSurviveWithoutManagedDrawsAndDoNotLeakAcrossBatchReuse() throws Exception {
+		PerformanceRecorder.MemoryProbe probe = new PerformanceRecorder.MemoryProbe();
+		PerformanceRecorder.MemoryBatch batch = new PerformanceRecorder.MemoryBatch();
+		probe.metrics[0] = -1;
+		probe.finish(false);
+		probe.events = PerformanceRecorder.MemoryProbe.MAX_GC + 2;
+		long[] pause = {120, 170, 1, 2, 88, 5_000_000_000L, 4_000_000_000L};
+		System.arraycopy(pause, 0, probe.metrics, PerformanceRecorder.MemoryProbe.COUNTERS, pause.length);
+		byte[] reason = "finish \"gc\"".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+		System.arraycopy(reason, 0, probe.reasons, 0, reason.length);
+		batch.add(3, probe);
+		probe.reasons[0] = 0;
+		probe.metrics[PerformanceRecorder.MemoryProbe.COUNTERS] = 0;
+		JSONObject result = new JSONObject();
+		batch.describeGc(result, 400);
+		assertEquals(2, result.getInt("dropped_gc_events"));
+		JSONObject event = new JSONObject(result.toString()).getJSONArray("gc_events").getJSONObject(0);
+		assertEquals(403, event.getLong("frame_id"));
+		assertEquals(3, event.getLong("sample_index"));
+		assertEquals(120, event.getLong("start_ns"));
+		assertEquals(170, event.getLong("end_ns"));
+		assertEquals(2, event.getInt("stage"));
+		assertEquals(88, event.getInt("cycle"));
+		assertEquals("finish \"gc\"", event.getString("reason"));
+		assertEquals(5_000_000_000L, event.getLong("heap_before_bytes"));
+		assertEquals(4_000_000_000L, event.getLong("heap_after_bytes"));
+		batch.clear();
+		JSONObject next = new JSONObject();
+		batch.describeGc(next, 500);
+		assertFalse(next.has("gc_events"));
+		assertFalse(next.has("dropped_gc_events"));
 	}
 
 	@Test public void slowFrameAttributionIsSparseAndStrictlyAboveThreshold() throws Exception {
@@ -137,6 +256,11 @@ public class PerformanceRecordingSettingsTest {
 		assertEquals(10_000_000L, item.getLong("render_ns"));
 		assertEquals(2_000_000L, item.getLong("swap_ns"));
 		assertEquals(5_000_000L, item.getLong("inter_frame_wait_ns"));
+		assertEquals(3, item.getLong("frame_id"));
+		assertEquals(12_000_000L, item.getLong("elapsed_ns") - item.getLong("frame_start_ns"));
+		assertEquals(-1, item.getLong("pre_draw_ns"));
+		assertEquals("unknown", item.getJSONObject("previous_state").getString("mask"));
+		assertEquals("unknown", item.getJSONObject("state").getString("mask"));
 	}
 
 	@Test public void slowEvidenceEscapesLabelsAndDoesNotCountContextOrSwapAsMeasuredWork() throws Exception {
@@ -151,9 +275,13 @@ public class PerformanceRecordingSettingsTest {
 		evidence.values[1] = 15_000_000;
 		evidence.values[2] = 2;
 		evidence.values[3] = 11_000_000;
-		evidence.values[4] = 7_000_000;
-		evidence.values[5] = 1;
+		evidence.values[4] = 71_000_000;
+		evidence.values[5] = 14_000_000;
 		evidence.values[6] = 7_000_000;
+		evidence.values[7] = 1;
+		evidence.values[8] = 7_000_000;
+		evidence.values[9] = 85_000_000;
+		evidence.values[10] = 7_000_000;
 		String line = PerformanceRecorder.slowAttribution(100_000_000, 32_000_000, 25_000_000, 3_000_000, 4_000_000, evidence).toString();
 		assertFalse(line.contains("\n"));
 		JSONObject row = new JSONObject(line);
@@ -169,7 +297,54 @@ public class PerformanceRecordingSettingsTest {
 		assertEquals(2, first.getInt("count"));
 		assertEquals(15_000_000, first.getLong("exclusive_ns"));
 		assertEquals(11_000_000, first.getLong("slowest_ns"));
+		assertEquals(71_000_000, first.getLong("slowest_start_ns"));
+		assertEquals(14_000_000, first.getLong("slowest_wall_ns"));
 		assertFalse(phases.getJSONObject(1).has("detail"));
+	}
+
+	@Test public void visiblePlayIsNotInferredFromTheRoomOrWhetherInputIsBlocked() throws Exception {
+		FrameState.Probe p = new FrameState.Probe();
+		p.windowStart = FrameState.FOCUSED;
+		p.data[0] = 1;
+		p.data[1] = 3;
+		p.data[2] = 1000;
+		p.data[3] = 7;
+		p.data[4] = 2;
+		p.data[5] = 1;
+		p.data[6] = 1 | 2 | 4 | 16 | 64; // enemy turn, input disabled
+		p.names[0] = "room";
+		p.names[2] = "SLIMES_WEAK";
+		p.names[3] = "NCombatRoom";
+		FrameState black = p.snapshot(null, FrameState.FOCUSED);
+		assertEquals("unknown", black.visibility(null));
+		assertEquals("covered", black.visibility(black));
+		p.data[1] = 2;
+		p.data[2] = 700;
+		FrameState fading = p.snapshot(black, FrameState.FOCUSED);
+		assertEquals("boundary", fading.visibility(black));
+		assertEquals("transition", fading.visibility(fading));
+		p.data[1] = 1;
+		p.data[2] = 0;
+		p.names[4] = "EnemyAction";
+		FrameState combat = p.snapshot(fading, FrameState.FOCUSED);
+		assertEquals("boundary", combat.visibility(black));
+		assertEquals("boundary", black.visibility(combat));
+		assertEquals("visible", combat.visibility(combat));
+		assertEquals("EnemyAction", combat.json().getString("action"));
+		assertFalse(black.json().has("action"));
+		assertEquals("covered", black.json().getString("mask"));
+		assertEquals("unfocused", p.snapshot(combat, 0).visibility(combat));
+		p.windowStart |= FrameState.SPLASH;
+		FrameState startup = p.snapshot(combat, p.windowStart);
+		assertEquals("startup", startup.visibility(startup));
+		assertEquals("boundary", p.snapshot(startup, FrameState.FOCUSED).visibility(startup));
+		p.windowStart = FrameState.FOCUSED;
+		p.data[0] = 0;
+		assertEquals("unknown", p.snapshot(combat, FrameState.FOCUSED).visibility(combat));
+		FrameState missing = p.snapshot(combat, FrameState.FOCUSED);
+		assertEquals("unknown", missing.visibility(combat));
+		assertFalse(missing.json().has("room"));
+		assertEquals(-1, missing.json().getInt("round"));
 	}
 
 	@Test public void dominantGapRequiresEvidenceOutsideSwapAndMeasuredWork() throws Exception {
@@ -215,6 +390,9 @@ public class PerformanceRecordingSettingsTest {
 		List<JSONObject> slow = attributions(read(onlyRecording()));
 		assertEquals(3, slow.size());
 		assertEquals(-1, slow.get(0).getLong("interval_ns"));
+		assertFalse(slow.get(0).has("previous_state"));
+		assertFalse(slow.get(1).has("previous_state"));
+		assertTrue(slow.get(2).has("previous_state"));
 		assertEquals(26_000_000L, slow.get(0).getLong("duration_ns"));
 		assertEquals("vulkan", slow.get(1).getString("renderer"));
 		assertEquals(-1, slow.get(1).getLong("inter_frame_wait_ns"));

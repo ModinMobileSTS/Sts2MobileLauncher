@@ -36,6 +36,7 @@ public class BuiltinKeyboardSettingsTest {
 	@Test
 	public void disabledByDefault() throws Exception {
 		assertFalse(repository.isBuiltinFullKeyboardEnabled());
+		assertFalse(repository.isAutomaticKeyboardBlocked());
 		assertFalse(repository.loadSettingsJson().getBoolean(ExtraSettingsRepository.KEY_FLOATING_KEYBOARD_ENABLED));
 	}
 
@@ -62,10 +63,19 @@ public class BuiltinKeyboardSettingsTest {
 	}
 
 	@Test
+	public void automaticKeyboardBlockSurvivesReload() throws Exception {
+		repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_BLOCK_AUTOMATIC_KEYBOARD, true));
+		assertTrue(new ExtraSettingsRepository(context).isAutomaticKeyboardBlocked());
+		repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_BLOCK_AUTOMATIC_KEYBOARD, false));
+		assertFalse(new ExtraSettingsRepository(context).isAutomaticKeyboardBlocked());
+	}
+
+	@Test
 	public void existingSettingsWithoutTheKeyGainTheDefault() throws Exception {
 		JSONObject existing = new JSONObject().put("android_floating_mouse_enabled", true);
 		repository.saveSettingsJson(existing);
 		assertFalse(repository.loadSettingsJson().optBoolean(ExtraSettingsRepository.KEY_BUILTIN_FULL_KEYBOARD, false));
+		assertFalse(repository.isAutomaticKeyboardBlocked());
 		assertFalse(repository.loadSettingsJson().getBoolean(ExtraSettingsRepository.KEY_FLOATING_KEYBOARD_ENABLED));
 		// Filling in derived settings must not disturb unrelated user values.
 		assertTrue(repository.loadSettingsJson().optBoolean("android_floating_mouse_enabled", false));

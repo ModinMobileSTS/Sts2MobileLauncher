@@ -128,6 +128,15 @@ public class CompatLaunchReadinessTest {
 		assertNull(host.takePreparedLaunch(previousProfile));
 	}
 
+	@Test public void runtimePreferenceChangeInvalidatesTicketForSameProfileAndPayload() throws Exception {
+		var preparation = new GameLaunchPreparationManager(context);
+		preparation.prepareForLaunch();
+		Intent intent = preparation.preparedIntent(new Intent(context, GodotApp.class));
+		var p = profiles.getSelectedProfile();
+		profiles.updateProfile(p.id, p.payloadId, p.displayName, p.saveMode, p.modsMode, p.compatPackId, p.compatTargetId, null, !p.useMono);
+		assertNull(new GameLaunchPreparationManager(context).takePreparedLaunch(intent));
+	}
+
 	@Test public void steamOnAnotherProfileDoesNotBlockLocalPreparationWithTheSameModsAndSaves() throws Exception {
 		String local = profiles.getSelectedProfileId();
 		String steam = profiles.createProfile("fixture-payload", "Steam", "global", "global", "fixture-working", "",
@@ -237,13 +246,11 @@ public class CompatLaunchReadinessTest {
 		}
 		File runtime = new File(stagedDll.getParentFile(), "MonoMod.Utils.dll");
 		File godotSharp = new File(stagedDll.getParentFile(), "GodotSharp.dll");
-		put(godotSharp, "cached-bcl-preserve");
 		GameLaunchPreparationManager preparation = new GameLaunchPreparationManager(context);
 		for (boolean enabled : new boolean[] {true, false}) {
 			settings.saveSetting(json -> json.put(ExtraSettingsRepository.KEY_ANDROID_COMPAT_PACK_ENABLED, enabled));
-			context.getSharedPreferences("sts2_assembly_setup", Context.MODE_PRIVATE).edit()
-				.putInt("last_version_code", BuildConfig.VERSION_CODE)
-				.putString("compat_stamp", packs.buildSelectedCompatStamp()).commit();
+			preparation.prepareAssembliesAndOverlay();
+			put(godotSharp, "cached-bcl-preserve");
 			byte[] stale = packaged.clone();
 			stale[stale.length / 2] ^= 1;
 			Files.write(runtime.toPath(), stale);

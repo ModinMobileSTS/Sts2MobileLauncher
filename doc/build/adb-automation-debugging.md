@@ -168,15 +168,42 @@ tools/debug/sts2-adb-debug.sh --help
 
 「设置 → 系统 → 性能记录」默认关闭，只对本机生效，与性能面板、日志等级及存档独立。打开后启动或返回游戏，复现问题，返回设置关闭开关。点「查看性能记录」打开内置文件浏览器的 `performance-records` 目录，点文件右侧菜单选「导出」或「分享所选文件」。也可以长按多选文件后从「更多」分享。不会自动上传。反馈时请注明复现步骤及大致时间。
 
+点选记录或从菜单选「打开」，启动器会在本机用只读**性能分析器**打开这一段。三页分别用于：
+
+- **概览**：看平均 FPS、各档帧间隔和超过阈值的帧数。图中每个点代表一批中耗时最长的帧，时间从本段开始计算；点按或横向拖动选峰值，左右箭头逐批移动，点「帧详情」看该帧。纵向滑动可继续查看分位数和平均耗时。
+- **慢帧**：按耗时列出最慢的 20 帧及实测阶段排行。点某帧，对照前一帧与当前场景、渲染和等待、阶段独占耗时、可用的 GC 暂停和最近的系统采样。概览和慢帧共用「仅看确认可见帧」开关，开启后只统计 `visible`，不把遮罩、转场、边界或未知帧当作可见帧。
+- **设备**：查看本段的机型、渲染设置、内存与电池等采样范围，点「原始记录头」展开完整配置。系统采样不随可见帧筛选变化。末行不完整的记录仍可查看已读数据；提示丢失样本不等于游戏掉帧。
+
 每次进入前台新建一份 JSONL，后台约每秒写入，约 16 MiB 分段，保留最近 8 份。暂停结束当前段；崩溃或被杀时末尾可能不完整。文件头包括设备、系统、渲染设置、时钟基准和列名，不包含存档正文或账号。`frames.samples` 依次是开机以来的时间、与上次返回的间隔、渲染耗时、渲染线程 CPU 耗时、EGL 交换耗时（均为纳秒）。首帧、交换失败后的首帧没有有效间隔，记为 `-1`。`fps` 按有效间隔总时长计算，`p99_ms` 是本批次的第 99 百分位，`max_ms` 为最大间隔；`dropped_samples` 指写盘跟不上时丢失的样本，不是屏幕掉帧。`system` 包括进程 CPU 时间、内存、显示刷新率和设备可提供的电池、温控状态；电流不能直接当作游戏功耗。
 
 仅当间隔严格超过 16.67 ms 时，`frames.slow_attribution` 才有该帧记录，按 `elapsed_ns` 对应原样本；没有慢帧的批次不写这个字段。没有有效间隔时使用本帧墙钟 `frame_wall_ns` 判定，帧间等待 `inter_frame_wait_ns` 记作 `-1`。`cpu_gap_ns` 为本帧墙钟减去渲染线程 CPU 时间（下限为零），可能包含交换阻塞、锁等待和调度延迟，不代表 GPU 时间。
 
-- 文件头 `frame_trace_available` 表示原生采集器可用；具体游戏阶段还需要匹配的性能兼容包。`context` 是最近的场景标记（如 `combat` 和遭遇类型），不是耗时证据。
+- 文件头 `frame_trace_available` 表示原生采集器可用；具体游戏阶段还需要匹配的性能兼容包。schema 2 另外记录 `selected_compat_target`、`game_version`、底层优化开关和 `mask_flag_bits` / `game_flag_bits` 位定义。`context` 是最近的场景标记（如 `combat` 和遭遇类型），不是耗时证据。
+- 每个 `frames` 批次都有 `first_frame_id` 和 `state_runs`。`state_runs` 用 `sample_index`/`end_sample_index`（以及对应 frame id）无损压缩连续帧状态；因此每个 `samples` 行都能对应到一个遮罩、焦点、启动原生 loading、当前房间/界面/动作、幕、层数、回合和游戏状态位。批次边界会重复状态起点，不能把不同批次的 `sample_index` 直接拼接。
+- `state.mask`：`unknown`（没有可靠的 pre-draw 状态）、`clear`（确认无遮罩）、`transition`（可见的部分淡入淡出或扫掠）、`covered`（已验证覆盖整个 viewport 的黑色 transition）、`startup`（启动器/游戏启动预热遮罩）。`visibility` 是按相邻帧推导的体验口径：`visible`、`transition`、`covered`、`startup`、`boundary`、`unknown`、`unfocused`。长帧用前一帧与当前帧的状态比较；揭幕边界不会被错误归入完全黑屏或完全可见。`InTransition`、`MouseFilter.Stop`、输入禁用不是黑屏证据。
+- `mask_flags` 记录证据位：fade/fight shader、SimpleTransition、gradient sweep、已验证 shader/backdrop 黑屏，以及 Android startup、战斗动画预热、离树渲染预热遮罩。预热黑屏单独标记，不能算游戏过程卡顿。`character_transition`（8192）表示识别到选角后保留的角色转场着色器，不代表正在转场。阈值归零且其他遮罩消失后记为 `clear`；连续两帧均确认无遮挡且焦点稳定时记为 `visible`。旧记录的 `mask_flags=2` 仅表示节点可见，不能据此补判。
+- `state.game_flags` 记录 run/combat room/战斗进行中、玩家/敌方回合、战斗暂停、玩家操作禁用、enemy turn、结束玩家回合、ActionExecutor/card action、地图旅行、overlay/capstone、前景战斗和 combat manager 是否绑定当前房间。`room` 使用 encounter/event ModelId（未知时房间类型），`screen` 使用活动界面类型，`action` 使用正在执行的卡牌 ModelId 或动作类型；不会把敌方动画伪造为某个动作。
+- `frame_id` 跨文件段单调递增；`process_frame` 是 Godot process frame counter。slow attribution 还包括 `frame_start_ns`、`pre_draw_ns`、`visibility`、当前 `state` 和 `previous_state`。`previous_state` 是定位“这段间隔实际显示了什么”的关键字段，缺失表示首帧/暂停/换渲染器/无前一状态。
 - `phases` 只统计该渲染线程本帧实际执行的区间。每项 `exclusive_ns` 已扣掉嵌套区间，`count` 是调用次数，`slowest_ns` 和可选 `detail` 是最慢的一次及其资源路径、卡牌类型或阶段。`asset.miss` 是同步缓存未命中，`warmup.load` 是转场补载，`gc.start/step/full` 是显式回收，`scene.attach` 是场景挂载，`game_over.*` 是结算，`godot.draw` 是引擎绘制信号之间扣除嵌套探针后的时间。异步函数按同步执行段计时，不计等待其他帧的时间。
 - 配套自编引擎记录 `engine.message_queue`、`engine.instantiate`、`engine.text_shape`、`engine.particles_update`、`engine.particles_preprocess`、`engine.shader_compile`、`engine.shader_binary`、`engine.texture_upload` 等；`full` 另有 `mono.jit`、`mono.gc_minor`、`mono.gc_major`。只计当前渲染线程发起的工作，不含其他线程发起的暂停或后台编译。图鉴按页面记录，各次续步不包含让帧等待。
+- GLES 的 `engine.shader_compile` 和 `engine.shader_binary` 分别计源码编译与缓存加载。`detail` 仅描述该阶段本帧最慢一次，不代表全部 `count`：程序族、`key`、`v`、`mask`、`cache`（`missing` 缺文件、`malformed` 格式不符、`rejected` 驱动拒绝、`missing_mask` 缺特化、`hit` 命中、`disabled` 不用缓存）、`origin`（`startup`/`transition` 为显式准备，`runtime` 为其他调用）、`compile_us`、`link_us`、`ok` 和可用时的资源或 `sts2-ppm:` 材质键。`?` 表示未测得，路径前的 `~` 表示只保留尾部。二进制加载成功时显示最慢链接，拒绝时显示被拒程序。遇卡顿请同时核对画面遮罩与时间戳，勿将父阶段墙钟与子阶段独占时间相加。
+- 新版 `full` 的 `mono.jit.detail` 只描述本帧独占耗时最大的一次，例如 `0x0600abcd ICS w=0 il=410 us=4/3/2 sts2!<Play>d__3::MoveNext`。依次为方法 token、标志（G 泛型定义、I 泛型实例、C 泛型类、S 共享、D 动态、E 失败）、包装类型编号、IL 字节数、前端到 IR / 优化 / 后端三段独占微秒、程序集与类型方法。重试计入最终前端；未知为 `?`、截断为 `~`。泛型与包装器不能仅按 token 定位；不要把这一次的时长当作全帧 JIT。对照时分开统计首战、首次出牌、后续战斗的可见帧和黑屏时间，比较同配置首启及再次启动。
 - `measured_ns` 为独占耗时合计；`unattributed_ns` 为剩余渲染时间。`dropped_spans` 表示超出容量或未闭合的计时段，不是丢帧。最多保留 40 类，详情截断到 192 个 UTF-16 单位。后台 JIT、异步读盘和驱动内部等待不能由这些时间直接推断。
-- `dominant` 比较各时间段，取 `measured`、`swap`、`inter_frame_wait`、`cpu_gap` 或 `unknown`。先比较 `phases` 中的独占耗时，再看未覆盖时间；`cpu_gap` 与现有时间段有重叠，不能再次相加。首次开启记录安装探针的开销单列 `trace.install`。不抓调用栈，不记录存档内容。
+- `dominant` 比较各时间段，取 `measured`、`swap`、`inter_frame_wait`、`cpu_gap` 或 `unknown`。先比较 `phases` 中的独占耗时，再看未覆盖时间；`cpu_gap` 与现有时间段有重叠，不能再次相加。首次开启记录安装探针的开销单列 `trace.install`。每个慢阶段还保留 `slowest_start_ns` / `slowest_wall_ns`，可与 `frame_start_ns` 对齐；不抓调用栈，不记录存档内容。
+
+自编引擎的入树耗时按下表拆分。对照旧版 `engine.enter_tree`，应将同帧 `engine.enter_tree` 和以下 `engine.tree_*` 的 `exclusive_ns` 相加；已单列的资源加载、JIT 等仍不计入。`slowest_ns` 是各阶段独立的最大值，不能相加还原一次挂载。若 `dropped_spans` 非零，汇总可能不完整。
+
+| 阶段 | 统计内容 |
+|---|---|
+| `engine.enter_tree` | 挂载、遍历及其余未细分工作；`count` 是挂载次数 |
+| `engine.tree_enter` | 每个节点的入树注册、原生通知、`tree_entered` 和父节点的 `child_entered_tree` 信号；看 `count` 判断节点量 |
+| `engine.tree_script_enter` / `engine.tree_script_ready` | `_enter_tree` / `_ready` 虚调用，含查找与分发，不代表一定有脚本实现 |
+| `engine.tree_node_added` | `SceneTree` 的节点加入通知及同步监听器 |
+| `engine.tree_ready` | 每个节点的入树后通知、Ready 通知及信号剩余耗时；重入树可能不再调用 `_ready` |
+| `engine.tree_hook_probe` | Ready 时检查并启用输入、处理和物理处理回调 |
+| `engine.tree_changed` | 本次挂载结束时的场景树变更通知 |
+
+`engine.tree_*` 的 `detail` 对应本帧该阶段独占耗时最长的一次，包含原生类型、能取得的脚本文件名和节点自身的 `res://` 场景路径。节点已释放时可能为空。它不是所有节点的列表，也不能用同一帧不同阶段的 `detail` 拼出调用链。
 
 例：按时长列出超过 100 ms 的帧及最耗时的实测阶段：
 
@@ -185,6 +212,106 @@ jq -s '[.[] | .slow_attribution[]? | select(.duration_ns > 100000000) | {elapsed
 ```
 
 GLES 以成功的 EGL swap 返回为边界，渲染耗时从渲染回调前算到交换前，交换等待单列，交换后限帧等待只计入下次间隔。Vulkan 以 Godot 引擎 step 返回为边界，渲染耗时包含引擎内等待，`swap_ns=-1`。CPU 耗时覆盖渲染与交换，不能和墙钟耗时相加。两种口径都不是 GPU 执行时间或屏幕实际呈现 FPS；定位合成器、系统调度或 GPU 完成延迟仍需下方真机追踪。
+
+<a id="gc-trials"></a>
+### 区分 GC、分配和原生清理
+
+用本地 `matrix` 兼容包配套 `full` 运行时录制。原五列 `samples` 不变，文件头的 `mono_gc_params` 是启动参数，不是实际堆大小。每批可选 `managed_samples[i]` 与 `samples[i]` 对齐，列名见 `managed_columns`：主线程相邻 pre-draw 间分配字节数（不连续或首次为 `-1`）、进程累计分配近似值（可能滞后）、两代累计回收计数。缺样本为 `null`，整批没有则省略。累计分配不是存活内存，也不能据此确定分配来自哪个 MOD。
+
+`gc_events` 按 `frame_id` 或批内 `sample_index` 对齐，含 `start_ns`、`end_ns`、`generation`（0 小、1 大）、`stage`（0 同步、1 并发启动、2 收尾）、`cycle` 和 `reason`。按同一进程、代次与周期号配对，不能把一轮并发回收的首尾暂停算成两轮；收尾与强制同步合并在一次暂停时沿用收尾编号。只记录本渲染线程发起的暂停，每帧最多 8 条、每批 256 条，超出见 `dropped_gc_events`。`heap_before_bytes` / `heap_after_bytes` 是 SGen 计入的空间（含预留新生代、老年代块和大对象），不是回收掉的字节数或 RSS。暂停已计入 `mono.gc_*`，不要重复相加。`engine.deferred_release` 是引擎主线程后续清理原生对象的时间，不属于暂停。
+
+按暂停耗时列出同一轮录制的事件和对应帧状态（同一周期中间的后台标记时间不是暂停时间）：
+
+```bash
+jq -s '[.[] | select(.event=="frames") as $b | $b.gc_events[]? as $g |
+  $b.state_runs[] | select(.sample_index <= $g.sample_index and .end_sample_index >= $g.sample_index) |
+  {room, visibility, frame:$g.frame_id, gen:$g.generation, cycle:$g.cycle, stage:$g.stage,
+   reason:$g.reason, pause_ms:(($g.end_ns-$g.start_ns)/1e6), alloc:$b.managed_samples[$g.sample_index][0]}]
+  | sort_by(-.pause_ms)' performance-*.jsonl
+```
+
+**同机对照**：先不写试验文件录一轮。之后每次只换一个变量，使用相同 MOD、画质、战斗路线和缓存条件，强行停止进程后重新启动。仅在允许 `run-as` 的本地包上使用，文件对该应用的所有配置生效，不能覆盖进程继承的 `MONO_GC_PARAMS`。
+
+```bash
+adb shell am force-stop com.megacrit.sts2re
+# 将 16 换为 8 或 32 可测另外两档，单位 MiB。
+adb shell "run-as com.megacrit.sts2re sh -c 'mkdir -p files/automation && echo 16 > files/automation/gc-nursery-mib'"
+# 对照完成后恢复原容量策略，再重启进程。
+adb shell run-as com.megacrit.sts2re rm -f files/automation/gc-nursery-mib
+```
+
+本版 SGen 的 `simple-par` 需新生代至少 16 MiB 才能用并行小回收。比较可见战斗每分钟暂停次数、最长单次暂停、帧间隔 P99 和峰值 RSS，同时检查加载遮罩时长，不按次数单独选档。允许设置调试属性的设备还可分别用 `adb shell setprop debug.sts2.gc_early 0` 关闭提前标记，或 `adb shell setprop debug.sts2.defer_release 0` 关闭延迟释放；改为 `1` 并重启进程恢复。旧引擎或旧包缺失字段不代表没有 GC。
+
+<a id="autoplay"></a>
+## 真机无人值守自动游玩
+
+`tools/debug/autoplay.py` 面向**专用测试机**，默认一局，死亡和胜利均是正常结算。主机需要 Linux、Python 3.10+、ADB、Android Build Tools 35、.NET 9 和[本地配置](local-configuration.md)。使用已有 `dist/sts2-re-importer.apk` 或 `--apk 路径`，不调用 APK 构建。检测包名、可调试性和本体资源，按实际 APK SHA-256 跳过相同安装；不同则覆盖安装，不降级、不卸载。首次单独编译普通 MOD `Sts2AutoPlay`，编译参考为本地 `STS2_ORIGINAL_V1150_REFERENCE_DIR`，后续按源码及引用内容复用；`python3 tools/debug/autoplay.py build-mod` 可提前准备，不连接设备。MOD 不打包进 APK 或兼容包，不修改原版 DLL。
+
+**首次准备**：使用已授权且不设安全锁屏的 ARM64 真机（Android 主用户），保持电脑运行、ADB 连接、电量和存储充足。先导入本体，绑定匹配的 full 兼容包，创建**存档和 MOD 均隔离**的专用配置；手动完成首次向导、游戏声明及必要 MOD 确认，退出游戏，不留未结束对局。关闭 Steam 原版联机及 Steam/WebDAV 自动云同步，不在测试中操作手机或并发运行其他调试任务。`adb devices -l` 查序列号，`tools/debug/sts2-adb-debug.sh -s SERIAL status` 的 `profiles[].id` 是配置 ID，不是显示名。导入版 APK 不包含本体，不能把一台从未初始化的手机直接当作测试机。
+
+```bash
+# 仅远程 ADB 需要：改成自己的转发端口。传输中断后重跑同一命令会校验并续传同一 APK。
+# export ADB_SERVER_SOCKET=tcp:127.0.0.1:15037
+
+# 已完成游戏声明，但只有日常配置时：基于当前选中的本体和兼容包新建双隔离配置。
+# 每次 init 新建一个，保留输出的配置 ID 供后续复用；只沿用语言与已确认的声明，不复制存档或 MOD。
+python3 tools/debug/autoplay.py init -s SERIAL
+
+# 一次快速验证：进入战斗、正常出牌、战后奖励与推进。默认不加载额外用户 MOD。
+python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID --goal first-fight
+
+# 双选牌：两次奖励选牌，商店预览删牌后取消，重开并确认一次。只用隔离账号工作副本。
+python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID --scenario tools/debug/scenarios/card-screens.json
+
+# 在休息点真正强化一张牌，或在完成指定楼层并回到可走地图后停止。
+python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID --scenario tools/debug/scenarios/first-upgrade.json
+python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID --goal floor --floor 3 --shop buy --reward last
+
+# 单局跑到自然结算，指定已安装 MOD、渲染器和启动器配置。
+python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID \
+  --character ironclad --seed 1 --mods-only BaseLib,MyMod \
+  --renderer opengl_es3 --display-refresh-rate-mode high --performance-overlay-mode off \
+  --set fps_limit=120 --set vsync=off --set android_low_level_optimization_enabled=true
+
+# 使用测试配置当前启用的 MOD，排除一个，连续跑五局，每局间熄屏两分钟。
+python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID \
+  --mods current --mods-disable MyMod --seed random --runs 5 --cooldown 120
+
+# 按 JSON 场景执行，可用命令行覆盖同名选项。
+python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID --scenario tools/debug/scenarios/overnight.json
+
+# 只读取设备最近的录制和日志，不安装、不启动、不改变前台或电源状态。
+python3 tools/debug/autoplay.py pull -s SERIAL --profile PROFILE_ID
+```
+
+**场景目标**：除 `full` 外，均须完成指定操作并返回可继续旅行的地图；提前死亡、胜利或丢失动作证据均不算达标。`--floor` 按整局累计楼层计数；不会自动跳过房间或修改金币、血量。
+
+| `--goal` | 通过条件 |
+|---|---|
+| `first-fight` | 真正出牌、获胜、处理战后奖励 |
+| `first-shop` | 收到游戏的购买成功事件，不能只点亮商品 |
+| `card-screens` | 完成至少两次奖励选牌和两次商店删牌界面，先预览取消再确认购买 |
+| `first-upgrade` | 休息点锻造后牌组实际升级，不把普通选牌算作升级 |
+| `floor --floor N` | 完成第 N 层，在下一个可旅行的地图停下 |
+
+`--shop buy|leave|remove|preview-remove` 分别为买首张可负担的卡、离开、购买删牌、先预览取消再重开删牌；`--rest heal|smith` 优先休息或锻造；`--reward first|last` 选第一或最后一张可见卡。买不起或没有所需选项时继续找下一个合适房间。`card-screens` 自动选 `preview-remove`，`first-upgrade` 自动选 `smith`。上面的两个 JSON 预设使用铁甲战士、种子 1、120 FPS、高刷、GLES、VSync 关闭、独立冷缓存。v0.115.0 空进度测试配置的种子 1 前两层为战斗、第三层为商人，其他版本、进度和 MOD 不保证相同路线。
+
+`summary.csv` / `summary.json` 汇总战斗、交易、锻造、奖励和卡组选牌次数。`stats.json` 的 `coverage` 列出实际房间、弹层和操作；`selections` 只计已进入、就绪且退出的选牌，`enter_to_ready_ms` 是节点入树至 Ready 的时间，**不是**触控至首个呈现帧的延迟。可用 `actions.jsonl` 的 `open_reward_selection`、`confirm_deck_service`、`selection_enter/ready/exit` 和录制内的设备纳秒时间对齐。
+
+`--cache isolated` 每局独立隔离并恢复 Godot 着色器、GLES 预热、资源学习、Mono / CoreCLR 战斗学习文件（包括原先不存在的状态）。测学习重启请用 `--cache repeat`，它保留学习结果。工具仅在 DLL 和清单两个摘要均相同的情况下复用原部署时间，避免反复安装探针误触发学习失效。测试结束仍会移除探针并**保留测试 APK**。
+
+- **基线与先古**：`init` 新建的是空进度。原版首局可能使用固定房间顺序、跳过先古或只开放铁甲战士。每轮恢复同一份进度，循环本身不会解锁。如果要测先古决策、其他角色或正常地图，请先在该隔离配置的 **MOD 存档**准备好对应解锁进度并结束当前对局，再运行脚本。驱动按实际出现的房间操作，不强制解锁。
+- **MOD**：`--mods none|current|all` 分别为不启用其他 MOD、沿用配置当前开关、启用全部。`--mods-only ID,ID` 从空集合指定白名单，`--mods-enable` / `--mods-disable` 增减；只接受已安装 ID，缺失、重复、冲突或实际启用集合不符则中止。请自行包含依赖。自动游玩 MOD 始终启用，**不是纯无 MOD 基准**；其它 MOD 可访问共享配置和应用数据，只使用信任的 MOD。
+- **配置**：`--graphics-preset`、`--display-preset`、`--operation-preset`、`--preload`、`--aspect-ratio`、`--log-level` 等沿用本页自动化语义。显式 `--preload` 会关闭底层优化模式。`--settings-json '{"fps_limit":60}'` 或 `--settings-json @patch.json` 覆盖预设，再由可重复的 `--set 键=值` 覆盖同名键。`--scenario` 示例见 `tools/debug/scenarios/first-fight.json` 和 `overnight.json`；用下划线键，`settings` 为对象，MOD ID 列表可用数组，不从场景文件选择设备或配置 ID。
+- **游戏行为**：按指定角色或 `--character random`、固定种子或 `--seed random` 开标准单人局。选先古选项、路线、奖励和后续房间；战斗按手牌顺序尝试首张可用牌，遵守费用、目标和回合。不保证胜利、同种子跨版本一致或支持任意 MOD 新界面。未知 API、卡住、超时或游戏进程消失不算正常结算。首次使用新版本先跑首战；`first-fight` 必须完成首战目标，提前死亡不算通过。此工具不是触控响应测试。
+- **采集**：`--record standard` 自动开启内置记录，逐段拉取，结束时先 HOME 等 `session_end: paused`，再停止应用。旧 APK 不支持自动开关时，按提示在设置中先打开记录。`light` 关闭内置记录，采集实际呈现时间、RSS 和温度，需要 ROM 提供可识别的 SurfaceFlinger BLAST 图层与历史。`deep` 另开独立 Perfetto（最多 256 MiB，限时，需设备支持），长局可能只有前段系统 trace。使用旧调试脚本时 `--performance-recording true|false` 是独立设备开关，`--mode perf` 只开启详细日志和面板。
+- **循环**：`--runs N` 和 `--duration 8h` 二选一，后者到时不再开新局，当前局正常收尾。`--cache repeat` 默认复用缓存；`cold` 临时移开应用级 Godot `shader_cache` 后恢复，不清驱动、JIT 或学习缓存。屏幕唤醒后只解除非安全锁屏；结算后关闭应用、还原屏幕超时并熄屏。默认每局最多 45 分钟，启动、心跳、进度超时分别为 300、30、60 秒；电量低于 15% 停止，电池温度达到 42°C 停局降温，连续失败 3 次停止。`--help` 列出调节参数。
+
+**结果**：每批存到 `.agent/debug/autoplay/<批次>/`（可用 `--out` 改上级目录）。先看 `summary.csv` / `summary.json`，再看 `run-0001/` 的 `launcher.json`（生效的配置和 MOD）、`result.json`（结局与错误）、`actions.jsonl`、`state.json`、`stats.json`、`performance/` 及本局更新的 `android-launch.log`、`godot.log`、`sts2.log` 和游戏 PID 的 logcat 尾段。失败时仅在游戏仍位于前台时截图。日志开关关闭时可能没有应用日志。记录不完整仍保存可用数据，退出码非零。`pull` 获取设备尚保留的最近录制，`--profile` 指定的是日志目录，不是录制筛选；若旧段已轮转清除，请使用主机原始批次目录。日志和截图可能包含私人信息，不提交或直接公开。
+
+**中等长帧**：`standard` / `deep` 在有对应帧时输出 `medium_33_50_ms`（大于 33、至多 50 毫秒），战斗看 `by_stage.combat`。按超过整个帧间隔一半的部分分组：`swap`、`between_frames`（两帧之间）、`render_off_cpu`（即使扣除整帧线程 CPU，渲染段仍有过半时间未在 CPU 上运行）、`thread_cpu`；其余为 `mixed` 或 CPU 缺测 `unknown`。**不剔除任何帧**。粒子更新等阶段计的是墙钟时间，不能把其中的阻塞当成粒子计算。要定位周期性停顿，可在 `deep` 记录中对齐渲染线程调度、唤醒者、SurfaceFlinger 的 Binder 请求与显示超时；只有时间重合不能证明是哪一方造成阻塞。
+
+**恢复**：每轮都用测试账号的工作副本，未完成对局、符号链接、已有同名探针目录或遗留事务均不自动覆盖。正常退出恢复账号目录、原选中配置、调试 token 和启动器偏好；不回滚 APK 更新、兼容包自动迁移和第三方 MOD 生成的共享文件。强杀主机进程或断线无法自动收尾时，先重新连接同一手机，**不要先进入应用或更改存档**，可先 `pull` 导出，再执行 `python3 tools/debug/autoplay.py recover -s SERIAL --profile PROFILE_ID` 恢复本次测试前的原件。不要手动删除 `files/automation/autoplay-active`。
 
 <a id="gameplay-benchmark"></a>
 ## 两层实战基准（独立测试包）

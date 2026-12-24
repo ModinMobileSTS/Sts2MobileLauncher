@@ -124,23 +124,32 @@ def stage(out, mode):
     aar = release / 'godot-lib.template_release.aar'
     if hashes(ANDROID / 'assets/dotnet_bcl', BCL) != BCL:
         raise ValueError('Unsupported GodotSharp, CoreLib or MonoMod helper')
-    check_build(out / 'godot', {ENGINE}, ['godot.patch', 'canvas.patch', 'frame-stages.patch', 'uid.patch', 'material-scan.patch',
-                                          'noise-jobs.patch', 'particle-batches.patch',
-                                          'apply-series.sh', 'build-godot.sh', 'PatchGodotSwap.java'])
+    has_coreclr = mode in ('coreclr', 'dual')
+    engine = out / ('dual-godot' if has_coreclr else 'godot')
+    patches = ['godot.patch', 'canvas.patch', 'frame-stages.patch', 'uid.patch', 'material-scan.patch',
+               'noise-jobs.patch', 'particle-batches.patch', 'tree-trace.patch', 'deferred-release.patch',
+               'particle-variants.patch', 'shader-trace.patch', 'shader-learning.patch']
+    if has_coreclr:
+        patches.append('coreclr.patch')
+    check_build(engine, {ENGINE}, [*patches, 'apply-series.sh', 'build-godot.sh', 'PatchGodotSwap.java'])
     root = out.parent
     notices = {
         'Godot.txt': root / 'godot/LICENSE.txt',
         'Godot-third-party.txt': root / 'godot/COPYRIGHT.txt',
         'Swappy.txt': root / 'godot/thirdparty/swappy-frame-pacing/LICENSE',
     }
-    if mode == 'full':
-        check_build(out / 'mono', MONO, ['mono.patch', 'vm-trace.patch', 'prejit.patch', 'apply-series.sh', 'build-mono.sh'])
+    if has_coreclr:
+        import coreclr_runtime
+        coreclr_runtime.stage(root, ANDROID, notices, mode == 'dual')
+    if mode in ('full', 'dual'):
+        check_build(out / 'mono', MONO, ['mono.patch', 'vm-trace.patch', 'prejit.patch', 'gc-schedule.patch',
+                                        'jit-trace.patch', 'jit-learning.patch', 'apply-series.sh', 'build-mono.sh'])
         notices['Mono.txt'] = root / 'runtime/LICENSE.TXT'
         notices['Mono-third-party.txt'] = root / 'runtime/THIRD-PARTY-NOTICES.TXT'
     with tempfile.TemporaryDirectory(dir=release) as tmp:
         work = Path(tmp)
-        stage_aar(aar, 'release', out / 'godot' / ENGINE, work / aar.name, notices)
-        if mode == 'full':
+        stage_aar(aar, 'release', engine / ENGINE, work / aar.name, notices)
+        if mode in ('full', 'dual'):
             for lib in MONO:
                 shutil.copyfile(out / 'mono' / lib, work / lib)
             check_manifest(out / 'mono/SHA256SUMS', work, MONO)
@@ -153,7 +162,7 @@ def stage(out, mode):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('out', type=Path, nargs='?')
-    parser.add_argument('mode', choices=('template', 'godot', 'full'))
+    parser.add_argument('mode', choices=('template', 'godot', 'full', 'coreclr', 'dual'))
     args = parser.parse_args()
     if args.mode != 'template' and args.out is None:
         parser.error('custom runtime requires an output directory')

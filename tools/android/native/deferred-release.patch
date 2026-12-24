@@ -1,0 +1,245 @@
+diff --git a/modules/mono/sts2_release_queue.h b/modules/mono/sts2_release_queue.h
+new file mode 100644
+--- /dev/null
++++ b/modules/mono/sts2_release_queue.h
+@@ -0,0 +1,78 @@
++#pragma once
++
++#include <atomic>
++#include <cstdint>
++#include <mutex>
++#include <utility>
++
++// Producers transfer exactly one live owner or retain it on rejection. Only the
++// engine thread consumes. Never invoke an object's destructor under the lock:
++// destroying a container can release more Godot objects and reenter the bridge.
++template <typename Owner, unsigned Capacity>
++class Sts2ReleaseQueue {
++	Owner slots[Capacity];
++	std::mutex mutex;
++	unsigned head = 0;
++	unsigned count = 0;
++	std::atomic<bool> accepting{ false };
++	std::atomic<bool> pending{ false };
++
++	bool take(Owner &r_owner) {
++		std::lock_guard<std::mutex> lock(mutex);
++		if (!count) {
++			return false;
++		}
++		r_owner = std::move(slots[head]);
++		head = (head + 1) % Capacity;
++		if (--count == 0) {
++			pending.store(false, std::memory_order_relaxed);
++		}
++		return true;
++	}
++
++public:
++	void open() { accepting.store(true, std::memory_order_release); }
++	bool enabled() const { return accepting.load(std::memory_order_acquire); }
++	bool has_work() const { return pending.load(std::memory_order_relaxed); }
++
++	bool push(Owner &&p_owner) {
++		std::lock_guard<std::mutex> lock(mutex);
++		if (!enabled() || count == Capacity) {
++			return false;
++		}
++		slots[(head + count) % Capacity] = std::move(p_owner);
++		if (++count == 1) {
++			pending.store(true, std::memory_order_relaxed);
++		}
++		return true;
++	}
++
++	// Check the deadline between releases, not in the middle of an unref.
++	template <typename Clock>
++	void drain(Clock p_usec) {
++		const uint64_t start = p_usec();
++		for (unsigned n = 0; n < 64; ++n) {
++			Owner owner;
++			if (!take(owner)) {
++				break;
++			}
++			owner = Owner();
++			if (!has_work() || p_usec() - start >= 300) {
++				break;
++			}
++		}
++	}
++
++	void close() {
++		{
++			std::lock_guard<std::mutex> lock(mutex);
++			accepting.store(false, std::memory_order_release);
++		}
++		for (;;) {
++			Owner owner;
++			if (!take(owner)) {
++				break;
++			}
++		}
++	}
++};
+diff --git a/modules/mono/sts2_release.h b/modules/mono/sts2_release.h
+new file mode 100644
+--- /dev/null
++++ b/modules/mono/sts2_release.h
+@@ -0,0 +1,61 @@
++#pragma once
++
++#if defined(ANDROID_ENABLED) && !defined(TOOLS_ENABLED)
++#include "sts2_release_queue.h"
++#include "core/object/ref_counted.h"
++#include "core/os/os.h"
++#include "core/os/sts2_trace.h"
++#include "core/os/thread.h"
++#include <dlfcn.h>
++#include <memory>
++#include <sys/system_properties.h>
++
++struct _MonoInternalThread;
++namespace sts2_release {
++// Adopt the wrapper's existing native reference without calling reference():
++// a 1 -> 2 transition could resurrect or swap its dying weak GC handle.
++struct Unref {
++	void operator()(RefCounted *p_owner) const {
++		if (p_owner->unreference()) {
++			memdelete(p_owner);
++		}
++	}
++};
++struct Work {
++	Variant value;
++	std::unique_ptr<RefCounted, Unref> reference;
++};
++inline Sts2ReleaseQueue<Work, 1024> queue;
++using Current = _MonoInternalThread *(*)();
++using IsFinalizer = int (*)(_MonoInternalThread *);
++inline Current current = nullptr;
++inline IsFinalizer is_finalizer = nullptr;
++
++inline void start(void *p_vm) {
++	char option[PROP_VALUE_MAX];
++	if (!p_vm || (__system_property_get("debug.sts2.defer_release", option) == 1 && option[0] == '0')) {
++		return;
++	}
++	current = reinterpret_cast<Current>(dlsym(p_vm, "mono_thread_internal_current"));
++	is_finalizer = reinterpret_cast<IsFinalizer>(dlsym(p_vm, "mono_gc_is_finalizer_internal_thread"));
++	if (current && is_finalizer) {
++		queue.open();
++	}
++}
++
++inline bool on_finalizer() {
++	if (Thread::is_main_thread() || !queue.enabled()) {
++		return false;
++	}
++	_MonoInternalThread *thread = current();
++	return thread && is_finalizer(thread);
++}
++
++inline void drain() {
++	if (queue.has_work() && Thread::is_main_thread()) {
++		Sts2Trace trace("sts2.deferred_release");
++		queue.drain([] { return OS::get_singleton()->get_ticks_usec(); });
++	}
++}
++} // namespace sts2_release
++#endif
+diff --git a/modules/mono/mono_gd/gd_mono.cpp b/modules/mono/mono_gd/gd_mono.cpp
+--- a/modules/mono/mono_gd/gd_mono.cpp
++++ b/modules/mono/mono_gd/gd_mono.cpp
+@@ -34,3 +34,4 @@
+ #include "../csharp_script.h"
++#include "../sts2_release.h"
+ #include "../glue/runtime_interop.h"
+ #include "../godotsharp_dirs.h"
+@@ -720,5 +721,6 @@
+ 	_on_core_api_assembly_loaded();
+ 
+ #if defined(ANDROID_ENABLED) && !defined(TOOLS_ENABLED)
++	sts2_release::start(coreclr_dll_handle);
+ 	if (compat_apply) {
+ 		compat_apply();
+diff --git a/modules/mono/csharp_script.cpp b/modules/mono/csharp_script.cpp
+--- a/modules/mono/csharp_script.cpp
++++ b/modules/mono/csharp_script.cpp
+@@ -31,4 +31,5 @@
+ #include "csharp_script.h"
++#include "sts2_release.h"
+ #include "core/os/sts2_trace.h"
+ 
+ #include "godotsharp_dirs.h"
+@@ -140,7 +141,11 @@
+ 	if (finalized) {
+ 		return;
+ 	}
+ 
++#if defined(ANDROID_ENABLED) && !defined(TOOLS_ENABLED)
++	// Flush before DisposablesTracker and the binding table are torn down.
++	sts2_release::queue.close();
++#endif
+ 	if (gdmono && gdmono->is_runtime_initialized() && GDMonoCache::godot_api_cache_updated) {
+ 		GDMonoCache::managed_callbacks.DisposablesTracker_OnGodotShuttingDown();
+ 	}
+@@ -538,4 +543,7 @@
+ void CSharpLanguage::frame() {
+ 	if (gdmono && gdmono->is_runtime_initialized() && GDMonoCache::godot_api_cache_updated) {
++#if defined(ANDROID_ENABLED) && !defined(TOOLS_ENABLED)
++		sts2_release::drain();
++#endif
+ 		Sts2Trace scheduler_trace("sts2.managed_frame");
+ 		GDMonoCache::managed_callbacks.ScriptManagerBridge_FrameCallback();
+diff --git a/modules/mono/glue/runtime_interop.cpp b/modules/mono/glue/runtime_interop.cpp
+--- a/modules/mono/glue/runtime_interop.cpp
++++ b/modules/mono/glue/runtime_interop.cpp
+@@ -33,3 +33,4 @@
+ #include "../csharp_script.h"
++#include "../sts2_release.h"
+ #include "../interop_types.h"
+ #include "../managed_callable.h"
+@@ -196,6 +197,27 @@
+ 	// Unsafe refcount decrement. The managed instance also counts as a reference.
+ 	// See: CSharpLanguage::alloc_instance_binding_data(Object *p_object)
+ 	CSharpLanguage::get_singleton()->pre_unsafe_unreference(rc);
++#if defined(ANDROID_ENABLED) && !defined(TOOLS_ENABLED)
++	// Keep the existing reference alive, never a dead Object* or a GCHandle.
++	// Script instances need event teardown and may recreate a managed peer;
++	// they and explicit Dispose stay entirely on the stock path.
++	if (p_is_finalizer && p_gchandle_to_free.value && !rc->get_script_instance() &&
++			rc->get_reference_count() == 1 && sts2_release::on_finalizer()) {
++		void *binding = CSharpLanguage::get_existing_instance_binding(rc);
++		if (binding) {
++			CSharpScriptBinding &peer = static_cast<RBMap<Object *, CSharpScriptBinding>::Element *>(binding)->get();
++			if (peer.inited && peer.gchandle.is_weak() && peer.gchandle.get_intptr() == p_gchandle_to_free) {
++				CSharpLanguage::release_binding_gchandle_thread_safe(p_gchandle_to_free, peer);
++				// A later wrapper owns its own reference. Do not touch its handle
++				// when draining. Overflow/close drops our reference here instead.
++				sts2_release::Work work;
++				work.reference.reset(rc);
++				sts2_release::queue.push(std::move(work));
++				return;
++			}
++		}
++	}
++#endif
+ 	if (rc->unreference()) {
+ 		memdelete(rc);
+ 	} else {
+@@ -1023,5 +1045,15 @@
+ void godotsharp_variant_destroy(Variant *p_self) {
++#if defined(ANDROID_ENABLED) && !defined(TOOLS_ENABLED)
++	// Move only owning values that can cascade into Object destruction. The
++	// managed slot still gets exactly one destructor (now a NIL Variant).
++	if ((p_self->is_ref_counted() || p_self->get_type() == Variant::ARRAY ||
++			p_self->get_type() == Variant::DICTIONARY || p_self->get_type() == Variant::CALLABLE) && sts2_release::on_finalizer()) {
++		sts2_release::Work work;
++		work.value = std::move(*p_self);
++		sts2_release::queue.push(std::move(work));
++	}
++#endif
+ 	p_self->~Variant();
+ }
+ 
+ void godotsharp_string_destroy(String *p_self) {

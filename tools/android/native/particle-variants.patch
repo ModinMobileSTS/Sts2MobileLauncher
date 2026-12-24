@@ -1,0 +1,278 @@
+diff --git a/scene/resources/particle_process_material.h b/scene/resources/particle_process_material.h
+--- a/scene/resources/particle_process_material.h
++++ b/scene/resources/particle_process_material.h
+@@ -127,6 +127,9 @@
+ 		uint64_t emission_curve : 1;
+ 		uint64_t has_initial_ramp : 1;
+ 		uint64_t orbit_uses_curve_xyz : 1;
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++		uint64_t shared_display_curves : 1;
++#endif
+ 
+ 		MaterialKey() {
+ 			memset(this, 0, sizeof(MaterialKey));
+@@ -155,6 +158,10 @@
+ 	MaterialKey current_key;
+ 	RID shader_rid;
+ 
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++	void _canonicalize_gl_2d_key(MaterialKey &r_key) const;
++#endif
++
+ 	_FORCE_INLINE_ MaterialKey _compute_key() const {
+ 		MaterialKey mk;
+ 
+@@ -184,6 +191,9 @@
+ 			}
+ 		}
+ 
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++		_canonicalize_gl_2d_key(mk);
++#endif
+ 		return mk;
+ 	}
+ 
+@@ -318,6 +328,10 @@
+ 	Vector3 velocity_pivot;
+ 
+ 	bool particle_flags[PARTICLE_FLAG_MAX];
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++	uint8_t current_display_curves = 0;
++	uint8_t current_motion_flags = 0;
++#endif
+ 
+ 	EmissionShape emission_shape;
+ 	float emission_sphere_radius = 0.0f;
+diff --git a/scene/resources/particle_process_material.cpp b/scene/resources/particle_process_material.cpp
+--- a/scene/resources/particle_process_material.cpp
++++ b/scene/resources/particle_process_material.cpp
+@@ -147,12 +147,72 @@
+ 	shader_names = nullptr;
+ }
+ 
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++static bool _sts2_gl_2d(bool p_disable_z) {
++	return p_disable_z && RS::get_singleton()->get_current_rendering_method() == "gl_compatibility";
++}
++
++void ParticleProcessMaterial::_canonicalize_gl_2d_key(MaterialKey &r_key) const {
++	if (!_sts2_gl_2d(particle_flags[PARTICLE_FLAG_DISABLE_Z])) {
++		return;
++	}
++
++	// Match the actual .r vs .b branch even for a script-supplied Texture2D.
++	if (tex_parameters[PARAM_ORBIT_VELOCITY].is_valid()) {
++		r_key.orbit_uses_curve_xyz = !Object::cast_to<CurveTexture>(tex_parameters[PARAM_ORBIT_VELOCITY].ptr());
++	}
++	if (turbulence_enabled || collision_mode != COLLISION_DISABLED || collision_scale || sub_emitter_mode != SUB_EMITTER_DISABLED) {
++		return;
++	}
++
++	// Eligibility must not depend on any of the four merged slots. Allow at most
++	// nine material samplers, leaving room for GL_TEXTURE0 (heightmap) on ES 3.
++	constexpr uint64_t scale_bit = uint64_t(1) << PARAM_SCALE;
++	int other_samplers = __builtin_popcountll(r_key.texture_mask & ~scale_bit) + r_key.limiter_curve + r_key.emission_curve;
++	if (emission_shape == EMISSION_SHAPE_POINTS || emission_shape == EMISSION_SHAPE_DIRECTED_POINTS) {
++		other_samplers += 1 + (emission_shape == EMISSION_SHAPE_DIRECTED_POINTS) + r_key.has_emission_color;
++	}
++	if (other_samplers > 5) {
++		return;
++	}
++
++	r_key.shared_display_curves = 1;
++	r_key.texture_mask &= ~scale_bit;
++	r_key.texture_color = 0;
++	r_key.alpha_curve = 0;
++	r_key.has_initial_ramp = 0;
++	// Rotation around Y has no code in the disable-Z branch. Alignment and
++	// friction use per-material uniforms; do not change the resource itself.
++	r_key.particle_flags &= ~((1U << PARTICLE_FLAG_ROTATE_Y) | (1U << PARTICLE_FLAG_ALIGN_Y_TO_VELOCITY) | (1U << PARTICLE_FLAG_DAMPING_AS_FRICTION));
++}
++#endif
++
+ void ParticleProcessMaterial::_update_shader() {
+ 	if (!_is_initialized()) {
+ 		_mark_ready();
+ 	}
+ 
+ 	MaterialKey mk = _compute_key();
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++	const bool shared = mk.shared_display_curves;
++	if (shared) {
++		// GLES expands the low bits of an integer into bvec components in xyzw
++		// order. Update before both cache hits, including removal of the last RID.
++		const uint8_t curves = color_ramp.is_valid() | (alpha_curve.is_valid() << 1) |
++				(tex_parameters[PARAM_SCALE].is_valid() << 2) | (color_initial_ramp.is_valid() << 3);
++		const uint8_t motion = particle_flags[PARTICLE_FLAG_ALIGN_Y_TO_VELOCITY] | (particle_flags[PARTICLE_FLAG_DAMPING_AS_FRICTION] << 1);
++		if (!current_key.shared_display_curves || current_display_curves != curves) {
++			RS::get_singleton()->material_set_param(_get_material(), SNAME("_display_curves"), curves);
++			current_display_curves = curves;
++		}
++		if (!current_key.shared_display_curves || current_motion_flags != motion) {
++			RS::get_singleton()->material_set_param(_get_material(), SNAME("_motion_flags"), motion);
++			current_motion_flags = motion;
++		}
++	}
++#else
++	constexpr bool shared = false;
++#endif
+ 	if (mk == current_key) {
+ 		return; // No update required in the end.
+ 	}
+@@ -310,14 +370,18 @@
+ 
+ 	code += "uniform vec3 gravity;\n";
+ 
+-	if (color_ramp.is_valid()) {
++	if (shared) {
++		code += "uniform bvec4 _display_curves;\n";
++		code += "uniform bvec2 _motion_flags;\n";
++	}
++	if (shared || color_ramp.is_valid()) {
+ 		code += "uniform sampler2D color_ramp : repeat_disable;\n";
+ 	}
+ 
+-	if (color_initial_ramp.is_valid()) {
++	if (shared || color_initial_ramp.is_valid()) {
+ 		code += "uniform sampler2D color_initial_ramp : repeat_disable;\n";
+ 	}
+-	if (alpha_curve.is_valid()) {
++	if (shared || alpha_curve.is_valid()) {
+ 		code += "uniform sampler2D alpha_curve : repeat_disable;\n";
+ 	}
+ 	if (emission_curve.is_valid()) {
+@@ -348,7 +412,7 @@
+ 	if (tex_parameters[PARAM_ANGLE].is_valid()) {
+ 		code += "uniform sampler2D angle_texture : repeat_disable;\n";
+ 	}
+-	if (tex_parameters[PARAM_SCALE].is_valid()) {
++	if (shared || tex_parameters[PARAM_SCALE].is_valid()) {
+ 		code += "uniform sampler2D scale_curve : repeat_disable;\n";
+ 	}
+ 	if (tex_parameters[PARAM_HUE_VARIATION].is_valid()) {
+@@ -624,9 +688,21 @@
+ 	code += "	params.animation_offset = mix(anim_offset_min, anim_offset_max, rand_from_seed(alt_seed));\n";
+ 	code += "	params.lifetime = (1.0 - lifetime_randomness * rand_from_seed(alt_seed));\n";
+ 	code += "	params.color = color_value;\n";
+-	if (color_initial_ramp.is_valid()) {
+-		code += "	params.color *= texture(color_initial_ramp, vec2(rand_from_seed(alt_seed)));\n";
+-	}
++	auto add_display_op = [&](bool p_used, const char *p_component, const char *p_operation) {
++		if (shared) {
++			code += "\tif (_display_curves.";
++			code += p_component;
++			code += ") {\n\t";
++		}
++		if (shared || p_used) {
++			code += p_operation;
++		}
++		if (shared) {
++			code += "\t}\n";
++		}
++	};
++	// Keep the random draw inside the branch: disabled ramps must not advance alt_seed.
++	add_display_op(color_initial_ramp.is_valid(), "w", "\tparams.color *= texture(color_initial_ramp, vec2(rand_from_seed(alt_seed)));\n");
+ 	if (emission_shape == EMISSION_SHAPE_POINTS || emission_shape == EMISSION_SHAPE_DIRECTED_POINTS) {
+ 		code += "	params.emission_texture_position = rand_from_seed(alt_seed);\n";
+ 
+@@ -642,9 +718,7 @@
+ 	// Process display parameters that are bound solely by lifetime.
+ 	code += "void process_display_param(inout DisplayParameters parameters, float lifetime) {\n";
+ 	code += "	// Compile-time add textures.\n";
+-	if (tex_parameters[PARAM_SCALE].is_valid()) {
+-		code += "	parameters.scale *= texture(scale_curve, vec2(lifetime)).rgb;\n";
+-	}
++	add_display_op(tex_parameters[PARAM_SCALE].is_valid(), "z", "\tparameters.scale *= texture(scale_curve, vec2(lifetime)).rgb;\n");
+ 	if (tex_parameters[PARAM_HUE_VARIATION].is_valid()) {
+ 		code += "	parameters.hue_rotation *= texture(hue_rot_curve, vec2(lifetime)).r;\n";
+ 	}
+@@ -654,12 +728,8 @@
+ 	if (tex_parameters[PARAM_ANIM_SPEED].is_valid()) {
+ 		code += "	parameters.animation_speed *= texture(animation_speed_curve, vec2(lifetime)).r;\n";
+ 	}
+-	if (color_ramp.is_valid()) {
+-		code += "	parameters.color *= texture(color_ramp, vec2(lifetime));\n";
+-	}
+-	if (alpha_curve.is_valid()) {
+-		code += "	parameters.color.a *= texture(alpha_curve, vec2(lifetime)).r;\n";
+-	}
++	add_display_op(color_ramp.is_valid(), "x", "\tparameters.color *= texture(color_ramp, vec2(lifetime));\n");
++	add_display_op(alpha_curve.is_valid(), "y", "\tparameters.color.a *= texture(alpha_curve, vec2(lifetime)).r;\n");
+ 	code += "	parameters.color = rotate_hue(parameters.color, parameters.hue_rotation);\n";
+ 	if (emission_curve.is_valid()) {
+ 		code += "	parameters.color.rgb *= 1.0 + texture(emission_curve, vec2(lifetime)).r;\n";
+@@ -1030,15 +1100,25 @@
+ 	code += "		// Copied from previous version.\n";
+ 	code += "		if (physics_params.damping > 0.0) {\n";
+ 	code += "			float v = length(VELOCITY);\n";
+-	if (!particle_flags[PARTICLE_FLAG_DAMPING_AS_FRICTION]) {
++	if (shared) {
++		code += "\t\t\tif (!_motion_flags.y) {\n";
++	}
++	if (shared || !particle_flags[PARTICLE_FLAG_DAMPING_AS_FRICTION]) {
+ 		code += "			v -= physics_params.damping * DELTA;\n";
+-	} else {
++	}
++	if (shared) {
++		code += "\t\t\t} else {\n";
++	}
++	if (shared || particle_flags[PARTICLE_FLAG_DAMPING_AS_FRICTION]) {
+ 		code += "			if (v > 0.001) {\n";
+ 		code += "				// Realistic friction formula. We assume the mass of a particle to be 0.05 kg.\n";
+ 		code += "				float damp = v * v * physics_params.damping * 0.05 * DELTA;\n";
+ 		code += "				v -= damp;\n";
+ 		code += "			}\n";
+ 	}
++	if (shared) {
++		code += "\t\t\t}\n";
++	}
+ 	code += "			if (v < 0.0) {\n";
+ 	code += "				VELOCITY = vec3(0.0);\n";
+ 	code += "			} else {\n";
+@@ -1119,7 +1199,10 @@
+ 	code += "	COLOR = params.color;\n\n";
+ 
+ 	if (particle_flags[PARTICLE_FLAG_DISABLE_Z]) {
+-		if (particle_flags[PARTICLE_FLAG_ALIGN_Y_TO_VELOCITY]) {
++		if (shared) {
++			code += "\tif (_motion_flags.x) {\n";
++		}
++		if (shared || particle_flags[PARTICLE_FLAG_ALIGN_Y_TO_VELOCITY]) {
+ 			code += "	if (length(final_velocity) > 0.0) {\n";
+ 			code += "		TRANSFORM[1].xyz = normalize(final_velocity);\n";
+ 			code += "	} else {\n";
+@@ -1127,11 +1210,18 @@
+ 			code += "	}\n";
+ 			code += "	TRANSFORM[0].xyz = normalize(cross(TRANSFORM[1].xyz, TRANSFORM[2].xyz));\n";
+ 			code += "	TRANSFORM[2] = vec4(0.0, 0.0, 1.0, 0.0);\n";
+-		} else {
++		}
++		if (shared) {
++			code += "\t} else {\n";
++		}
++		if (shared || !particle_flags[PARTICLE_FLAG_ALIGN_Y_TO_VELOCITY]) {
+ 			code += "	TRANSFORM[0] = vec4(cos(CUSTOM.x), -sin(CUSTOM.x), 0.0, 0.0);\n";
+ 			code += "	TRANSFORM[1] = vec4(sin(CUSTOM.x), cos(CUSTOM.x), 0.0, 0.0);\n";
+ 			code += "	TRANSFORM[2] = vec4(0.0, 0.0, 1.0, 0.0);\n";
+ 		}
++		if (shared) {
++			code += "\t}\n";
++		}
+ 	} else {
+ 		// Orient particle Y towards velocity.
+ 		if (particle_flags[PARTICLE_FLAG_ALIGN_Y_TO_VELOCITY]) {
+@@ -1228,7 +1318,13 @@
+ 	// We must create the shader outside the shader_map_mutex to avoid potential deadlocks with
+ 	// other tasks in the WorkerThreadPool simultaneously creating materials, which
+ 	// may also hold the shared shader_map_mutex lock.
+-	RID new_shader = RS::get_singleton()->shader_create_from_code(code);
++	String path_hint;
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++	if (_sts2_gl_2d(particle_flags[PARTICLE_FLAG_DISABLE_Z])) {
++		path_hint = "sts2-ppm:" + itos(get_warmup_key());
++	}
++#endif
++	RID new_shader = RS::get_singleton()->shader_create_from_code(code, path_hint);
+ 
+ 	MutexLock lock(shader_map_mutex);
+ 

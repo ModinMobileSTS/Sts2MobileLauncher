@@ -4,7 +4,8 @@
 
 ## 1. 键鼠与触屏自动切换（`MobileInputPolicy`）与指针输入
 
-- **切换原则**：由 full compat 的 `MobileInputPolicy` / `MobileInputPolicyPatches` 按实际输入自动切换，不按设备连接切换、不新增设置/轮询/每帧扫描。真实硬件键首按、鼠标按键/滚轮或累计 4 逻辑像素净移动恢复 PC 交互；下一次手指按下恢复触屏设置。虚拟全键盘/IME、系统音量/Back 与手柄不得冒充实体键盘；浮动触屏鼠标经 `onSyntheticTouchMouseEvent()` 显式标 Touch，引擎仿真 `Device=-1` 同属触屏。实体 Escape 保留真实可重绑定按下/松开，Android Back 才走 cancel/pause。
+- **启动策略**：`android_input_mode=peripheral` 仅启动时读取，跳过自动观察器、触摸出牌、预览、二次确认、Tooltip、手牌与表情补丁；不处理双指或菜单手指拖动，不阻断原版输入。必须独立保留光标恢复、Android Back、手柄扳机、菜单滚轮与焦点跟随。回归：`MobileHotPath.Tests -- --peripheral`、`FramePreparation.Tests`、`AndroidSettingsMerge.Tests`。
+- **自动模式（默认）**：由 full compat 的 `MobileInputPolicy` / `MobileInputPolicyPatches` 按实际输入自动切换，不按设备连接切换、不轮询或每帧扫描。真实硬件键首按、鼠标按键/滚轮或累计 4 逻辑像素净移动恢复 PC 交互；下一次手指按下恢复触屏设置。虚拟全键盘/IME、系统音量/Back 与手柄不得冒充实体键盘；浮动触屏鼠标经 `onSyntheticTouchMouseEvent()` 显式标 Touch，引擎仿真 `Device=-1` 同属触屏。实体 Escape 保留真实可重绑定按下/松开，Android Back 才走 cancel/pause。
 - **来源 ABI**：固定为 `GodotInputSourceHost` singleton + `android_input_source(int)`（`Unknown=0`、`Touch=1`、`HardwareMouse=2`、`HardwareKeyboard=3`、`Virtual=4`）。先 `Connect` 再 `bindInputSource(long)` 传 plugin 的 `GetInstanceId`；staged pooled runnable 携带 source/epoch，native 派发前在 Godot 主线程同步发边界，C# 先 flush 旧来源再更新。`NGame` Ready 后通过 root 最后一个 sibling 的 plain Node + GDScript `_input` 信号先于游戏/GUI 观察（不得依赖无胶水的 C# 节点 override，不得用 UI 线程瞬时全局 bool 推测来源）。
 - **手势锁与 Reset 区分**：
   - 已按下指针手势锁定策略，待相关触点/仿真鼠标/多按钮全松开且 GUI 收尾后才提交待切换；竞争来源的指针流与残余释放必须吞掉，键盘热键仍传递。
@@ -34,13 +35,25 @@
 ## 3. 预加载、热身、VFX 池与资源生命周期
 
 - **底层优化模式（`PreloadPolicy`）、后台 JIT 与热路径补丁**：
-  - `PreloadPolicy` 按启动选择唯一模式：`android_low_level_optimization_enabled` 与 `android_optimization_{gles,combat_code,vfx,learning}_enabled` 均缺省开，不覆盖旧 `preload_*`；仅旧模式允许旧开关热更新。GLES `2d-v3` 私扫非 debug 场景、材质与独立 shader，不能在失败时退回完整场景解码；额外常驻 VFX 仅限 `WarmAssetPolicy.CombatEffects`，不得经学习列表或通用启动快照重新锁死房间专属资源。主菜单根直接持有背景；不要把整个 `MainMenuSet` 固定。房间收集成功后仅在单人遮罩内周期性 purge，不恢复独占 Dispose。
+  - `PreloadPolicy` 按启动选择唯一模式：`android_low_level_optimization_enabled` 与 `android_optimization_{gles,combat_code,vfx,learning}_enabled` 均缺省开，不覆盖旧 `preload_*`；仅旧模式允许旧开关热更新。GLES `2d-v4` 私扫非 debug 场景、材质与独立 shader，不能在失败时退回完整场景解码；额外常驻 VFX 仅限 `WarmAssetPolicy.CombatEffects`，不得经学习列表或通用启动快照重新锁死房间专属资源。主菜单根直接持有背景；不要把整个 `MainMenuSet` 固定。房间收集成功后仅在单人遮罩内周期性 purge，不恢复独占 Dispose。
+  - `FloorParticlePatches` 仅 114/115 的 Android GLES，`NTreasureRoom` 与 `NVfxParticleSystem` 分别核对自有 Ready、场景与 shader 指纹、节点和子资源；宝箱 18 位全关，其他七场景仅缩放位开。预热与发射共用同一检查和三采样器程序；不要给原始 `particles_floor_collision.gdshader` 放开独立扫描、替身或学习通路。`FramePreparation.Tests` 用 `STS2_FRAME_FLOOR_PCK` 指向相应原版 PCK。
+  - `preload-gles.json` 仅同一预热指纹、GLES 和学习同时开启时重放。最多 32 条经过校验的 2D 材质键或本体独立着色器，启动完成后才采集；后台仅处理字符串和文件。禁止重放外部源码、资源指针或盲信旧 mask。回归 `CombatHotPath.Tests`、`RoomWarmup.Tests`，真机复查冷启动、重启、换 MOD、开箱及首次战斗。
   - 图鉴分帧不得在创建单个节点或 `AddChild` 中间让帧；取消后仍要收取已接受的 threaded request，禁止发布过期选择。验证快速切换/重开、全锁首屏、滚动筛选、方向导航中途接管、语言和缩放改变、普通 MOD 及性能记录开关。球池与普通 VFX 池分离，只复用已完成原版淡出和退订的视觉；手牌首战仅补池缺口。遮挡时只控制本次暂停的原生 Spine 更新模式，不禁用整棵子树。回归：`CardHotPath.Tests`、`AndroidSettingsMerge.Tests`、`CombatHotPath.Tests`、`FramePreparation.Tests`。
-  - 后台 JIT 仅在配套 `mono_sts2_prejit_method_v1` 可用、主菜单与 ModelDb 就绪后运行。只编译原版和所选兼容方法，不调用游戏、不在工作线程调 Godot/Harmony、不执行 `.cctor`。主线程快照 Harmony 排除与实际 owner 类型，后台解析纯 CLR 元数据。实际游戏程序集发现核心逻辑、结算和常用 UI；不在启动时展开具体模型或为每个 owner 重扫泛型宿主。学习命中不能绕过声明方法和状态机的补丁排除。仅使用已冻结的存档元数据，不冻结配置或写模拟存档。
+  - 后台 JIT 仅在主菜单与 ModelDb 就绪后运行。Mono 仅允许配套 `mono_sts2_prejit_method_v1`；CoreCLR 只对已闭合的安全候选调用 `RuntimeHelpers.PrepareMethod`，启动/总预算 3072/5500；不调用游戏、不在工作线程调 Godot/Harmony、不执行 `.cctor`。主线程按 `(Module, MetadataToken)` 快照 Harmony 排除和实际 owner 类型；学习只针对 `sts2.dll`，不得绕过声明方法和状态机排除。仅使用已冻结的存档元数据，不冻结配置或写模拟存档。
+  - CoreCLR 复用现有 MonoMod `OnMethodCompiled`，只收游戏线程完成的编译，排除后台预热与分层重编译线程；仅用原生代码字节数估计优先级，不当耗时。`preload-jit-coreclr.json` 独立保留 1024 条；同上下文在 3072/5500 基础上等额增加实际准入的最多 1024 个热点和 384 个异步辅助，不挤掉原首回合和房间预算。回调禁止 IO、Godot 调用或保存原生地址。`FirstRunJitProfile.Tests` 需覆盖双宿主冷静态初始化和跨版本回放，`test-coreclr-harmony.sh` 用实际后端检查前后台隔离与重编译。
+  - 单人 `characters=`、`Act=` 和本房快照只投喂当前角色/卡池、幕中怪物与本局/本房模型；先读活动实例，不冷生成 MOD 遭遇或卡池。MOD 白名单只来自 `GetLoadedMods()` 的 `assembly` / `assemblies`，不收动态或可回收程序集，不全扫 DLL。仅展开模型自己声明的实例构造器、方法与对应状态机 `MoveNext`，不为 MOD 闭合本体泛型族。MOD 上限为总预算的 1/5 且最多 1000 次，每个选择批次最多一半。
+  - 普通 MOD 下 `TextLayoutPatches` 独立安装，卡牌 `ReadyPaths` / `Colors` / `Portrait` 按方法退避；`CanPlay` 查询复用继续关闭。原生 Spine 的生物 `_Ready` 与 `SetAnimationTrigger` 唤醒成对退避，其他 `_Ready` 独立检查；不动脚本化 Spine。手牌批处理、球复用、VFX 池不扩大准入。回归同时跑有 MOD、无 MOD 和已有 Harmony owner。
   - `CombatJitPlan` 1–2 个低优先级线程；启动最多 5000，选角/换幕每批 500、当前房间每批 200，进程累计最多 7000 个唯一尝试。房间资产优先，类型快照不能抢占加载时间片。实际能力/球依赖只解析当前模型自己的 IL；不要把泛型宿主当作该模型的引用。`preload-jit.json` 最多 2560 个真实游戏主线程 miss，沿用学习上下文签名；检查同配置重启、换包、补丁过滤、重复房间、并发提交和预算耗尽。`FirstRunJitProfile.Tests` 双版及配套宿主 `--mono` 均需通过。
   - `LibraryGridPatches` 的 `NCardGrid.InitGrid` 在 111–114 无 `_lastFocusedHolder = null`，115 有；两种均须按真实 IL 验证，续行不得执行首轮清空。`HandBatchPatches` 在 1110/1130 的安装与转场调用条件须一致。缺费气泡只缓存场景，含延时释放和 `OwnerFreeingTween` 的活节点不加入池。
   - `IdleFramePacingPatches` / `IdleFramePacingPolicy` 在主菜单/可操作地图静置 5 秒后临时降至 24 FPS，输入恢复用户上限。`RunScenePatches` 只在已核对的 v0.115.0 单人路径增加绘制机会（不在 AddChild/Ready 中间让帧或跨线程操作场景）；地图路径流式查重保持原顺序和 RNG。`CombatListenerSnapshots` 仅在已核对 v0.115.0、首次主菜单 MOD 初始化后启用，线程槽最多留一份容量 ≤512 空列表，遇既有补丁/布局不符/Harmony 重建 `MoveNext` 时退回原版。
   - 所有性能补丁文件同步维护在 `tools/android/stage-bundled-compat-packs.sh` 的 legacy 注入列表。回归：`AndroidSettingsMerge.Tests`、`CombatHotPath.Tests`、`FirstRunJitProfile.Tests`、`IdleFramePacing.Tests`、`AsyncSave.Tests`、`CardHotPath.Tests`、`MapSegment.Tests`。
+  - `CardInterop` 与 `CardHotPathPatches` 一起加入 legacy 清单。手牌枚举必须保留独立有序快照和 MOD 派生对象；输入信号只释放调用方创建的临时 Variant，不释放事件或借用节点。重入回调不得覆盖外层参数。回归：`CardHotPath.Tests`、`MobileHotPath.Tests` 双形状、`FramePreparation.Tests/Main.CardInterop.cs`（真实 GLES）。
+  - 场景 GC 只在成功加载且 `AbstractRoom.Enter` 成功后、单人当前房间且遮罩仍不透明时补判增长。拒绝过期房间和已发生大回收的窗口；沿用 VM 票据，80 ms 是请求收尾的阈值而非暂停上限。不可在 VM 拒绝时补一次同步 Full GC。回归：双形状 `FramePreparation.Tests`（含 `STS2_FRAME_REFERENCE_DLLS`）和 `CardHotPath.Tests`。
+  - 战斗代码扩展只能取真实 IL 的直接调用、闭包与原版值类型异步状态机对应的白名单 CoreLib builder；跳过已有 Harmony owner，按实际 handle 去重，不凭 token 合并泛型。学习文件 schema 2 可记录游戏状态机 TypeDef 提示，必须反查声明并重新过补丁过滤；同游戏 MVID 跨上下文只排序，不增加根或重存旧记录。入手提权每型一次最多 32 个。等待按绘制让帧、检查任务实际退出而非队列已空，限启动进度及 `Opaque()` 单人战斗，禁止在游戏线程 Join。
+- **普通 MOD 的转场边界**：
+  - 只读当前模型、逐模型隔离异常。原版 slug 和硬编码推断不用于 MOD；卡牌只在 `_pool` 已有值时读 `AllPortraitPaths`，不解析 `Pool`。怪物只看声明视觉，严禁读 `MonsterModel.AssetPaths` 构建招式；只用已生成槽位、声明的可能怪物与 `_backgroundAssets`，不生成房间或消耗 RNG。MOD 角色等共享资源随 `Reset` 清掉保留标记，房间资源走原版淘汰。每局计划最多 128 个 MOD 共享类型、本房 64 个，声明路径序列最多 64 项，遵守单人、遮罩和微秒截止时间。
+  - 通用路径准入与学习准入分离：安全 Unicode `res://` 允许 `mods/` 和独立包根，拒绝控制字符、反斜杠、穿越、`user/`、`scenes/debug/`；两种模式学习读写均只放行 `WarmAssetPolicy.CanPin` 的通用本体路径。GLES 冷扫只限 `scenes`、`materials`、`shaders`。选角、幕、房间原版集合完成后最多 35 ms，战斗缓存优先段也受转场前 35 ms 限制，补加载只用剩余预算。按实际缓存实例去重，不持有资源，不得把被截断的延迟材质标为完成。
+  - `RoomVisualWarmup` 只看房间计划中已缓存的场景及已挂载角色，不执行 MOD 脚本；`AnimatedSprite2D` 从活体或 `SceneState` 读取当前动画第 0 帧，不改播放位置、不给替身附脚本、不做跨房间 pin。回归：`RoomWarmup.Tests`（同版原版引用与 target 编译常量，默认及 `--no-vfx`）、`ResourceSafety.Tests`、`AndroidSettingsMerge.Tests`、两种形状 `FramePreparation.Tests`、`SpineWarmup.Tests`。
 - **同步启动预热与帧预算**：
   - 通用/主菜单与学习/实战补全资源在 Godot 主线程用 `ResourceLoader.Load`，通用/主菜单按约 2 ms 时间片让帧；VFX 同步加载/实例化/释放并逐项让帧；**禁止**加 `Task.Run` 场景操作。
   - `RuntimeAssetLoadingPatches` 的时间、总数和各阶段配额由所有 `AssetLoadingSession` 共享（约 2ms 协作时间预算，各阶段最多 8 项），VFX 在途轮询与逐项出队分别计费；不伪造空队列、不改错误处理/在途上限/VFX 串行语义。已核对版本成功加载 run/act/room（含同步缓存命中）留出绘制机会，失败和取消直接传递。
@@ -62,6 +75,7 @@
   - `UiScalePatches`：静态缩放订阅在 `TreeExiting` 立即退订、重进树恢复、重复 Ready 不重复订阅；不得为掩盖滞留恢复全局强 Dispose。
   - `AndroidParticlePreprocessPatches`：仅战斗背景/先古初始化后遍历已知瀑布巨人与欧罗巴斯背景，缩短标准材质、非 burst/one-shot/trail/sub-emitter 持续环境粒子超过两周期的 preprocess（保留至少一周期与原相位），不全局 patch 粒子。回归：`port-mod/tools/test-resource-safety.sh`。
   - `TransitionMaterialPatches`（复制 `NTransition` fade/fight `ShaderMaterial`）与 `MapDrawingSceneCachePatches`（`v0.107.0-beta`/`v0.107.1`/`v0.108.0` 自持 `map_line_draw`/`map_line_erase` 的 `PackedScene`）作为 owner 纵深防护保留。
+- **性能记录遮罩**：选角后 `RoomFadeIn` 只归零 `threshold`，不会移除角色内嵌 shader。`FrameMask` 只在 shader 切换时核对代码指纹，逐帧读取阈值、背景和扫掠；不能凭子资源路径、`InTransition` 或房间类型推断透明。`FrameMaskPolicy` 证据位与 `FrameState.describe` 顺序一致，只追加。回归时将 `STS2_FRAME_TRANSITION_MATERIAL` 指向解包的 `materials/transitions/fool_transition_mat.tres` 或其他原版角色转场文件，检查实际像素与遮罩端点。
 - **`FramePreparation.Tests` 回归注意**：使用官方 Godot 4.5.1 .NET 真实 renderer（RenderWarmup/GLES 像素/CrystalSphere/Particles 检查**不能**用 `--headless`，无显示器用 Xvfb/Mesa）；Linux Ekyso Harmony 需 `LD_PRELOAD=libgcc_s.so.1`；`STS2_FRAME_REFERENCE_DLLS` 可传分号分隔原版 DLL 仅做只读 Cecil 合约检查；v0.113+ 宝箱/渲染加 `-p:Sts2Target1130=true -p:TreasureHolderLayoutShape=true`（普通旧形状仍须通过）。
 
 ## 4. Shader 兼容与 Maleoon 降级（`ShaderCompatibilityPatches`）

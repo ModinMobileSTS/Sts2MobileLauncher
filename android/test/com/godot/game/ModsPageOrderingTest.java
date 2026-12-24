@@ -3,6 +3,7 @@ package com.godot.game;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 import android.view.ContextThemeWrapper;
 import android.view.View;
 import android.widget.EditText;
@@ -26,6 +27,8 @@ import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.annotation.LooperMode;
 import org.robolectric.shadows.ShadowDialog;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -44,6 +47,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.ZipInputStream;
 
 import static org.junit.Assert.*;
 
@@ -154,6 +158,81 @@ public class ModsPageOrderingTest {
 			dates.clear();
 			local.findViewsWithText(dates, activity.getString(R.string.mod_install_dates, "—", "—"), View.FIND_VIEWS_WITH_TEXT);
 			assertEquals(1, dates.size());
+		}
+	}
+
+	@Test @Config(qualifiers = "zh-rCN-w320dp-h960dp-mdpi")
+	@GraphicsMode(GraphicsMode.Mode.NATIVE)
+	public void cardAndCollapsedSelectionPanelExportExactlyTheChosenMods() throws Exception {
+		File root = repository.getModsRootDir();
+		Files.createDirectories(root.toPath());
+		for (String id : List.of("Alpha", "Beta")) {
+			Files.write(new File(root, id + ".json").toPath(), ("{\"id\":\"" + id + "\"}").getBytes(StandardCharsets.UTF_8));
+		}
+		try (ActivityController<ExportActivity> host = Robolectric.buildActivity(ExportActivity.class)) {
+			ExportActivity activity = host.get();
+			activity.setTheme(R.style.Theme_Sts2ExtraSettings);
+			setFieldOnActivity(activity, "repository", repository);
+			setFieldOnActivity(activity, "directoriesReady", true);
+			page = new ModsPage(activity, repository, activity);
+			View view = page.build();
+			finishScan();
+			layoutPage(view, 320);
+			RecyclerView recycler = field(page, "recyclerView");
+			GridLayoutManager grid = (GridLayoutManager) recycler.getLayoutManager();
+			assertTrue(grid.findViewByPosition(1).performClick());
+			org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+			layoutPage(view, 320);
+			View card = grid.findViewByPosition(1);
+			View export = findAction(card, R.string.mod_action_export, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+			assertTrue(export.performClick());
+			var single = org.robolectric.Shadows.shadowOf(activity).getNextStartedActivityForResult();
+			assertEquals(Intent.ACTION_CREATE_DOCUMENT, single.intent.getAction());
+			assertEquals("application/zip", single.intent.getType());
+			assertEquals("Alpha.zip", single.intent.getStringExtra(Intent.EXTRA_TITLE));
+			activity.onActivityResult(single.requestCode, Activity.RESULT_CANCELED, null);
+			assertTrue(card.performLongClick());
+			layoutPage(view, 320);
+			assertTrue(grid.findViewByPosition(2).performClick());
+			layoutPage(view, 320);
+			View panel = field(page, "bottomPanelCard");
+			assertTrue(findAction(panel, R.string.mod_action_export, View.FIND_VIEWS_WITH_TEXT).isEnabled());
+			assertTrue(findAction(panel, R.string.mod_selection_panel_collapse, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION).performClick());
+			layoutPage(view, 320);
+			assertTrue(findAction(panel, R.string.mod_action_export, View.FIND_VIEWS_WITH_TEXT).performClick());
+			var batch = org.robolectric.Shadows.shadowOf(activity).getNextStartedActivityForResult();
+			assertEquals(Intent.ACTION_CREATE_DOCUMENT, batch.intent.getAction());
+			assertTrue(batch.intent.getStringExtra(Intent.EXTRA_TITLE).endsWith(".zip"));
+			Uri output = Uri.parse("content://exports/chosen.zip");
+			ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+			org.robolectric.Shadows.shadowOf(context.getContentResolver()).registerOutputStream(output, bytes);
+			activity.onActivityResult(batch.requestCode, Activity.RESULT_OK, new Intent().setData(output));
+			try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+				assertEquals("Alpha.zip", zip.getNextEntry().getName());
+				assertEquals("Beta.zip", zip.getNextEntry().getName());
+				assertNull(zip.getNextEntry());
+			}
+		}
+	}
+
+	private static View findAction(View root, int label, int flag) {
+		ArrayList<View> found = new ArrayList<>();
+		root.findViewsWithText(found, root.getResources().getString(label), flag);
+		assertEquals(1, found.size());
+		View button = found.get(0);
+		assertTrue(button.getWidth() > 0 && button.getLeft() >= 0 && button.getRight() <= ((View) button.getParent()).getWidth());
+		return button;
+	}
+
+	private static void setFieldOnActivity(GameSettingsActivity activity, String name, Object value) throws Exception {
+		Field field = GameSettingsActivity.class.getDeclaredField(name);
+		field.setAccessible(true);
+		field.set(activity, value);
+	}
+
+	public static class ExportActivity extends GameSettingsActivity {
+		@Override public void runAsyncOperation(String busyMessage, ExtraSettingsRepository.ThrowingSupplier<String> operation) {
+			try { operation.run(); } catch (Exception failure) { throw new AssertionError(failure); }
 		}
 	}
 
@@ -547,7 +626,7 @@ public class ModsPageOrderingTest {
 			ExtraSettingsRepository.ModEntry entry = new ExtraSettingsRepository.ModEntry(
 				new File(context.getCacheDir(), id + ".json"), id, id,
 				id.equals("A") || id.equals("B") ? "match " + id : id,
-				id + ".json", "1.0", "fixture", "", "", "", Collections.emptyList(), true, false, true, false);
+				id + ".json", "1.0", "fixture", "", "", "", Collections.emptyList(), true, false, true, false, false);
 			entries.put(id, entry);
 			result.add(entry);
 			repository.setModDisabled(settings, id, false);

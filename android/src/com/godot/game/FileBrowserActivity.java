@@ -709,7 +709,9 @@ public class FileBrowserActivity extends AppCompatActivity {
 			return;
 		}
 		try {
-			if (FileBrowserSupport.isProbablyText(file)) {
+			if (PerformanceReport.isRecording(file)) {
+				startActivity(PerformanceAnalyzerActivity.createIntent(this, file));
+			} else if (FileBrowserSupport.isProbablyText(file)) {
 				openTextEditor(file);
 			} else {
 				openExternalFile(file, false);

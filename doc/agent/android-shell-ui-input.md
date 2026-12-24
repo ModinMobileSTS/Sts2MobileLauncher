@@ -4,6 +4,8 @@
 
 ## 1. 包名、入口与通用弹窗/布局规范
 
+- 双运行时在启动配置中选择，`instance.json.use_mono` 缺省为 false，单运行时包隐藏选择但编辑不清除偏好。准备令牌必须绑定选择，游戏启动通过校验后才设置进程级 VM；不可在 Application 初始化时锁定。测试 `LaunchProfileEditorRuntimeUiTest`、`LaunchProfileRuntimePersistenceTest` 和 `CompatLaunchReadinessTest`。
+
 - **Java package vs `applicationId`**：Java package 保持 `com.godot.game`（C# helper 和 patched runtime 默认找 `com.godot.game.GodotApp`）；实际 `applicationId` 在 `android/gradle.properties` 中为 `com.megacrit.sts2re`。改 `applicationId` 须同步 shortcuts、FileProvider、manifest、Gradle 与所有硬编码包名。
 - **默认入口**：`GameSettingsActivity` 是默认 `LAUNCHER`；设置页“桌面图标启动后”偏好可在向导完成且 payload 就绪后自动走 `launchGame()` 直启游戏，默认打开附加设置。
 - **Edge-to-Edge 与响应式布局**：
@@ -15,6 +17,8 @@
 
 ## 2. 内置全键盘、悬浮键盘与悬浮鼠标
 
+- **外设操作（PC 模式）**：`android_input_mode` 仅 `peripheral` 启用，其余按 `auto`。`GodotApp` 与 full compat 各自启动时取快照，不随恢复/热设置改变。仅暂停内置键盘、自动弹出与悬浮键鼠，保留手动系统键盘入口；操作预设、触控选项和表情置灰但不改值。回归：`PeripheralInputSettingsTest`。
+
 ### 2.1 内置全键盘（`android_builtin_full_keyboard`）
 
 - 默认关闭，位于“设置 → 操作”，写入当前 profile 的 `settings.save` 且必须保留在 `AndroidSettingsMerge` 白名单。
@@ -24,6 +28,7 @@
 - 修饰键单击 = 锁存一次（发完下一键自动解除），长按 = 锁定，Caps Lock 独立切换大小写；`LOCKED` 与开启的 Caps Lock 使用比 `OFF`/`LATCHED` 更深的背景；面板隐藏/`onPause` 必须清空所有锁存状态。
 - 与系统键盘共用键盘上方居中分段切换器（`BuiltinKeyboardView.KeyboardTabs`，系统键盘显示时常驻 IME 上方），任一时刻只显示一种；切回系统键盘经 `GodotKeyboardBridge.showSystemKeyboard()` 走原 `GodotIO.showKeyboard()` 路径，不改其 `GodotEditText` 代理与 `maxLength`/选区语义。返回键优先关闭内置键盘并切回系统键盘。
 - 音量上键与快捷面板的软键盘入口统一经 `GodotKeyboardBridge` 复用 Godot AAR 已创建并绑定 `GodotTextInputWrapper` 的透明 `GodotEditText`；**禁止**对渲染 `SurfaceView`、普通焦点 View 或 DecorView 直接调 `InputMethodManager.showSoftInput()`。只有 resumed + focused + Godot input ready 时才消费音量上键。软键盘发出的 F1–F12 非文本 `KeyEvent` 由 `GodotEditText` 窄监听器直交 `GodotInputHandler`，不伪装字符串、不新建 `TextEdit`/`EditText`。
+- `android_block_automatic_keyboard`（默认关闭）只抑制 Godot 主动请求时的自动键盘显示，同时保留音量上键、快捷面板和键盘悬浮按钮的显式打开路径；不得在 `GodotKeyboardBridge` 或 `BuiltinKeyboardController.showKeyboard()` 中全局拦截，否则会破坏手动入口。
 - 回归：`BuiltinKeyboardStateTest`、`BuiltinKeyboardViewTest`、`BuiltinKeyboardSettingsTest`、`BuiltinKeyboardControllerTest`（含实际键帽像素亮度比较）。
 
 ### 2.2 键盘悬浮入口（`android_floating_keyboard_enabled`）
@@ -42,6 +47,7 @@
 
 - **主页/设置/MOD/版本**：
   - `WelcomeSetupPage`：首次向导。
+  - `AboutPage`：“贡献者”首次展开才请求两个 GitHub 仓库，分页结果按账号 ID 与不区分大小写的登录名去重，排除 `Bot` 和 `[bot]` 后缀；收起不重复加载或被回调重新展开，离开页面取消请求。回归：`AboutPageTest`。
   - `GamePage` / `SettingsPage` / `ModsPage` / `GameVersionManagerPage`：主页/设置/MOD/版本与兼容包管理。
   - `GamePage`：MD3 深色仪表盘（顶部 Steam chip、渐变 hero 启动卡/空状态卡、MOD/存档状态卡、4 列维护/高级工具，其中高级工具入口打开“启动配置”而非全局兼容包）。
   - `SettingsPage`：顶部“画面 / 操作 / 存档 / 系统”分段切换，下拉改为 BottomSheet 单选；首次/默认推荐图形设置为 OpenGL ES、`msaa=0`、`vsync=off`、`android_screen_rotation_mode=user_landscape`（`android_flip_screen_180` 仅兼容同步）；新建配置在支持高刷（> 60 Hz）的设备默认 `fps_limit=120`，否则 `60`。系统分区默认开启 `android_low_level_optimization_enabled` 及其四个细项（`gles`/`combat_code`/`vfx`/`learning`），并提供默认关闭的独立「降低战斗渲染分辨率」开关与比例选择（`android_combat_render_scale_enabled=false`、`android_combat_render_scale_percent=80`）、默认关闭的设备偏好「性能记录」（`sts2_extra_settings.android_performance_recording_enabled`，不写入存档）。
@@ -52,6 +58,7 @@
   - 日志列表多选仅分享/导出，“一键打包最新”经 `RuntimeLogFiles` 选每类最新 live `godot.log`/`sts2.log`（不含归档）；详情页未选时复制全部/分享/导出/所在位置，按行号选择后改为复制/分享片段/上下各扩 20 行，菜单提供搜索和 LLM 分析。
   - `LogViewportCanvas` 在 `HorizontalScrollView` 无限宽探测下守住换行宽度，关换行允横向滚动；双指按每帧合并 typography payload 连续调 10–30sp 并保持阅读锚点/选择/搜索状态。
   - **后台日志扫描**：无排序迭代遍历（优先已知日志目录但不缩小发现范围），首条立即发布，后续按批次最多每 150ms 合并刷新 UI；未发现任何日志时居中显示加载动画，发现任意日志后切为顶栏下 4dp 横向不确定进度条（筛选暂时隐藏全部条目也不能退回居中加载态），完成/失败隐藏全部指示器。最新 live 选择不得在主线程重查全部候选；销毁取消扫描与未投递批次。回归：`FileBrowserSelectionTest`、`LogViewportCanvasTest`、`LogFileScannerTest`、`RuntimeLogFilesTest`。
+  - **性能分析器**：默认打开性能记录走 `FileBrowserActivity.openEntry` → 私有只读 `PerformanceAnalyzerActivity`，外部打开、普通 JSONL 和分享路径互不替代。后台按段统计，不把全部帧 JSON 留在内存；下钻仅重读所选批次。无有效间隔时墙钟耗时仅用于峰值/慢帧判定；`visible` 按批内状态区间筛选，不靠遮罩猜测。回归：`PerformanceReportTest`、`PerformanceTimelineTest`、`PerformanceAnalyzerActivityTest`、`FileBrowserSelectionTest`。
 - **内置文本编辑器（`TextEditorActivity`）**：
   - 基于 Sora Editor 核心，按扩展名增量高亮，未知文本可手动切换语法；保持 4 MiB 上限、严格 UTF-8、原 BOM/换行符与 MOD 清单缓存失效。
   - 编辑缓冲区与撤销栈仅在配置变更时留内存，不塞 Bundle、不逐键复制全文；保存用独立快照写同目录临时文件完成后再替换，不清除写入期间新修改；外部编辑返回须重载，销毁释放搜索与编辑器。升级 Sora 时同步 `android/res/raw/sora_license.txt` 与 `THIRD_PARTY_LICENSES.md`。回归：`EditorSyntaxTest`、`TextEditorActivityTest`、`FileBrowserManifestTest`。

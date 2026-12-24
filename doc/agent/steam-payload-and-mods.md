@@ -58,6 +58,7 @@
 - **SteamPipe 本体下载**：
   - 提供 1 / 2 / 4 个 chunk worker（默认 2），复用 prepared manifest，单 writer 按 offset 落盘，结果通道与在途数据受 16–64 MiB 自适应内存预算约束，`.payload_manifest.json` 的 `source.steam` 记录 `concurrent_chunks`。
   - 任务目录稳定为 `<files>/steam/downloads/payload-<fingerprint>/`：同 branch/depot/manifest 重试校验 `*.steam.part` 续传；旧 `staging-*`/`failed-*` 直接清理，其他 fingerprint 超 7 天清理。
+  - 同一次本体下载复用一个已登录 Steam CM session，避免 appinfo、depot key、manifest 和 chunk 阶段重复建连；每个 app/depot 建独立 CDN pool，先按 Steam weighted load 和历史健康排序，再用真实 chunk 的吞吐/延迟 EWMA 动态选择不同节点，最多保留 4 个活跃节点。节点失败冷却后自动换候选，仍保留 proxy → origin、token 刷新、chunk 重试和完整性校验。
   - “继续下载”使用 `sts2_steam_payload_downloads` 中的选择与进度提示，单 Windows depot 固定原 ManifestID，保留原选择模式和手动 ID 的空来源分支。必须重新授权、核对指纹、逐块校验（不能按稀疏文件长度跳过），本地校验不计网速。安装失败保留下载目录；本地归档仍清理临时解压目录。回归：`SteamDepotResumeTest`、`SteamPayloadResumeTest`、`ZipImportTest`。
   - 下载与安装全程持 `<files>/steam/downloads/locks/payload-download.lock` 全局独占锁（Activity 重建不可并写）。
   - **代理/重定向/token 边界**：Steam 目录返回 `use_as_proxy` 须保持显式 proxy → origin fallback 顺序（HTTP-only proxy 也优先于 HTTPS origin）并遵守 bypass 类型；允许跟随区域内容节点的 HTTP(S) 重定向；Workshop 使用 `25/75/75/120s` 超时、本体保留独立策略，共享 transport 不覆盖二者；depot auth token **仅发给** Steam 返回的 origin/proxy 及其区域内容重定向目标，**严禁**发给 rmbgame 兼容访问。网络请求须 coroutine-aware，取消下载须向下取消 OkHttp Call。
@@ -104,4 +105,5 @@
 - **替换策略**：本地/Nexus 完整归档/目录默认完整更新（冲突 Dialog 可取消勾选改补丁导入），单文件仅覆盖。完整更新只删未修改且归属完全被替换的旧记录文件（跨目录同 ID 也清）；补丁保留未提供文件及原有归属；多 MOD 辅助文件按最近 manifest 目录归属，歧义路径共享。未知/运行时生成文件不自动纳管，无记录历史安装只处理已知主文件并提示；修改过的旧文件更新时保留并提示，卸载先备份到 scope 下 `preserved/<uuid>/` 再移除。更新保留原单 MOD 启用、分组、备注和顺序（不得再调卸载清偏好）。非独占/修改过目标需另行明确覆盖确认并转移归属。
 - **并发、作用域与崩溃恢复**：准备与提交绑定 MOD 根，切换隔离 scope 拒绝旧 staging；哈希/冲突检查在后台逐项重查。使用独占锁、写前日志（WAL）及幂等进程中断恢复；损坏记录/符号链接/目录类型冲突 fail closed，启动前必须恢复（不承诺断电持久性）。Workshop 仍以 `<group>/<branch>/<published_file_id>/` 整 item 替换并按记录清理 item 外同 ID 文件，library 记录成功后才 finalize 文件事务。路径规则不改变 C# `AppPaths`/ModLoader 或普通 MOD 布局。
 - **Manifest 路径安全红线**：manifest 的 `id`/`pck_name` 及其受支持拼写只能是文件基名；导入预检必须在别名生成前拒绝路径分隔符、控制字符和单独 `.`/`..`。Java/C# 别名创建与删除校验同目录边界，不跟随清单/别名符号链接；**不可**把 ZIP Slip 检查当 manifest 路径安全检查。
+- **已安装 MOD 导出**：单项与多选共用 SAF 创建文档；返回后在当前 MOD 根锁内按原清单绝对路径、ID、载荷名和版本重新核对。只打包所属文件和已知主文件，保留相对路径；禁止递归打包父目录或因载荷名推断夹带同目录其他 MOD。多选多个时流式嵌套独立 ZIP，外层不重复压缩。回归：`ModsPageOrderingTest`、`ModInstallReplacementTest`。
 - **回归**：`ModInstallReplacementTest`、`ModInstallStoreTest`、`ModImportSafetyTest`（`android/test/com/godot/game/ModImportSafetyTest.java`）、`port-mod/tests/ModManifestAlias.Tests`。

@@ -1,0 +1,38 @@
+diff --git a/src/mono/mono/mini/mini.c b/src/mono/mono/mini/mini.c
+--- a/src/mono/mono/mini/mini.c
++++ b/src/mono/mono/mini/mini.c
+@@ -4212,10 +4212,29 @@ mono_jit_compile_method_inner (MonoMethod *method, int opt, MonoError *error)
+ 	// A MethodDef alone cannot identify an inflated method or a wrapper.
+ 	if (tls && tls->sts2_profile && !tls->sts2_prejit && !tls->sts2_warm_token &&
+-	    tls->sts2_profile_count < STS2_JIT_SAMPLES && !method->wrapper_type && !method->is_inflated &&
+-	    method->token && cfg->exception_type == MONO_EXCEPTION_NONE &&
+-	    m_class_get_image (method->klass) == tls->sts2_profile_image) {
+-		const guint32 cost = (guint32)MIN (jit_time, (gint64)0x7fffffff);
+-		tls->sts2_profile [tls->sts2_profile_count++] = ((guint64)cost << 32) | method->token;
++	    tls->sts2_profile_count < STS2_JIT_SAMPLES && !method->wrapper_type &&
++	    method->token && cfg->exception_type == MONO_EXCEPTION_NONE) {
++		guint32 token = 0;
++		MonoImage *image = m_class_get_image (method->klass);
++		if (!method->is_inflated && image == tls->sts2_profile_image) {
++			token = method->token;
++		} else if (method->is_inflated && image == mono_defaults.corlib &&
++		           !strcmp (m_class_get_name_space (method->klass), "System.Runtime.CompilerServices")) {
++			// Builder helpers specialize on the game's TStateMachine. Record a
++			// TypeDef hint, never the ambiguous CoreLib token. Old readers ignore
++			// non-MethodDefs. The managed reader verifies the parent and its IL.
++			MonoGenericContext *context = mono_method_get_context (method);
++			MonoGenericInst *inst = context->method_inst ? context->method_inst : context->class_inst;
++			if (inst && inst->type_argc) {
++				MonoType *arg = inst->type_argv [inst->type_argc - 1];
++				if (arg->type == MONO_TYPE_VALUETYPE && m_class_get_image (arg->data.klass) == tls->sts2_profile_image &&
++				    m_class_get_nested_in (arg->data.klass) && m_class_get_name (arg->data.klass) [0] == '<')
++					token = m_class_get_type_token (arg->data.klass);
++			}
++		}
++		if (token) {
++			const guint32 cost = (guint32)MIN (jit_time, (gint64)0x7fffffff);
++			tls->sts2_profile [tls->sts2_profile_count++] = ((guint64)cost << 32) | token;
++		}
+ 	}
+ #endif
+ 	UnlockedAdd64 (&mono_jit_stats.jit_time, jit_time);

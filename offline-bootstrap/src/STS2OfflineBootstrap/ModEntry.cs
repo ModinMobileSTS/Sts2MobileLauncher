@@ -57,6 +57,9 @@ public static class ModEntry
 
         try
         {
+            var platform = ConfigureHarmonyPlatform();
+            probe.AddOrReplaceCheck("harmony_platform", true, platform, critical: true);
+            Log(platform);
             _harmony = new Harmony("com.sts2mobile.offlinebootstrap");
             OfflineRuntimePatches.Apply(_harmony, probe);
             probe.Success = false;
@@ -73,6 +76,37 @@ public static class ModEntry
         {
             probe.Write();
         }
+    }
+
+    // The offline pack is Android-only and must not depend on a full compat
+    // target. Set the OS and CPU before the first Harmony detour; neither is
+    // evidence of a particular VM. Both supported VMs use System.Private.CoreLib.
+    private static string ConfigureHarmonyPlatform()
+    {
+        var detection = Type.GetType("MonoMod.Utils.PlatformDetection, MonoMod.Utils", throwOnError: true);
+        var arch = RuntimeInformation.ProcessArchitecture switch
+        {
+            Architecture.Arm64 => "Arm64",
+            Architecture.X64 => "x86_64",
+            Architecture.X86 => "x86",
+            Architecture.Arm => "Arm",
+            var unsupported => throw new PlatformNotSupportedException($"Unsupported Android architecture: {unsupported}")
+        };
+        FieldInfo Field(string name) => detection.GetField(name, BindingFlags.NonPublic | BindingFlags.Static)
+            ?? throw new MissingFieldException(detection.FullName, name);
+        var os = Field("os");
+        var cpu = Field("arch");
+        os.SetValue(null, Enum.Parse(os.FieldType, "Android"));
+        cpu.SetValue(null, Enum.Parse(cpu.FieldType, arch));
+        Field("platInitState").SetValue(null, 1);
+
+        var runtime = detection.GetProperty("Runtime")?.GetValue(null)?.ToString();
+        var isMono = typeof(object).Assembly.GetType("Mono.RuntimeStructs") != null
+            || typeof(object).Assembly.GetType("Mono.Runtime") != null;
+        var expected = isMono ? "Mono" : "CoreCLR";
+        if (runtime != expected)
+            throw new PlatformNotSupportedException($"MonoMod detected {runtime}, expected {expected}.");
+        return $"MonoMod Android/{arch} runtime={runtime} version={System.Environment.Version}";
     }
 
     internal static void Log(string message)

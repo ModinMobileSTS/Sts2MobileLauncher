@@ -1,0 +1,322 @@
+diff --git a/drivers/gles3/shader_gles3.h b/drivers/gles3/shader_gles3.h
+--- a/drivers/gles3/shader_gles3.h
++++ b/drivers/gles3/shader_gles3.h
+@@ -79,7 +79,15 @@
+ 	// All variants are compiled each time a new version is created
+ 	// Specializations use #ifdefs to toggle behavior on and off for performance, on supporting hardware, they will compile a version with everything enabled, and then compile more copies to improve performance
+ 	// Use specializations to enable and disabled advanced features, use variants to toggle behavior when different data may be used (e.g. using a samplerArray vs a sampler, or doing a depth prepass vs a color pass)
++#ifdef ANDROID_ENABLED
++	struct ShaderTrace;
++#endif
+ 	struct Version {
++#ifdef ANDROID_ENABLED
++		String sts2_path;
++		String sts2_sha1;
++		const char *sts2_cache = "disabled";
++#endif
+ 		LocalVector<TextureUniformData> texture_uniforms;
+ 		CharString uniforms;
+ 		CharString vertex_globals;
+@@ -240,6 +248,11 @@
+ public:
+ 	RID version_create();
+ #ifdef ANDROID_ENABLED
++	void version_set_sts2_path(RID p_version, const String &p_path) {
++		if (Version *version = version_owner.get_or_null(p_version)) {
++			version->sts2_path = p_path;
++		}
++	}
+ 	static String warmup_key();
+ 	static Variant warmup_inputs(const String &p_path, bool p_load, const Variant &p_scan);
+ 	static String warmup_stats();
+diff --git a/drivers/gles3/shader_gles3.cpp b/drivers/gles3/shader_gles3.cpp
+--- a/drivers/gles3/shader_gles3.cpp
++++ b/drivers/gles3/shader_gles3.cpp
+@@ -40,6 +40,7 @@
+ #include "drivers/gles3/storage/config.h"
+ #ifdef ANDROID_ENABLED
+ #include <EGL/egl.h>
++#include "sts2_shader_learning.h"
+ #include "core/io/resource_loader.h"
+ #include "core/os/os.h"
+ #include "scene/resources/canvas_item_material.h"
+@@ -49,6 +50,82 @@
+ 
+ // Render thread only. No work or logging on a steady-state bind.
+ static uint64_t sts2_source_count, sts2_binary_count, sts2_link_count, sts2_binary_rejected, sts2_source_usec;
++
++struct Sts2ShaderRecorder {
++	using Describe = int (*)(const void *, uint16_t *, int);
++	uint64_t (*begin)();
++	void (*end)(uint64_t, int, const void *, Describe);
++};
++
++static const Sts2ShaderRecorder *const sts2_shader_recorder = []() {
++	void *lib = dlopen("libsts2_frame_trace.so", RTLD_NOW | RTLD_LOCAL);
++	return lib ? static_cast<const Sts2ShaderRecorder *>(dlsym(lib, "sts2_trace_shader_v1")) : nullptr;
++}();
++
++// Only cache loads and source compiles enter here. Keep Perfetto and fall
++// back to the original unlabelled recording with an older launcher.
++struct ShaderGLES3::ShaderTrace {
++	const ShaderGLES3 *shader;
++	Version *version;
++	Sts2Trace perfetto;
++	uint64_t token;
++	int variant;
++	uint64_t mask;
++	int64_t compile_us, link_us = -1;
++	bool ok = false;
++
++	ShaderTrace(const ShaderGLES3 *p_shader, Version *p_version, int p_variant = -1, uint64_t p_mask = 0) :
++			shader(p_shader), version(p_version), perfetto(p_variant < 0 ? "sts2.shader_binary" : "sts2.shader_compile", true, !sts2_shader_recorder),
++			token(sts2_shader_recorder ? sts2_shader_recorder->begin() : 0), variant(p_variant), mask(p_mask), compile_us(p_variant < 0 ? -1 : 0) {}
++
++	uint64_t ticks() const { return token ? OS::get_singleton()->get_ticks_usec() : 0; }
++
++	// Called synchronously only for a new exclusive maximum, after timing.
++	static int describe(const void *p_context, uint16_t *r_text, int p_capacity) {
++		const ShaderTrace &sample = *static_cast<const ShaderTrace *>(p_context);
++		const char *cache = sample.version->sts2_cache;
++		if (sample.compile_us >= 0 && !strcmp(cache, "hit")) {
++			cache = "missing_mask"; // File loaded, but this bind needed another program.
++		}
++		StringBuilder text;
++		text.append(sample.shader->name).append(" key=").append(sample.shader->_version_get_sha1(sample.version));
++		text.append(" v=").append(sample.variant < 0 ? String("?") : itos(sample.variant));
++		text.append(" mask=").append(sample.variant < 0 ? String("?") : uitos(sample.mask));
++		text.append(" cache=").append(cache).append(" origin=").append(sts2_shader_origin());
++		text.append(" compile_us=").append(sample.compile_us < 0 ? String("?") : itos(sample.compile_us));
++		text.append(" link_us=").append(sample.link_us < 0 ? String("?") : itos(sample.link_us));
++		text.append(sample.ok ? " ok=1" : " ok=0");
++		const Char16String label = text.as_string().utf16();
++		int size = MIN(label.length(), p_capacity);
++		memcpy(r_text, label.get_data(), size * sizeof(uint16_t));
++		const String path = sts2_shader_path();
++		if (size + 2 < p_capacity && (path.begins_with("res://") || path.begins_with("sts2-ppm:"))) {
++			// Preserve the identifying filename/subresource, not just a common prefix.
++			r_text[size++] = ' ';
++			const int room = p_capacity - size;
++			const Char16String tail = path.right(room).utf16();
++			int start = 0;
++			if (path.length() > room || tail.length() > room) {
++				r_text[size++] = '~';
++				start = tail.length() - room + 1;
++				if ((tail[start] & 0xfc00) == 0xdc00) {
++					start++;
++				}
++			}
++			memcpy(r_text + size, tail.get_data() + start, (tail.length() - start) * sizeof(uint16_t));
++			size += tail.length() - start;
++		}
++		return size;
++	}
++
++	void finish() {
++		if (token) {
++			sts2_shader_recorder->end(token, compile_us < 0, this, describe);
++			token = 0;
++		}
++	}
++	~ShaderTrace() { finish(); }
++};
+ #endif
+ 
+ static String _mkid(const String &p_id) {
+@@ -315,14 +392,27 @@
+ }
+ 
+ void ShaderGLES3::_compile_specialization(Version::Specialization &spec, uint32_t p_variant, Version *p_version, uint64_t p_specialization) {
+-	Sts2Trace compile_trace("sts2.shader_compile");
+ #ifdef ANDROID_ENABLED
++	Sts2ShaderPathScope path_scope(p_version->sts2_path);
++	ShaderTrace compile_trace(this, p_version, p_variant, p_specialization);
+ 	const uint64_t started = OS::get_singleton()->get_ticks_usec();
+ 	sts2_source_count++;
++#else
++	Sts2Trace compile_trace("sts2.shader_compile");
+ #endif
+ 	spec.id = glCreateProgram();
+ 	spec.ok = false;
+ 	GLint status;
++	auto compile_stage = [&](GLuint p_shader) {
++#ifdef ANDROID_ENABLED
++		const uint64_t start = compile_trace.ticks();
++#endif
++		glCompileShader(p_shader);
++		glGetShaderiv(p_shader, GL_COMPILE_STATUS, &status);
++#ifdef ANDROID_ENABLED
++		compile_trace.compile_us += compile_trace.ticks() - start;
++#endif
++	};
+ 
+ 	//vertex stage
+ 	{
+@@ -335,9 +425,7 @@
+ 		const char *cstr = cs.ptr();
+ 		GLint cstr_len = cs.length();
+ 		glShaderSource(spec.vert_id, 1, &cstr, &cstr_len);
+-		glCompileShader(spec.vert_id);
+-
+-		glGetShaderiv(spec.vert_id, GL_COMPILE_STATUS, &status);
++		compile_stage(spec.vert_id);
+ 		if (status == GL_FALSE) {
+ 			GLsizei iloglen;
+ 			glGetShaderiv(spec.vert_id, GL_INFO_LOG_LENGTH, &iloglen);
+@@ -383,9 +471,7 @@
+ 		const char *cstr = cs.ptr();
+ 		GLint cstr_len = cs.length();
+ 		glShaderSource(spec.frag_id, 1, &cstr, &cstr_len);
+-		glCompileShader(spec.frag_id);
+-
+-		glGetShaderiv(spec.frag_id, GL_COMPILE_STATUS, &status);
++		compile_stage(spec.frag_id);
+ 		if (status == GL_FALSE) {
+ 			GLsizei iloglen;
+ 			glGetShaderiv(spec.frag_id, GL_INFO_LOG_LENGTH, &iloglen);
+@@ -443,10 +529,14 @@
+ 	if (_can_cache()) {
+ 		glProgramParameteri(spec.id, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+ 	}
++	const uint64_t link_start = compile_trace.ticks();
+ #endif
+ 	glLinkProgram(spec.id);
+ 
+ 	glGetProgramiv(spec.id, GL_LINK_STATUS, &status);
++#ifdef ANDROID_ENABLED
++	compile_trace.link_us = compile_trace.ticks() - link_start;
++#endif
+ 	if (status == GL_FALSE) {
+ 		GLsizei iloglen;
+ 		glGetProgramiv(spec.id, GL_INFO_LOG_LENGTH, &iloglen);
+@@ -490,6 +580,11 @@
+ #ifdef ANDROID_ENABLED
+ 	sts2_link_count++;
+ 	sts2_source_usec += OS::get_singleton()->get_ticks_usec() - started;
++	compile_trace.ok = true;
++	compile_trace.finish();
++	if (sts2_learning_active()) {
++		sts2_learn_program(name, _version_get_sha1(p_version), p_specialization);
++	}
+ #endif
+ }
+ 
+@@ -531,6 +626,12 @@
+ }
+ 
+ String ShaderGLES3::_version_get_sha1(Version *p_version) const {
++#ifdef ANDROID_ENABLED
++	// Cache lookup, learning, recording and save all use the same source key.
++	if (!p_version->sts2_sha1.is_empty()) {
++		return p_version->sts2_sha1;
++	}
++#endif
+ 	StringBuilder hash_build;
+ 
+ 	hash_build.append("[uniforms]");
+@@ -560,7 +661,11 @@
+ 		hash_build.append("[gles]");
+ 	}
+ 
+-	return hash_build.as_string().sha1_text();
++	const String key = hash_build.as_string().sha1_text();
++#ifdef ANDROID_ENABLED
++	p_version->sts2_sha1 = key;
++#endif
++	return key;
+ }
+ 
+ #ifndef WEB_ENABLED // not supported in webgl
+@@ -569,7 +674,13 @@
+ #endif
+ 
+ bool ShaderGLES3::_load_from_cache(Version *p_version) {
++#ifdef ANDROID_ENABLED
++	Sts2ShaderPathScope path_scope(p_version->sts2_path);
++	ShaderTrace binary_trace(this, p_version);
++	p_version->sts2_cache = "missing";
++#else
+ 	Sts2Trace binary_trace("sts2.shader_binary");
++#endif
+ #ifdef WEB_ENABLED // not supported in webgl
+ 	return false;
+ #else
+@@ -586,6 +697,11 @@
+ 		return false;
+ 	}
+ 
++#ifdef ANDROID_ENABLED
++	// All short reads, bad lengths, duplicate masks and format/version
++	// mismatches take an early return before the final size check.
++	p_version->sts2_cache = "malformed";
++#endif
+ 	char header[5] = {};
+ 	f->get_buffer((uint8_t *)header, 4);
+ 	ERR_FAIL_COND_V(header != String(shader_file_header), false);
+@@ -638,14 +754,30 @@
+ 					glTransformFeedbackVaryings(specialization.id, feedback.size(), feedback.ptr(), GL_INTERLEAVED_ATTRIBS);
+ 				}
+ 			}
++#ifdef ANDROID_ENABLED
++			const uint64_t link_start = binary_trace.ticks();
++#endif
+ 			glProgramBinary(specialization.id, variant_format, variant_bytes.ptr(), variant_bytes.size());
+ 
+ 			GLint link_status = 0;
+ 			glGetProgramiv(specialization.id, GL_LINK_STATUS, &link_status);
++#ifdef ANDROID_ENABLED
++			if (binary_trace.token) {
++				const int64_t link_us = binary_trace.ticks() - link_start;
++				// One cache file can contain many programs. Identify the slowest
++				// binary link on success, or the specific program rejected by GL.
++				if (link_status != GL_TRUE || link_us > binary_trace.link_us) {
++					binary_trace.variant = i;
++					binary_trace.mask = specialization_key;
++					binary_trace.link_us = link_us;
++				}
++			}
++#endif
+ 			if (link_status != GL_TRUE) {
+ 				glDeleteProgram(specialization.id);
+ #ifdef ANDROID_ENABLED
+ 				sts2_binary_rejected++;
++				p_version->sts2_cache = "rejected";
+ #endif
+ 				WARN_PRINT_ONCE("Failed to load cached shader, recompiling.");
+ 				return false;
+@@ -661,10 +793,23 @@
+ #endif
+ 		}
+ 		if (!variant.has(specialization_default_mask)) {
++#ifdef ANDROID_ENABLED
++			p_version->sts2_cache = "missing_mask";
++			binary_trace.variant = i;
++			binary_trace.mask = specialization_default_mask;
++			binary_trace.link_us = -1;
++#endif
+ 			return false;
+ 		}
+ 	}
+-	return f->get_position() == size;
++	if (f->get_position() != size) {
++		return false;
++	}
++#ifdef ANDROID_ENABLED
++	p_version->sts2_cache = "hit";
++	binary_trace.ok = true;
++#endif
++	return true;
+ #endif // WEB_ENABLED
+ }
+ 
+@@ -1048,6 +1193,10 @@
+ 	ERR_FAIL_NULL(version);
+ 
+ 	_clear_version(version); //clear if existing
++#ifdef ANDROID_ENABLED
++	version->sts2_sha1 = String();
++	version->sts2_cache = "disabled";
++#endif
+ 
+ 	version->vertex_globals = p_vertex_globals.utf8();
+ 	version->fragment_globals = p_fragment_globals.utf8();

@@ -78,10 +78,51 @@ def verify_elf(path, upstream=False):
             raise ValueError(f'{path.name}: missing public entry {EXPORTS[path.name]}')
 
 
+def verify_dual(archive, libs):
+    expected = {'libgodot_android.so', 'libcoreclr.so', 'libclrjit.so', 'libmonosgen-2.0.so',
+                'libsts2_monomod_arm64.so', 'libmono-component-marshal-ilgen.so',
+                'libmono-component-debugger.so', 'libmono-component-diagnostics_tracing.so',
+                'libmono-component-hot_reload.so'}
+    for suffix in ('Native', 'Globalization.Native', 'IO.Compression.Native', 'Security.Cryptography.Native.Android'):
+        expected.update(f'lib{alias}System.{suffix}.so' for alias in ('', 'mono9_'))
+    if not expected <= libs:
+        raise ValueError(f'Incomplete dual runtime: {sorted(expected - libs)}')
+    files = set(archive.namelist())
+    bcl = 'assets/dotnet_bcl/'
+    mono = 'assets/dotnet_mono/'
+    names = archive.read(bcl + 'mono.files').decode().splitlines()
+    overrides = {name[len(mono):] for name in files if name.startswith(mono)}
+    if not overrides <= set(names) or len(names) != len(set(names)):
+        raise ValueError('Inconsistent Mono runtime manifest')
+    for name in ('GodotSharp.dll', '0Harmony.dll', 'STS2Mobile.dll'):
+        if name not in names or name in overrides or bcl + name not in files:
+            raise ValueError(f'Expected one shared assembly: {name}')
+    for name in ('System.Private.CoreLib.dll', 'MonoMod.Core.dll', 'MonoMod.Utils.dll'):
+        if name not in overrides or bcl + name not in files:
+            raise ValueError(f'Expected isolated runtime versions: {name}')
+    for prefix, runtime_files, marker in ((mono, names, 'dual.runtime'),
+            (bcl, [n[len(bcl):] for n in files if n.startswith(bcl) and not n.endswith(('.runtime', 'mono.files'))], 'coreclr.runtime')):
+        stamp = hashlib.sha256()
+        for name in sorted(runtime_files):
+            if name == 'STS2Mobile.dll':
+                continue
+            origin = prefix if name in overrides else bcl
+            stamp.update(name.encode() + b'\0')
+            with archive.open(origin + name) as source:
+                stamp.update(hashlib.file_digest(source, 'sha256').digest())
+        if archive.read(bcl + marker).decode().strip() != stamp.hexdigest():
+            raise ValueError(f'APK managed assembly set mismatches {marker}')
+    print(f'Dual runtime: {len(names) - len(overrides)} shared assets, {len(overrides)} Mono-specific assets')
+
+
 def verify_apk(apk, bridge_sha):
     prefix = 'lib/arm64-v8a/'
     seen = set()
     with zipfile.ZipFile(apk) as archive, tempfile.TemporaryDirectory() as tmp:
+        if len(set(archive.namelist())) != len(archive.infolist()):
+            raise ValueError('Duplicate archive members')
+        if os.environ.get('STS2_NATIVE_MODE') == 'dual' and 'assets/dotnet_bcl/dual.runtime' not in archive.namelist():
+            raise ValueError('Dual runtime requested but not packaged')
         for entry in archive.infolist():
             if not entry.filename.startswith(prefix) or not entry.filename.endswith('.so'):
                 continue
@@ -96,6 +137,10 @@ def verify_apk(apk, bridge_sha):
                 raise ValueError('Packaged FMOD bridge differs from staged input')
             verify_elf(path, upstream=name == BRIDGE and bridge_sha == UPSTREAM)
             path.unlink()
+        if 'assets/dotnet_bcl/dual.runtime' in archive.namelist():
+            verify_dual(archive, seen)
+        overhead = apk.stat().st_size - sum(e.compress_size for e in archive.infolist())
+        print(f'APK: {apk.stat().st_size / 2**20:.2f} MiB, including {overhead / 2**20:.2f} MiB ZIP layout and signatures')
     missing = (ENGINES.keys() | EXPORTS.keys()) - seen
     if missing:
         raise ValueError(f'Missing ARM64 libraries: {sorted(missing)}')

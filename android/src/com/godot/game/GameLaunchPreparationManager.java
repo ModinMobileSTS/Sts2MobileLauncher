@@ -3,30 +3,35 @@ package com.godot.game;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.res.AssetManager;
 import android.util.Log;
 
 import java.io.BufferedInputStream;
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Performs heavyweight launch preparation away from the Activity main thread.
  *
- * <p>Godot requires the Mono publish directory and the selected compatibility
+ * <p>Godot requires the managed publish directory and the selected compatibility
  * overlay to be ready before {@link GodotApp} starts. Doing those copies inside
  * Activity.onCreate() can block the UI for several seconds when a game payload is
  * installed, so GameSettingsActivity runs this preparer on a worker thread before
@@ -39,6 +44,12 @@ public final class GameLaunchPreparationManager {
 	private static final String KEY_ASSEMBLY_SETUP_VERSION_CODE = "last_version_code";
 	private static final String KEY_ASSEMBLY_SETUP_COMPAT_STAMP = "compat_stamp";
 	private static final String KEY_ASSEMBLY_SETUP_PAYLOAD_STAMP = "payload_stamp";
+	private static final String KEY_ASSEMBLY_SETUP_RUNTIME = "runtime_state";
+	private static final String CORECLR_PREFIX = ":coreclr:";
+	private static final String MONO_PREFIX = ":mono:";
+	private static final String DUAL_RUNTIME_MARKER = "dual.runtime";
+	private static final String MONO_FILES = "mono.files";
+	private static final String CORECLR_PRIVATE = "coreclr.private";
 	private static final String TEXTURE_CACHE_PREFERENCES_NAME = "sts2_texture_cache";
 	private static final String KEY_TEXTURE_CACHE_PCK_STAMP = "pck_stamp";
 	private static final int BUFFER_SIZE = 64 * 1024;
@@ -48,13 +59,17 @@ public final class GameLaunchPreparationManager {
 	record PreparedLaunch(String id, File modsRoot, String profile, String steamId) {}
 
 	private final Context context;
-	private final AssetManager assets;
+	private final CompatPackManager.BundledAssets assets;
 	private final LaunchProfileManager launchProfiles;
 	private volatile PreparedLaunch prepared;
 
 	public GameLaunchPreparationManager(Context context) {
+		this(context, new CompatPackManager.ApkAssets(context.getAssets()));
+	}
+
+	GameLaunchPreparationManager(Context context, CompatPackManager.BundledAssets assets) {
 		this.context = context.getApplicationContext();
-		this.assets = this.context.getAssets();
+		this.assets = assets;
 		this.launchProfiles = new LaunchProfileManager(this.context);
 	}
 
@@ -113,7 +128,7 @@ public final class GameLaunchPreparationManager {
 
 	private String profileBinding() {
 		LaunchProfileManager.LaunchProfile p = launchProfiles.getSelectedProfile();
-		return p == null ? "" : p.id + '\0' + p.payloadId + '\0' + p.compatPackId + '\0' + p.compatTargetId + '\0' + p.saveMode + '\0' + p.modsMode;
+		return p == null ? "" : p.id + '\0' + p.payloadId + '\0' + p.compatPackId + '\0' + p.compatTargetId + '\0' + p.saveMode + '\0' + p.modsMode + '\0' + p.useMono;
 	}
 
 	Intent preparedIntent(Intent intent) {
@@ -245,7 +260,7 @@ public final class GameLaunchPreparationManager {
 
 	private void refreshBundledCompatPacksIfNeeded() {
 		try {
-			CompatPackManager manager = new CompatPackManager(context);
+			CompatPackManager manager = new CompatPackManager(context, assets);
 			if (!manager.isCompatPackEnabled()) {
 				Log.i(TAG, "Bundled compatibility pack refresh skipped because compatibility pack is disabled.");
 				return;
@@ -312,6 +327,7 @@ public final class GameLaunchPreparationManager {
 			+ ",compat_target_id=" + safe(profile.compatTargetId)
 			+ ",save_mode=" + safe(profile.saveMode)
 			+ ",mods_mode=" + safe(profile.modsMode)
+			+ ",use_mono=" + profile.useMono
 			+ ",ready=" + profile.ready
 			+ ",dir=" + describeFile(profile.dir);
 	}
@@ -480,24 +496,85 @@ public final class GameLaunchPreparationManager {
 			Log.i(TAG, "DIAG prepareAssembliesAndOverlay skipped_non_mono");
 			return;
 		}
-		new CompatPackManager(context).requireSelectedPackReady();
-		stageSelectedCompatOverlay();
+		CompatPackManager manager = new CompatPackManager(context, assets);
+		CompatPackManager.CompatPack selected = manager.requireSelectedPackReady();
+		boolean enabled = manager.isCompatPackEnabled();
 		File destDir = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
 		File srcDir = findAssembliesDir();
 		Log.i(TAG, "DIAG assembly_dirs src=" + describeFile(srcDir) + " dest=" + describeFile(destDir));
-		Set<String> protectedBclNames = new HashSet<>();
-		copyBclAssembliesIfNeeded(destDir, protectedBclNames);
+		boolean dual = assets.isDual(context);
+		boolean coreClr = assets.isCoreClr(context);
+		Set<String> overrides = Collections.emptySet();
+		if (dual && !coreClr) {
+			String[] mono = assets.list("dotnet_mono");
+			if (mono != null) overrides = new HashSet<>(Arrays.asList(mono));
+		}
+		String[] bcl = runtimeBclNames(dual && !coreClr, overrides);
+		if (bcl.length == 0) throw new IOException("No runtime BCL assets found");
+		Set<String> protectedBclNames = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+		Collections.addAll(protectedBclNames, bcl);
+		protectedBclNames.add(CompatPackManager.ENTRY_DLL);
 		SharedPreferences preferences = context.getSharedPreferences(ASSEMBLY_SETUP_PREFERENCES_NAME, Context.MODE_PRIVATE);
-		String payloadStamp = buildPayloadStamp();
+		File work = null;
+		try {
+			if (coreClr && enabled) {
+				if (selected == null) throw new IOException("CoreCLR requires a selected compatibility variant");
+				work = new File(context.getCacheDir(), "coreclr-compat-" + UUID.randomUUID());
+				selected = manager.readCoreClrVariant(work, selected, launchProfiles);
+				if (selectedSteamId() != null) {
+					LaunchProfileManager.GamePayload payload = launchProfiles.getSelectedPayload();
+					BionicSteamMode.requireCompatible(context, manager, selected, payload != null && payload.ready ? payload.manifest : null);
+				}
+			}
+			stageSelectedCompatOverlay(manager, enabled, selected == null ? null : selected.overlayPckFile);
+			copyBclAssembliesIfNeeded(destDir, bcl, coreClr, dual, overrides, preferences, manager, enabled, selected == null ? null : selected.dllFile);
+		} finally {
+			FileBrowserSupport.deleteRecursively(work);
+		}
+		String payloadStamp = (coreClr ? CORECLR_PREFIX + "arm64-il1:" : dual ? MONO_PREFIX : "") + buildPayloadStamp();
 		String previousPayloadStamp = preferences.getString(KEY_ASSEMBLY_SETUP_PAYLOAD_STAMP, "");
 		boolean forceGameAssemblyCopy = !payloadStamp.equals(previousPayloadStamp);
+		// A failed A -> B payload switch must not leave A's same-size files trusted
+		// if the user selects A again. Runtime changes already clear this stamp.
+		if (forceGameAssemblyCopy && !previousPayloadStamp.isEmpty()
+				&& !preferences.edit().remove(KEY_ASSEMBLY_SETUP_PAYLOAD_STAMP).commit()) {
+			throw new IOException("Unable to invalidate the game assembly cache");
+		}
 		Log.i(TAG, "DIAG payload_stamp current=" + payloadStamp + " previous=" + previousPayloadStamp + " force_game_copy=" + forceGameAssemblyCopy);
-		if (copyGameAssembliesIfNeeded(srcDir, destDir, protectedBclNames, forceGameAssemblyCopy)) {
+		if (copyGameAssembliesIfNeeded(srcDir, destDir, protectedBclNames, forceGameAssemblyCopy, coreClr)) {
 			preferences.edit().putString(KEY_ASSEMBLY_SETUP_PAYLOAD_STAMP, payloadStamp).apply();
 			Log.i(TAG, "DIAG payload_stamp stored=" + payloadStamp);
 		}
 		logPublishDirectorySnapshot(destDir, "after_copy_game_assemblies");
 		Log.i(TAG, "DIAG prepareAssembliesAndOverlay end");
+	}
+
+	private String[] runtimeBclNames(boolean dualMono, Set<String> overrides) throws IOException {
+		String[] shared = assets.list("dotnet_bcl");
+		if (shared == null) throw new IOException("No dotnet_bcl assets found");
+		if (!dualMono) return shared;
+		Set<String> available = new HashSet<>(Arrays.asList(shared));
+		available.addAll(overrides);
+		List<String> names = new ArrayList<>();
+		try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+				assets.open("dotnet_bcl/" + MONO_FILES), StandardCharsets.UTF_8))) {
+			String name;
+			while ((name = reader.readLine()) != null) {
+				if (name.isEmpty() || name.contains("/") || name.contains("\\") || !available.remove(name)
+						|| isRuntimeMetadata(name)) {
+					throw new IOException("Invalid or missing Mono BCL entry: " + name);
+				}
+				names.add(name);
+			}
+		}
+		if (!names.contains("MonoMod.Utils.dll") || !names.contains("System.Private.CoreLib.dll") || !names.contains("GodotSharp.dll")) {
+			throw new IOException("Incomplete Mono BCL file list");
+		}
+		return names.toArray(new String[0]);
+	}
+
+	private static String runtimeAssetPath(String name, Set<String> overrides) {
+		return (overrides.contains(name) ? "dotnet_mono/" : "dotnet_bcl/") + name;
 	}
 
 	private void patchPayloadIfNeeded() {
@@ -598,17 +675,14 @@ public final class GameLaunchPreparationManager {
 		counter[0]++;
 	}
 
-	private void stageSelectedCompatOverlay() throws IOException {
-		CompatPackManager manager = new CompatPackManager(context);
+	private void stageSelectedCompatOverlay(CompatPackManager manager, boolean compatEnabled, File overlay) throws IOException {
 		File dest = new File(context.getFilesDir(), "port_compat.pck");
-		boolean compatEnabled = manager.isCompatPackEnabled();
 		Log.i(TAG, "DIAG stageSelectedCompatOverlay compat_enabled=" + compatEnabled + " dest_before=" + describeFile(dest));
 		if (!compatEnabled) {
 			deleteFileIfExists(dest);
 			Log.i(TAG, "DIAG stageSelectedCompatOverlay deleted_because_disabled dest_after=" + describeFile(dest));
 			return;
 		}
-		File overlay = manager.getSelectedCompatOverlayPck();
 		Log.i(TAG, "DIAG stageSelectedCompatOverlay selected_overlay=" + describeFile(overlay));
 		if (overlay != null && overlay.isFile()) {
 			copyFileIfContentDifferent(overlay, dest);
@@ -624,54 +698,107 @@ public final class GameLaunchPreparationManager {
 		logPreparedFile("compat overlay", "asset_fallback", null, dest);
 	}
 
-	private void copyBclAssembliesIfNeeded(File destDir, Set<String> copiedNames) throws IOException {
-		String[] bclFiles = assets.list("dotnet_bcl");
-		if (bclFiles == null || bclFiles.length == 0) {
-			Log.w(TAG, "No dotnet_bcl assets found.");
-			return;
+	private String runtimeIdentity(boolean coreClr) throws IOException {
+		String marker = coreClr ? AndroidRuntimeEnvironment.CORECLR_MARKER : DUAL_RUNTIME_MARKER;
+		try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+				assets.open("dotnet_bcl/" + marker), StandardCharsets.UTF_8))) {
+			String hash = reader.readLine();
+			if (hash == null || !hash.matches("[0-9a-fA-F]{64}") || reader.readLine() != null) {
+				throw new IOException("Invalid runtime identity: " + marker);
+			}
+			// An interrupted rollback can replace files before the old APK saves its own
+			// stamp. A fresh installation must not trust that previous instance's cache.
+			return (coreClr ? CORECLR_PREFIX : MONO_PREFIX) + hash + ":" + context.getApplicationInfo().sourceDir;
+		}
+	}
+
+	private Set<String> coreClrPrivateAssemblies(String[] bcl) throws IOException {
+		Set<String> names = new HashSet<>();
+		List<String> available = Arrays.asList(bcl);
+		try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+				assets.open("dotnet_bcl/" + CORECLR_PRIVATE), StandardCharsets.UTF_8))) {
+			String name;
+			while ((name = reader.readLine()) != null) {
+				if (!name.endsWith(".dll") || !available.contains(name)) {
+					throw new IOException("Missing CoreCLR private assembly: " + name);
+				}
+				names.add(name);
+			}
+		}
+		return names;
+	}
+
+	private void copyBclAssembliesIfNeeded(File destDir, String[] bcl, boolean coreClr, boolean dual, Set<String> overrides,
+			SharedPreferences preferences, CompatPackManager manager, boolean enabled, File selectedDll) throws IOException {
+		// Keep CoreCLR private assemblies in a sibling TPA directory so they never
+		// overwrite Mono's flat probing files. Runtime mode is transactional: a
+		// preparing marker is durable before old files are removed, so interruption
+		// cannot make a stale cache appear valid on the next launch.
+		File privateDir = new File(destDir.getParentFile(), "coreclr");
+		Set<String> privateNames = coreClr ? coreClrPrivateAssemblies(bcl) : Collections.emptySet();
+		String stamp = coreClr || dual ? runtimeIdentity(coreClr) : manager.buildSelectedCompatStamp();
+		String runtime = coreClr ? "coreclr" : "mono";
+		String previous = preferences.getString(KEY_ASSEMBLY_SETUP_COMPAT_STAMP, "");
+		String previousRuntime = preferences.getString(KEY_ASSEMBLY_SETUP_RUNTIME, "");
+		int version = preferences.getInt(KEY_ASSEMBLY_SETUP_VERSION_CODE, -1);
+		boolean cached = runtime.equals(previousRuntime) && stamp.equals(previous)
+			&& version == (dual || coreClr ? -1 : BuildConfig.VERSION_CODE)
+			&& new File(destDir, "GodotSharp.dll").isFile();
+		if (cached) {
+			for (String name : bcl) {
+				if (!isRuntimeAsset(name)) continue;
+				if (!new File(privateNames.contains(name) ? privateDir : destDir, name).isFile()) {
+					cached = false;
+					break;
+				}
+			}
+		}
+		if (!cached) {
+			if (!preferences.edit().remove(KEY_ASSEMBLY_SETUP_VERSION_CODE).remove(KEY_ASSEMBLY_SETUP_PAYLOAD_STAMP)
+					.putString(KEY_ASSEMBLY_SETUP_COMPAT_STAMP, (coreClr ? CORECLR_PREFIX : MONO_PREFIX) + "preparing")
+					.putString(KEY_ASSEMBLY_SETUP_RUNTIME, "preparing:" + runtime).commit()) {
+				throw new IOException("Unable to invalidate the runtime publish cache");
+			}
+			ExtraSettingsRepository.deleteTreeNoFollow(destDir);
+			ExtraSettingsRepository.deleteTreeNoFollow(privateDir);
 		}
 		FileBrowserSupport.ensureDirectory(destDir);
-		CompatPackManager compatPackManager = new CompatPackManager(context);
-		boolean stageCompatEntry = compatPackManager.isCompatPackEnabled();
-		File selectedCompatDll = compatPackManager.getSelectedCompatDll();
-		Log.i(TAG, "DIAG copyBclAssemblies assets_count=" + bclFiles.length + " compat_enabled=" + stageCompatEntry + " selected_compat_dll=" + describeFile(selectedCompatDll));
-		for (String name : bclFiles) {
-			copiedNames.add(name);
-		}
-		syncCompatEntryDll(destDir, stageCompatEntry, selectedCompatDll);
-		syncMonoModUtils(destDir);
-		String compatStamp = compatPackManager.buildSelectedCompatStamp();
-		SharedPreferences preferences = context.getSharedPreferences(ASSEMBLY_SETUP_PREFERENCES_NAME, Context.MODE_PRIVATE);
-		int previousVersion = preferences.getInt(KEY_ASSEMBLY_SETUP_VERSION_CODE, -1);
-		String previousCompatStamp = preferences.getString(KEY_ASSEMBLY_SETUP_COMPAT_STAMP, "");
-		boolean bclReady = new File(destDir, "GodotSharp.dll").isFile()
-			&& (!stageCompatEntry || new File(destDir, "STS2Mobile.dll").isFile());
-		Log.i(TAG, "DIAG bcl_state previous_version=" + previousVersion + " current_version=" + BuildConfig.VERSION_CODE + " previous_compat_stamp=" + previousCompatStamp + " current_compat_stamp=" + compatStamp + " bcl_ready=" + bclReady + " godotsharp=" + describeFile(new File(destDir, "GodotSharp.dll")) + " sts2mobile=" + describeFile(new File(destDir, "STS2Mobile.dll")));
-		if (previousVersion == BuildConfig.VERSION_CODE && compatStamp.equals(previousCompatStamp) && bclReady) {
+		if (!privateNames.isEmpty()) FileBrowserSupport.ensureDirectory(privateDir);
+		syncCompatEntryDll(destDir, enabled, selectedDll);
+		syncMonoModUtils(destDir, runtimeAssetPath("MonoMod.Utils.dll", overrides));
+		if (cached) {
 			Log.i(TAG, "DIAG copyBclAssemblies skipped_cache_hit");
 			return;
 		}
 
 		byte[] buffer = new byte[BUFFER_SIZE];
-		for (String name : bclFiles) {
-			if ("STS2Mobile.dll".equals(name) || "MonoMod.Utils.dll".equals(name)) {
-				continue;
-			}
-			try (InputStream inputStream = assets.open("dotnet_bcl/" + name)) {
-				publishStream(inputStream, new File(destDir, name), buffer);
+		for (String name : bcl) {
+			if (!isRuntimeAsset(name)) continue;
+			File directory = privateNames.contains(name) ? privateDir : destDir;
+			try (InputStream inputStream = assets.open(runtimeAssetPath(name, overrides))) {
+				publishStream(inputStream, new File(directory, name), buffer);
 			}
 		}
-		preferences.edit()
-			.putInt(KEY_ASSEMBLY_SETUP_VERSION_CODE, BuildConfig.VERSION_CODE)
-			.putString(KEY_ASSEMBLY_SETUP_COMPAT_STAMP, compatStamp)
-			.apply();
-		Log.i(TAG, "DIAG copyBclAssemblies copied_bcl_assets protected_count=" + copiedNames.size() + " dest=" + describeFile(destDir));
+		SharedPreferences.Editor editor = preferences.edit()
+				.putString(KEY_ASSEMBLY_SETUP_COMPAT_STAMP, stamp)
+				.putString(KEY_ASSEMBLY_SETUP_RUNTIME, runtime);
+		if (!dual && !coreClr) editor.putInt(KEY_ASSEMBLY_SETUP_VERSION_CODE, BuildConfig.VERSION_CODE);
+		if (!editor.commit()) throw new IOException("Unable to commit runtime publish cache");
+		Log.i(TAG, "DIAG copyBclAssemblies copied_bcl_assets count=" + bcl.length + " stamp=" + stamp + " dest=" + describeFile(destDir));
 	}
 
-	private void syncMonoModUtils(File destDir) throws IOException {
+	private static boolean isRuntimeAsset(String name) {
+		return !CompatPackManager.ENTRY_DLL.equals(name) && !"MonoMod.Utils.dll".equals(name) && !isRuntimeMetadata(name);
+	}
+
+	private static boolean isRuntimeMetadata(String name) {
+		return AndroidRuntimeEnvironment.CORECLR_MARKER.equals(name) || DUAL_RUNTIME_MARKER.equals(name)
+			|| CORECLR_PRIVATE.equals(name) || MONO_FILES.equals(name);
+	}
+
+	private void syncMonoModUtils(File destDir, String assetName) throws IOException {
 		// A same-version sideload can retain the unsafe old helper in publish.
 		// Compare bytes before the BCL cache hit, including when compat is disabled.
-		String assetName = "dotnet_bcl/MonoMod.Utils.dll";
 		File dest = new File(destDir, "MonoMod.Utils.dll");
 		if (assetHasSameContent(assetName, dest)) {
 			return;
@@ -775,7 +902,7 @@ public final class GameLaunchPreparationManager {
 		return builder.toString();
 	}
 
-	private boolean copyGameAssembliesIfNeeded(File srcDir, File destDir, Set<String> protectedBclNames, boolean forceCopy) throws IOException {
+	private boolean copyGameAssembliesIfNeeded(File srcDir, File destDir, Set<String> protectedBclNames, boolean forceCopy, boolean coreClr) throws IOException {
 		Log.i(TAG, "DIAG copyGameAssemblies begin forceCopy=" + forceCopy + " src=" + describeFile(srcDir) + " dest=" + describeFile(destDir));
 		if (!srcDir.isDirectory()) {
 			Log.w(TAG, "Game assembly source directory is missing: " + srcDir.getAbsolutePath());
@@ -814,7 +941,10 @@ public final class GameLaunchPreparationManager {
 			File dest = new File(destDir, name);
 			if (forceCopy || !dest.isFile() || dest.length() != src.length() || dest.lastModified() < src.lastModified()) {
 				if (buffer == null) buffer = new byte[BUFFER_SIZE];
-				copyFile(src, dest, buffer);
+				boolean adapt = coreClr && (name.equalsIgnoreCase("sts2.dll") || name.equalsIgnoreCase("Steamworks.NET.dll"));
+				try (InputStream input = new FileInputStream(src)) {
+					publishStream(input, dest, buffer, adapt);
+				}
 			}
 			copiedOrChecked++;
 		}
@@ -874,12 +1004,12 @@ public final class GameLaunchPreparationManager {
 	}
 
 	private boolean isProtectedBclAssembly(String name) {
-		return name.startsWith("System.")
-			|| name.equals("mscorlib.dll")
-			|| name.equals("netstandard.dll")
-			|| name.equals("Microsoft.CSharp.dll")
-			|| name.equals("Microsoft.VisualBasic.dll")
-			|| name.equals("Microsoft.VisualBasic.Core.dll");
+		return isRuntimeMetadata(name) || name.regionMatches(true, 0, "System.", 0, 7)
+			|| name.equalsIgnoreCase("mscorlib.dll")
+			|| name.equalsIgnoreCase("netstandard.dll")
+			|| name.equalsIgnoreCase("Microsoft.CSharp.dll")
+			|| name.equalsIgnoreCase("Microsoft.VisualBasic.dll")
+			|| name.equalsIgnoreCase("Microsoft.VisualBasic.Core.dll");
 	}
 
 	private boolean extractAssetIfChanged(String assetName, File dest) throws IOException {
@@ -972,12 +1102,19 @@ public final class GameLaunchPreparationManager {
 		}
 	}
 
-	// Mono can still have the old inode mapped. Truncate-and-rewrite can
+	// The runtime can still have the old inode mapped. Truncate-and-rewrite can
 	// invalidate live code/metadata pages even when the new DLL is identical.
 	private void publishStream(InputStream input, File dest, byte[] buffer) throws IOException {
+		publishStream(input, dest, buffer, false);
+	}
+
+	private void publishStream(InputStream input, File dest, byte[] buffer, boolean adapt) throws IOException {
 		File temp = File.createTempFile("publish-", ".tmp", dest.getParentFile());
 		try {
 			writeStream(input, temp, buffer);
+			if (adapt && CoreClrGameImage.prepare(temp, buffer)) {
+				Log.i(TAG, "CoreCLR ARM64 IL publish: " + dest.getName());
+			}
 			replaceFile(temp, dest);
 		} finally {
 			temp.delete();

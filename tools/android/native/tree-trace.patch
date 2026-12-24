@@ -1,0 +1,178 @@
+diff --git a/scene/main/node.cpp b/scene/main/node.cpp
+--- a/scene/main/node.cpp
++++ b/scene/main/node.cpp
+@@ -46,5 +46,80 @@
+ #include "viewport.h"
+ 
++#ifdef __ANDROID__
++// Do not emit per-node ATrace events. The optional recorder aggregates the
++// fixed phase names in the same exclusive stack as engine and managed work.
++struct Sts2TreeRecorder {
++	using Describe = int (*)(uint64_t, uint16_t *, int);
++	int (*active)();
++	uint64_t (*begin)();
++	void (*end)(uint64_t, const char16_t *, int, uint64_t, Describe);
++};
++
++static const Sts2TreeRecorder *const sts2_tree_recorder = []() {
++	void *lib = dlopen("libsts2_frame_trace.so", RTLD_NOW | RTLD_LOCAL);
++	return lib ? static_cast<const Sts2TreeRecorder *>(dlsym(lib, "sts2_trace_tree_v1")) : nullptr;
++}();
++static thread_local bool sts2_tree_recording = false;
++
++// A callback may attach another scene or detach a subtree synchronously.
++struct Sts2TreeRecording {
++	const bool previous = sts2_tree_recording;
++	explicit Sts2TreeRecording(bool p_entering) {
++		sts2_tree_recording = p_entering && sts2_tree_recorder && sts2_tree_recorder->active();
++	}
++	~Sts2TreeRecording() { sts2_tree_recording = previous; }
++};
++
++class Sts2TreeScope {
++	uint64_t token = 0;
++	uint64_t id;
++	const char16_t *phase;
++	int length;
++
++	// Resolve only a new slowest sample. Don't retain a callback receiver,
++	// invoke its to_string, or include dynamic node names in shared logs.
++	static int describe(uint64_t p_id, uint16_t *r_text, int p_capacity) {
++		Node *node = Object::cast_to<Node>(ObjectDB::get_instance(ObjectID(p_id)));
++		if (!node) {
++			return 0;
++		}
++		String detail = node->get_class_name();
++		const String scene = node->get_scene_file_path();
++		if (ScriptInstance *instance = node->get_script_instance()) {
++			Ref<Script> script = instance->get_script();
++			if (script.is_valid() && !script->get_path().is_empty()) {
++				detail += " " + script->get_path().get_file();
++			}
++		}
++		if (scene.begins_with("res://")) {
++			detail += " " + scene;
++		}
++		const Char16String value = detail.utf16();
++		const int size = MIN(value.length(), p_capacity);
++		memcpy(r_text, value.get_data(), size * sizeof(uint16_t));
++		return size;
++	}
++
++public:
++	template <size_t N>
++	Sts2TreeScope(Node *p_node, const char16_t (&p_phase)[N]) {
++		if (sts2_tree_recording) {
++			id = p_node->get_instance_id();
++			phase = p_phase;
++			length = N - 1;
++			token = sts2_tree_recorder->begin();
++		}
++	}
++	void finish() {
++		if (token) {
++			sts2_tree_recorder->end(token, phase, length, id, describe);
++			token = 0;
++		}
++	}
++	~Sts2TreeScope() { finish(); }
++};
++#endif
++
+ int Node::orphan_node_count = 0;
+ 
+ thread_local Node *Node::current_process_thread_group = nullptr;
+@@ -241,6 +316,9 @@
+ 		} break;
+ 
+ 		case NOTIFICATION_READY: {
++#ifdef __ANDROID__
++			Sts2TreeScope hooks(this, u"engine.tree_hook_probe");
++#endif
+ 			if (GDVIRTUAL_IS_OVERRIDDEN(_input)) {
+ 				set_process_input(true);
+ 			}
+@@ -264,6 +342,10 @@
+ 				set_physics_process(true);
+ 			}
+ 
++#ifdef __ANDROID__
++			hooks.finish();
++			Sts2TreeScope script_ready(this, u"engine.tree_script_ready");
++#endif
+ 			GDVIRTUAL_CALL(_ready);
+ 		} break;
+ 
+@@ -311,6 +393,10 @@
+ 
+ 	data.blocked--;
+ 
++#ifdef __ANDROID__
++	// Time each node after its children, never nest scopes by tree depth.
++	Sts2TreeScope ready_trace(this, u"engine.tree_ready");
++#endif
+ 	notification(NOTIFICATION_POST_ENTER_TREE);
+ 
+ 	if (data.ready_first) {
+@@ -321,6 +407,9 @@
+ }
+ 
+ void Node::_propagate_enter_tree() {
++#ifdef __ANDROID__
++	Sts2TreeScope enter_trace(this, u"engine.tree_enter");
++#endif
+ 	// this needs to happen to all children before any enter_tree
+ 
+ 	if (data.parent) {
+@@ -342,10 +431,20 @@
+ 	notification(NOTIFICATION_ENTER_TREE);
+ 
+-	GDVIRTUAL_CALL(_enter_tree);
++	{
++#ifdef __ANDROID__
++		Sts2TreeScope script_enter(this, u"engine.tree_script_enter");
++#endif
++		GDVIRTUAL_CALL(_enter_tree);
++	}
+ 
+ 	emit_signal(SceneStringName(tree_entered));
+ 
+-	data.tree->node_added(this);
++	{
++#ifdef __ANDROID__
++		Sts2TreeScope added(this, u"engine.tree_node_added");
++#endif
++		data.tree->node_added(this);
++	}
+ 
+ 	if (data.parent) {
+ 		Variant c = this;
+@@ -352,6 +451,9 @@
+ 		data.parent->emit_signalp(SNAME("child_entered_tree"), &cptr, 1);
+ 	}
+ 
++#ifdef __ANDROID__
++	enter_trace.finish();
++#endif
+ 	data.blocked++;
+ 	//block while adding children
+ 
+@@ -3298,5 +3400,8 @@
+ void Node::_set_tree(SceneTree *p_tree) {
+ 	Sts2Trace tree_trace(p_tree ? "sts2.enter_tree" : "sts2.exit_tree", p_tree || data.tree);
++#ifdef __ANDROID__
++	Sts2TreeRecording recording(p_tree != nullptr);
++#endif
+ 	SceneTree *tree_changed_a = nullptr;
+ 	SceneTree *tree_changed_b = nullptr;
+ 
+@@ -3319,6 +3424,9 @@
+ 		tree_changed_b = data.tree;
+ 	}
+ 
++#ifdef __ANDROID__
++	Sts2TreeScope changed(this, u"engine.tree_changed");
++#endif
+ 	if (tree_changed_a) {
+ 		tree_changed_a->tree_changed();
+ 	}

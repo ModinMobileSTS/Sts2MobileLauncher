@@ -60,6 +60,8 @@ public class AutomaticOfflineCompatSelectionTest {
 	@Test public void selectingAutomaticOfflineAgainUpgradesToExactFamilyTargetAndRefreshesContext() throws Exception {
 		LaunchProfileManager.LaunchProfile original = defaultProfile();
 		assertEquals(OFFLINE, original.compatPackId);
+		profiles.updateProfile(original.id, PAYLOAD, original.displayName, original.saveMode, original.modsMode,
+			original.compatPackId, original.compatTargetId, null, true);
 		installDirectory(fullManifest(), true);
 		profiles.selectProfile(original.id);
 		LaunchProfileManager.LaunchProfile upgraded = new LaunchProfileManager(context).getSelectedProfile();
@@ -71,7 +73,9 @@ public class AutomaticOfflineCompatSelectionTest {
 		assertEquals(original.payloadId, upgraded.payloadId);
 		assertEquals(original.saveMode, upgraded.saveMode);
 		assertEquals(original.modsMode, upgraded.modsMode);
+		assertTrue(upgraded.useMono);
 		JSONObject launch = json(new File(context.getFilesDir(), "launcher/selected_instance.json"));
+		assertTrue(launch.getBoolean("use_mono"));
 		assertEquals(FULL, launch.getString("compat_pack_id"));
 		assertEquals("exact", launch.getString("compat_target_id"));
 		assertEquals(new File(context.getFilesDir(), "compat-packs/" + FULL + "/variants/exact/STS2Mobile.dll").getAbsolutePath(), launch.getString("selected_compat_dll"));

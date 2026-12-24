@@ -582,6 +582,10 @@ public final class GameVersionManagerPage {
 		addSheetDetailRow(details, R.drawable.ic_folder_24, R.string.version_manager_detail_profile_path, profile.dir.getAbsolutePath());
 		addSheetDetailRow(details, R.drawable.ic_save_24, R.string.version_manager_detail_save_mode, modeLabel(profile.saveMode));
 		addSheetDetailRow(details, R.drawable.ic_extension_24, R.string.version_manager_detail_mods_mode, modeLabel(profile.modsMode));
+		if (AndroidRuntimeEnvironment.isDual(context)) {
+			addSheetDetailRow(details, R.drawable.ic_code_24, R.string.launch_profile_runtime_title,
+				context.getString(profile.useMono ? R.string.launch_profile_runtime_mono : R.string.launch_profile_runtime_coreclr));
+		}
 		addSheetDetailRow(details, R.drawable.ic_layers_24, R.string.version_manager_detail_compat_pack, pack == null ? compatLabel(profile, null) : context.getString(R.string.version_manager_selected_compat_format, pack.displayName, pack.targetLabel()));
 		if (profile.updatedAtUnix > 0) {
 			addSheetDetailRow(details, R.drawable.ic_article_24, R.string.version_manager_detail_updated_at, formatTime(profile.updatedAtUnix));

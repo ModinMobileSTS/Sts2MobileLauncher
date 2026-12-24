@@ -26,7 +26,8 @@ done
 EOF
 ) || fail "stage the matching 9.0.7 BCL and cache-only MonoMod helper first"
 
-(cd "$src" && bash "$here/apply-series.sh" "$here/mono.patch" "$here/vm-trace.patch" "$here/prejit.patch" -- src/mono src/native eng/native)
+(cd "$src" && bash "$here/apply-series.sh" "$here/mono.patch" "$here/vm-trace.patch" "$here/prejit.patch" "$here/gc-schedule.patch" \
+    "$here/jit-trace.patch" "$here/jit-learning.patch" -- src/mono src/native eng/native)
 
 # Standalone CMake otherwise writes placeholder 6.0.0 / 42.42.* version metadata.
 obj=$src/artifacts/obj
@@ -90,7 +91,7 @@ for target in monosgen-2.0 "${components[@]}"; do
     fi
 done
 [[ $(sha256sum "$exports" | cut -d' ' -f1) == 6981bf38bb3972dab18fec3dd2a04661ba87461779d3b190033c9de4a7e42984 ]] || fail "export mismatch vs stock Mono; inspect $exports"
-(cd "$here" && sha256sum mono.patch vm-trace.patch prejit.patch apply-series.sh build-mono.sh) > "$stage/recipe.sha256"
+(cd "$here" && sha256sum mono.patch vm-trace.patch prejit.patch gc-schedule.patch jit-trace.patch jit-learning.patch apply-series.sh build-mono.sh) > "$stage/recipe.sha256"
 (cd "$stage" && sha256sum *.so > SHA256SUMS)
 mkdir -p "$out"
 for file in "$out"/*.so; do

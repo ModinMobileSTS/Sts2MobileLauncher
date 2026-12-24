@@ -1,5 +1,7 @@
 package com.godot.game;
 
+import java.util.List;
+
 public interface ExtraSettingsActions {
 	void launchGame();
 	void requestExportSave();
@@ -26,6 +28,7 @@ public interface ExtraSettingsActions {
 	void requestExportFullDataBackup();
 	void requestImportFullDataBackup();
 	void requestImportMod();
+	void requestExportMods(List<ExtraSettingsRepository.ModEntry> entries);
 	void openModStore();
 	void openSteamWorkshop();
 	void openSteamAccount();

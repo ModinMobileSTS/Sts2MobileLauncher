@@ -16,7 +16,15 @@
   <img src="https://img.shields.io/badge/Godot-4.5_Mono-478CBF.svg" alt="Godot">
 </p>
 
-**性能优化与诊断**：支持高刷的设备新建配置默认上限 **120 FPS**（60 Hz 设备默认 60 FPS），「设置 → 系统 → 使用底层优化」默认开启（含 4 个细项）。主菜单和可选路线的地图静置 5 秒后可降至 24 FPS，输入时恢复原上限，不覆盖旧配置。「设置 → 系统」提供默认关闭的独立开关「降低战斗渲染分辨率」及「战斗渲染分辨率比例」（自动分辨率下仅横屏战斗生效，特效、动画速度、竖屏和战斗外分辨率不变）。支持的内核可以换出简中字体的冷数据，不降低文字质量。跨设备排查时，可在「设置 → 系统」开启默认关闭的「性能记录」，复现后关闭并点「查看性能记录」导出或分享最新 JSONL（[记录说明](doc/build/adb-automation-debugging.md#performance-recording)）。120 Hz 和帧率上限不是实测帧率保证。
+**性能优化与诊断**：支持高刷的设备新建配置默认上限 **120 FPS**（60 Hz 设备默认 60 FPS），「设置 → 系统 → 使用底层优化」默认开启（含 4 个细项）。主菜单和可选路线的地图静置 5 秒后可降至 24 FPS，输入时恢复原上限，不覆盖旧配置。「设置 → 系统」提供默认关闭的独立开关「降低战斗渲染分辨率」及「战斗渲染分辨率比例」（自动分辨率下仅横屏战斗生效，特效、动画速度、竖屏和战斗外分辨率不变）。支持的内核可以换出简中字体的冷数据，不降低文字质量。跨设备排查时，可在「设置 → 系统」开启默认关闭的「性能记录」，复现后关闭并点「查看性能记录」。点选 JSONL 记录即可用内置性能分析器查看帧耗时峰值、慢帧与设备数据，文件菜单仍可导出或分享（[记录说明](doc/build/adb-automation-debugging.md#performance-recording)）。120 Hz 和帧率上限不是实测帧率保证。
+
+配合新版兼容包，CoreCLR 和自编 Mono 的「战斗代码预热」都会优先准备首回合、当前牌组和新入手的牌，分别学习实战中漏掉的方法，供下次启动使用。启动及单人战斗黑屏可能略长，换取更少的首次出牌停顿；不模拟出牌。见[预热范围和等待上限](doc/runtime/compat-pack-loading-flow.md#performance-preloading)。
+
+搭配本地兼容包和自编运行时，性能记录可区分托管分配、GC 暂停与延迟释放原生资源。扩大新生代也可能延长单次暂停，建议先做[同机 GC 对照](doc/build/adb-automation-debugging.md#gc-trials)。
+
+[真机自动游玩](doc/build/adb-automation-debugging.md#autoplay)支持整局、首战、商店购买、卡牌奖励和删牌、休息点锻造及指定楼层。使用专用双隔离配置，运行 `python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID --scenario tools/debug/scenarios/card-screens.json` 即可记录两类选牌界面的开关和耗时，收尾保留测试 APK。
+
+[双运行时版](doc/build/building-and-packaging.md#coreclr)默认使用 [CoreCLR 11.0.1](https://www.nuget.org/packages/Microsoft.NETCore.App.Runtime.android-arm64/11.0.1) 和 [MonoMod](https://github.com/MonoMod/MonoMod/tree/e7306f4986c01e86241603cd0ecd592c57cca6d1)。如遇旧版游戏或 MOD 不兼容，在「版本管理 → 启动配置 → 编辑」选择 **Mono 9**，下次启动游戏生效。无需重装、重复导入本体或搬迁存档。两套运行时共用 Godot 引擎，包含配套的 [.NET Android TLS 绑定](https://github.com/dotnet/runtime/tree/v11.0.1/src/native/libs/System.Security.Cryptography.Native.Android)。
 
 ## 应用截图
 
@@ -51,6 +59,8 @@ Steam Cloud 与 WebDAV 会分别同步普通存档（`profile1–3/saves`）和 
 在 Android 上，full 兼容包会补回 PC 本体场景中缺失的联机表情按钮。进入多人大厅后（包括角色选择/准备界面和显示中的等待面板），游戏正式开始前也会保留该按钮；按住右下角悬浮按钮并拖动选择原版表情轮盘的一项，松手后通过本体已有的反应同步器发送。轮盘按 viewport 坐标精确居中到按钮，并在响应式 Canvas/UI 尺寸变化后为每个选项保持稳定的未选中基准；被指向的选项仍保留原版向外强调动画，但转完一圈不再让整组项目向右下漂移。松手发送前还会把 viewport 中心逆变换到反应容器的 control 坐标，再交给原版本地动画和网络归一化路径，缩放 Canvas 下也能在正确位置看到发出的表情。“附加设置 → 系统 → 显示联机表情按钮”可实时控制显示，默认开启。
 
 使用 full 兼容包时，主菜单的选项超出屏幕就能在按钮上单指上下滑动，轻点仍是选择。无需安装 MOD；如果 RitsuLib 等 MOD 已提供滚动菜单，则沿用它的布局和滚动效果。
+
+**设置 → 操作 → 外设操作（PC 模式）** 默认关闭。开启后，下次启动就使用原版键鼠和手柄交互，不需要先动鼠标，触屏也不会切回触控模式。暂停触摸预览、额外确认、移动端手牌和提示调整、悬浮表情按钮及菜单手指拖动。内置键盘、悬浮键鼠和键盘自动弹出也暂停，仍可手动打开系统键盘。关闭后重启即可恢复原有触控偏好与自动切换。游戏内效果需要含此功能的完整兼容包，已发布的 v0.8.1 和离线包不支持。
 
 兼容包还会用游戏自带本地化字体补齐 Godot 独立下拉弹窗（包括 `OptionButton` 的选项与分隔行）；部分三星 ROM 不会替这些弹窗可靠选择中文字体。此修复保留原字体与已有 fallback，也不额外打包游戏字体。
 

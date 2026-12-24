@@ -62,6 +62,7 @@ Thumbs.db
 
 # Heavy runtime artifacts harvested from Godot/reference launchers; generated/copied locally.
 android/assets/dotnet_bcl/
+android/assets/dotnet_mono/
 android/libs/
 android/assets/payload/
 

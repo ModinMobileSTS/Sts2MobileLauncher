@@ -45,6 +45,10 @@ internal static class MultiplayerTest
     [DllImport(Fixture)] private static extern void open_fixture();
     [DllImport(Fixture)] private static extern void connection_event(int state, int size);
     [DllImport(Fixture)] private static extern void deliver_handshake();
+    [DllImport(Fixture)] private static extern void queue_join(int id);
+    [DllImport(Fixture)] private static extern int consume_join(int expected);
+    [DllImport(Fixture)] private static extern int sts2_steam_publish_presence();
+    [DllImport(Fixture)] private static extern void sts2_steam_clear_presence();
     [DllImport(Fixture)] private static extern int event_count(int which);
     [DllImport(Fixture)] private static extern int sts2_steam_network_status();
     public static async Task Run(Assembly compat, string mode)
@@ -57,6 +61,7 @@ internal static class MultiplayerTest
         pump();
         Require(sts2_steam_network_status() == 1, "Authenticated game callbacks not enabled");
         await CheckFriends();
+        CheckPresenceAndInviteCallbacks();
         if (mode == "transport") await CheckTransport(pump);
         bridge.GetMethod("Shutdown", flags).Invoke(null, null);
     }
@@ -69,6 +74,18 @@ internal static class MultiplayerTest
         var friends = await PlatformUtil.GetFriendsWithOpenLobbies(PlatformType.Steam);
         Require(friends.Single() == Peer && PlatformUtil.GetPlayerName(PlatformType.Steam, Peer) == "Peer",
             "The game must see the friend's STS2 lobby and name");
+    }
+
+    private static void CheckPresenceAndInviteCallbacks()
+    {
+        Require(sts2_steam_publish_presence() == 1 && event_count(6) == 1,
+            "Steam game presence was not published");
+        queue_join(333);
+        Require(consume_join(333) == 1, "Game lobby invite callback was dropped");
+        queue_join(337);
+        Require(consume_join(337) == 1, "Rich-presence join callback was dropped");
+        sts2_steam_clear_presence();
+        Require(event_count(7) == 1, "Steam game presence was not cleared");
     }
 
     private static async Task CheckTransport(Action pump)

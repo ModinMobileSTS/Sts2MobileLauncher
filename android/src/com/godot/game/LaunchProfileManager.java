@@ -191,36 +191,18 @@ public final class LaunchProfileManager {
 	}
 
 	public LaunchProfile readProfile(String profileId) throws Exception {
-		if (TextUtils.isEmpty(profileId)) {
-			return null;
-		}
-		File dir = new File(getProfilesRootDir(), sanitizeId(profileId));
-		File file = new File(dir, PROFILE_FILE_NAME);
-		if (!file.isFile()) {
-			return null;
-		}
-		JSONObject json = new JSONObject(FileBrowserSupport.readTextFile(file));
-		String id = sanitizeId(json.optString("id", dir.getName()));
-		String payloadId = sanitizeId(json.optString("payload_id", ""));
-		GamePayload payload = readPayload(payloadId);
-		String saveMode = normalizeSaveMode(json.optString("save_mode", SAVE_MODE_GLOBAL));
-		String modsMode = normalizeModsMode(json.optString("mods_mode", MODS_MODE_GLOBAL));
-		String displayName = json.optString("display_name", "").trim();
-		if (TextUtils.isEmpty(displayName)) {
-			displayName = payload == null ? id : payload.label;
-		}
-		String compatPackId = sanitizeOptionalId(json.optString("compat_pack_id", ""));
-		String compatTargetId = sanitizeOptionalId(json.optString("compat_target_id", ""));
-		long createdAt = json.optLong("created_at_unix", dir.lastModified() / 1000L);
-		long updatedAt = json.optLong("updated_at_unix", dir.lastModified() / 1000L);
-		return new LaunchProfile(id, displayName, payloadId, compatPackId, compatTargetId, saveMode, modsMode, dir, json, payload, createdAt, updatedAt, payload != null && payload.ready);
+		return readProfileWithoutBootstrap(profileId);
 	}
 
 	public LaunchProfile createProfile(String payloadId, String displayName, String saveMode, String modsMode, boolean select) throws Exception {
-		return createProfile(payloadId, displayName, saveMode, modsMode, null, "", COMPAT_SELECTION_AUTO, select);
+		return createProfile(payloadId, displayName, saveMode, modsMode, null, "", COMPAT_SELECTION_AUTO, false, select);
 	}
 
 	public LaunchProfile createProfile(String payloadId, String displayName, String saveMode, String modsMode, String compatPackId, String compatTargetId, String compatSelectionSource, boolean select) throws Exception {
+		return createProfile(payloadId, displayName, saveMode, modsMode, compatPackId, compatTargetId, compatSelectionSource, false, select);
+	}
+
+	public LaunchProfile createProfile(String payloadId, String displayName, String saveMode, String modsMode, String compatPackId, String compatTargetId, String compatSelectionSource, boolean useMono, boolean select) throws Exception {
 		GamePayload payload = readPayload(payloadId);
 		if (payload == null || !payload.ready) {
 			throw new IOException("Game payload is missing or incomplete: " + payloadId);
@@ -228,7 +210,7 @@ public final class LaunchProfileManager {
 		String name = TextUtils.isEmpty(displayName) ? payload.label : displayName.trim();
 		String id = buildUniqueProfileId(name + "-" + UUID.randomUUID().toString().substring(0, 8));
 		CompatSelection selectedCompat = compatPackId == null ? findBestCompatSelection(payload) : new CompatSelection(sanitizeOptionalId(compatPackId), sanitizeOptionalId(compatTargetId));
-		LaunchProfile profile = writeProfile(id, name, payload.id, selectedCompat.packId, selectedCompat.targetId, compatSelectionSource, normalizeSaveMode(saveMode), normalizeModsMode(modsMode), System.currentTimeMillis() / 1000L);
+		LaunchProfile profile = writeProfile(id, name, payload.id, selectedCompat.packId, selectedCompat.targetId, compatSelectionSource, normalizeSaveMode(saveMode), normalizeModsMode(modsMode), useMono, System.currentTimeMillis() / 1000L);
 		ensureProfileDirectories(profile);
 		if (select) {
 			selectProfile(profile.id);
@@ -250,7 +232,7 @@ public final class LaunchProfileManager {
 		}
 		String baseId = buildUniqueProfileId("profile-" + payload.id);
 		CompatSelection compat = findBestCompatSelection(payload);
-		LaunchProfile profile = writeProfile(baseId, payload.label, payload.id, compat.packId, compat.targetId, COMPAT_SELECTION_AUTO, SAVE_MODE_GLOBAL, MODS_MODE_GLOBAL, System.currentTimeMillis() / 1000L);
+		LaunchProfile profile = writeProfile(baseId, payload.label, payload.id, compat.packId, compat.targetId, COMPAT_SELECTION_AUTO, SAVE_MODE_GLOBAL, MODS_MODE_GLOBAL, false, System.currentTimeMillis() / 1000L);
 		ensureProfileDirectories(profile);
 		if (select) {
 			selectProfile(profile.id);
@@ -260,6 +242,11 @@ public final class LaunchProfileManager {
 
 	/** A null selection source preserves the latest binding when only profile metadata is edited. */
 	public LaunchProfile updateProfile(String profileId, String payloadId, String displayName, String saveMode, String modsMode, String compatPackId, String compatTargetId, String compatSelectionSource) throws Exception {
+		return updateProfile(profileId, payloadId, displayName, saveMode, modsMode, compatPackId, compatTargetId, compatSelectionSource, null);
+	}
+
+	/** When no runtime change was requested, preserve the latest choice under the profile lock. */
+	public LaunchProfile updateProfile(String profileId, String payloadId, String displayName, String saveMode, String modsMode, String compatPackId, String compatTargetId, String compatSelectionSource, Boolean useMono) throws Exception {
 		synchronized (PROFILE_LOCK) {
 			LaunchProfile profile = readProfile(profileId);
 			if (profile == null) {
@@ -270,7 +257,7 @@ public final class LaunchProfileManager {
 			String normalizedCompatPackId = compatSelectionSource == null ? profile.compatPackId : sanitizeOptionalId(compatPackId);
 			String normalizedCompatTargetId = compatSelectionSource == null ? profile.compatTargetId : sanitizeOptionalId(compatTargetId);
 			String source = compatSelectionSource == null ? profile.compatSelectionSource : compatSelectionSource;
-			LaunchProfile updated = writeProfile(profile.id, name, normalizedPayloadId, normalizedCompatPackId, normalizedCompatTargetId, source, normalizeSaveMode(saveMode), normalizeModsMode(modsMode), profile.createdAtUnix);
+			LaunchProfile updated = writeProfile(profile.id, name, normalizedPayloadId, normalizedCompatPackId, normalizedCompatTargetId, source, normalizeSaveMode(saveMode), normalizeModsMode(modsMode), useMono == null ? profile.useMono : useMono, profile.createdAtUnix);
 			ensureProfileDirectories(updated);
 			if (profile.id.equals(getSelectedProfileId())) {
 				writeSelectedLaunchContextJson(updated);
@@ -303,7 +290,7 @@ public final class LaunchProfileManager {
 			if (!normalizedPack.equals(current.compatPackId) || !normalizedTarget.equals(current.compatTargetId)
 					|| !selectionSource.equals(current.compatSelectionSource)) {
 				LaunchProfile updated = writeProfile(current.id, current.displayName, current.payloadId,
-					normalizedPack, normalizedTarget, selectionSource, current.saveMode, current.modsMode, current.createdAtUnix);
+					normalizedPack, normalizedTarget, selectionSource, current.saveMode, current.modsMode, current.useMono, current.createdAtUnix);
 				writeSelectedLaunchContextJson(updated);
 			}
 			return true;
@@ -351,7 +338,7 @@ public final class LaunchProfileManager {
 			if (best == null || manager.isOfflineBootstrapPack(best)) {
 				return profile;
 			}
-			LaunchProfile updated = writeProfile(profile.id, profile.displayName, profile.payloadId, best.packId, best.targetId, COMPAT_SELECTION_AUTO, profile.saveMode, profile.modsMode, profile.createdAtUnix);
+			LaunchProfile updated = writeProfile(profile.id, profile.displayName, profile.payloadId, best.packId, best.targetId, COMPAT_SELECTION_AUTO, profile.saveMode, profile.modsMode, profile.useMono, profile.createdAtUnix);
 			if (profile.id.equals(getSelectedProfileId())) {
 				writeSelectedLaunchContextJson(updated);
 			}
@@ -435,7 +422,7 @@ public final class LaunchProfileManager {
 			if (replacement.packId.equals(profile.compatPackId) && replacement.targetId.equals(profile.compatTargetId)) {
 				continue;
 			}
-			writeProfile(profile.id, profile.displayName, profile.payloadId, replacement.packId, replacement.targetId, profile.compatSelectionSource, profile.saveMode, profile.modsMode, profile.createdAtUnix);
+			writeProfile(profile.id, profile.displayName, profile.payloadId, replacement.packId, replacement.targetId, profile.compatSelectionSource, profile.saveMode, profile.modsMode, profile.useMono, profile.createdAtUnix);
 			migrated++;
 			Log.i(TAG, "Migrated launch profile compat selection from " + profile.compatPackId + "/" + profile.compatTargetId + " to " + replacement.packId + "/" + replacement.targetId + " for profile " + profile.id);
 			if (profile.id.equals(selectedProfileId)) {
@@ -658,7 +645,7 @@ public final class LaunchProfileManager {
 		return new LaunchProfile(id, displayName, payloadId, compatPackId, compatTargetId, saveMode, modsMode, dir, json, payload, createdAt, updatedAt, payload != null && payload.ready);
 	}
 
-	private LaunchProfile writeProfile(String id, String displayName, String payloadId, String compatPackId, String compatTargetId, String compatSelectionSource, String saveMode, String modsMode, long createdAtUnix) throws Exception {
+	private LaunchProfile writeProfile(String id, String displayName, String payloadId, String compatPackId, String compatTargetId, String compatSelectionSource, String saveMode, String modsMode, boolean useMono, long createdAtUnix) throws Exception {
 		synchronized (PROFILE_LOCK) {
 			String normalizedId = sanitizeId(id);
 			File dir = new File(getProfilesRootDir(), normalizedId);
@@ -677,6 +664,7 @@ public final class LaunchProfileManager {
 			json.put("compat_selection_source", normalizeCompatSelectionSource(compatSelectionSource));
 			json.put("save_mode", normalizeSaveMode(saveMode));
 			json.put("mods_mode", normalizeModsMode(modsMode));
+			json.put("use_mono", useMono);
 			json.put("created_at_unix", createdAtUnix > 0 ? createdAtUnix : now);
 			json.put("updated_at_unix", now);
 			FileBrowserSupport.writeTextFile(new File(dir, PROFILE_FILE_NAME), json.toString(2));
@@ -749,6 +737,7 @@ public final class LaunchProfileManager {
 		root.put("selected_release_info", new File(selectedGameDir, PayloadManager.RELEASE_INFO_FILE_NAME).getAbsolutePath());
 		root.put("save_mode", profile.saveMode);
 		root.put("mods_mode", profile.modsMode);
+		root.put("use_mono", profile.useMono);
 		root.put("selected_account_root", getAccountRootDir(profile).getAbsolutePath());
 		root.put("selected_settings_path", new File(getAccountRootDir(profile), "settings.save").getAbsolutePath());
 		root.put("selected_mods_dir", getModsRootDir(profile).getAbsolutePath());
@@ -832,7 +821,7 @@ public final class LaunchProfileManager {
 		return false;
 	}
 
-	private String legacyBundledCompatTargetId(String packId) {
+	String legacyBundledCompatTargetId(String packId) {
 		String normalized = sanitizeOptionalId(packId);
 		if (!normalized.startsWith(LEGACY_BUNDLED_COMPAT_PREFIX + "v")) {
 			return "";
@@ -1065,6 +1054,7 @@ public final class LaunchProfileManager {
 		public final String compatSelectionSource;
 		public final String saveMode;
 		public final String modsMode;
+		public final boolean useMono;
 		public final File dir;
 		public final JSONObject manifest;
 		public final GamePayload payload;
@@ -1081,6 +1071,7 @@ public final class LaunchProfileManager {
 			this.compatSelectionSource = normalizeCompatSelectionSource(manifest.optString("compat_selection_source", ""));
 			this.saveMode = SAVE_MODE_ISOLATED.equals(saveMode) ? SAVE_MODE_ISOLATED : SAVE_MODE_GLOBAL;
 			this.modsMode = MODS_MODE_ISOLATED.equals(modsMode) ? MODS_MODE_ISOLATED : MODS_MODE_GLOBAL;
+			this.useMono = manifest.optBoolean("use_mono", false);
 			this.dir = dir;
 			this.manifest = manifest;
 			this.payload = payload;

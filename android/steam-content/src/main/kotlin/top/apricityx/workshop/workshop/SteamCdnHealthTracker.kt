@@ -29,18 +29,12 @@ internal class SteamCdnHealthTracker(
 
     @Synchronized
     fun recordSuccess(key: String, elapsedMs: Long, bytes: Long) {
-        val route = routes.getOrPut(key) { RouteHealth() }
-        val duration = elapsedMs.coerceAtLeast(1L).toDouble()
-        route.latencyMs = smooth(route.latencyMs, duration)
-        if (bytes > 0L) route.bytesPerMs = smooth(route.bytesPerMs, bytes / duration)
-        route.cooldownMs = 0L
+        routes.getOrPut(key) { RouteHealth() }.recordSuccess(elapsedMs, bytes)
     }
 
     @Synchronized
     fun recordFailure(key: String) {
-        val route = routes.getOrPut(key) { RouteHealth() }
-        route.lastFailureMs = nowMs()
-        route.cooldownMs = (route.cooldownMs * 2L).coerceIn(INITIAL_COOLDOWN_MS, MAX_COOLDOWN_MS)
+        routes.getOrPut(key) { RouteHealth() }.recordFailure(nowMs())
     }
 
     @Synchronized
@@ -51,16 +45,31 @@ internal class SteamCdnHealthTracker(
         routes.clear()
     }
 
-    private fun smooth(previous: Double, sample: Double): Double =
-        if (previous == 0.0) sample else previous + SMOOTHING * (sample - previous)
-
     private class RankedServer(val server: CdnServer, val cost: Double)
 
-    private class RouteHealth {
+    /** Guarded by the owning tracker or depot pool. */
+    internal class RouteHealth {
         var latencyMs = 0.0
+            private set
         var bytesPerMs = 0.0
-        var lastFailureMs = 0L
-        var cooldownMs = 0L
+            private set
+        private var lastFailureMs = 0L
+        private var cooldownMs = 0L
+
+        fun recordSuccess(elapsedMs: Long, bytes: Long) {
+            val duration = elapsedMs.coerceAtLeast(1L).toDouble()
+            latencyMs = smooth(latencyMs, duration)
+            if (bytes > 0L) bytesPerMs = smooth(bytesPerMs, bytes / duration)
+            cooldownMs = 0L
+        }
+
+        fun recordFailure(now: Long) {
+            lastFailureMs = now
+            cooldownMs = (cooldownMs * 2L).coerceIn(INITIAL_COOLDOWN_MS, MAX_COOLDOWN_MS)
+        }
+
+        private fun smooth(previous: Double, sample: Double): Double =
+            if (previous == 0.0) sample else previous + SMOOTHING * (sample - previous)
 
         fun isCoolingDown(now: Long): Boolean = cooldownMs > 0L && now - lastFailureMs < cooldownMs
 

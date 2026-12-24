@@ -4,11 +4,12 @@ import android.content.Context;
 import android.util.Log;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 
 /**
- * Configures writable process-wide native/.NET directories before Godot/Mono starts.
+ * Configures writable process-wide native/.NET directories before Godot starts.
  *
  * <p>Android user records may resolve HOME to /data. The packaged Mono derives
  * ApplicationData from HOME/.config and caches both environment and special-folder
@@ -17,10 +18,74 @@ import java.io.IOException;
  */
 public final class AndroidRuntimeEnvironment {
 	private static final String DEFAULT_TAG = "Sts2RuntimeEnv";
+	static final String CORECLR_MARKER = "coreclr.runtime";
+	private static final String RUNTIME_ENV = "STS2_MANAGED_RUNTIME";
+	private static String loadedRuntime;
 	private static boolean homeConfigured;
 	private static String configuredPath;
 
 	private AndroidRuntimeEnvironment() {
+	}
+
+	private static boolean hasAsset(Context context, String name) {
+		try (var ignored = context.getAssets().open("dotnet_bcl/" + name)) {
+			return true;
+		} catch (IOException absent) {
+			return false;
+		}
+	}
+
+	static boolean isDual(Context context) {
+		return hasAsset(context, "dual.runtime");
+	}
+
+	static boolean isCoreClr(Context context, LaunchProfileManager.LaunchProfile profile) {
+		return isDual(context) ? profile == null || !profile.useMono : hasAsset(context, CORECLR_MARKER);
+	}
+
+	static boolean isCoreClr(Context context) {
+		if (!isDual(context)) return hasAsset(context, CORECLR_MARKER);
+		LaunchProfileManager.LaunchProfile selected = new LaunchProfileManager(context).getSelectedProfile();
+		return selected == null || !selected.useMono;
+	}
+
+	// The launcher can edit or change profiles after Application.onCreate. Bind the
+	// native namespace only after GodotApp has accepted the prepared launch ticket.
+	static synchronized void loadRuntime(Context context) {
+		boolean core = isCoreClr(context);
+		String runtime = core ? "coreclr" : "mono";
+		if (loadedRuntime != null) {
+			if (!loadedRuntime.equals(runtime)) throw new IllegalStateException("Switching VM requires a fresh game process");
+			return;
+		}
+		configureRuntime(context, core);
+		if (!core && isDual(context)) {
+			// APK aliases retain the original DT_SONAME. Load by alias before any
+			// P/Invoke in the shared classloader namespace, including JNI_OnLoad.
+			System.loadLibrary("mono9_System.Native");
+			System.loadLibrary("mono9_System.Globalization.Native");
+			System.loadLibrary("mono9_System.IO.Compression.Native");
+			System.loadLibrary("mono9_System.Security.Cryptography.Native.Android");
+		} else if (BuildConfig.FLAVOR.equals("mono")) {
+			System.loadLibrary("System.Security.Cryptography.Native.Android");
+		}
+		loadedRuntime = runtime;
+		Log.i(DEFAULT_TAG, "Managed runtime: " + runtime);
+	}
+
+	static void configureRuntime(Context context, boolean core) {
+		try {
+			android.system.Os.setenv(RUNTIME_ENV, core ? "coreclr" : "mono", true);
+			if (core) {
+				String nativeDir = context.getApplicationInfo().nativeLibraryDir;
+				android.system.Os.setenv("STS2_CORECLR_NATIVE_DIR", nativeDir, true);
+				Log.i(DEFAULT_TAG, "CoreCLR nativeLibraryDir=" + nativeDir);
+			} else {
+				configureCollector(context.getFilesDir(), Runtime.getRuntime().availableProcessors(), DEFAULT_TAG);
+			}
+		} catch (android.system.ErrnoException error) {
+			throw new IllegalStateException("Cannot configure Android runtime", error);
+		}
 	}
 
 	public static synchronized String configure(Context context, String tag) {
@@ -39,16 +104,6 @@ public final class AndroidRuntimeEnvironment {
 		if (root == null) {
 			Log.w(logTag, "Unable to configure Android runtime environment: filesDir unavailable");
 			return configuredPath;
-		}
-
-		// SGen reads this only when the native runtime starts. Do not override
-		// an explicit collector policy or grow the nursery to hide pauses.
-		if (Runtime.getRuntime().availableProcessors() >= 4) {
-			try {
-				android.system.Os.setenv("MONO_GC_PARAMS", "major=marksweep-conc-par,minor=simple-par", false);
-			} catch (android.system.ErrnoException error) {
-				Log.w(logTag, "Using the default Mono collector", error);
-			}
 		}
 
 		if (!homeConfigured) {
@@ -79,6 +134,39 @@ public final class AndroidRuntimeEnvironment {
 		} catch (Throwable throwable) {
 			Log.w(logTag, "Unable to configure Android temp directory", throwable);
 			return null;
+		}
+	}
+
+	// A/B runs only. SGen permits parallel minor collections from 16 MiB,
+	// but a larger nursery can also increase the longest mobile pause.
+	static void configureCollector(File root, int processors, String tag) {
+		if (android.system.Os.getenv("MONO_GC_PARAMS") != null) return;
+		String policy = processors >= 4 ? "major=marksweep-conc-par,minor=simple-par" : "";
+		File trial = new File(root, "automation/gc-nursery-mib");
+		if (trial.isFile()) {
+			try (FileInputStream input = new FileInputStream(trial)) {
+				int first = input.read();
+				int next = input.read();
+				int size = 0;
+				if (first == '8') {
+					size = 8;
+				} else if ((first == '1' && next == '6') || (first == '3' && next == '2')) {
+					size = first == '1' ? 16 : 32;
+					next = input.read();
+				}
+				if (next == '\n') next = input.read();
+				if (next == -1 && size != 0) {
+					policy += (policy.isEmpty() ? "" : ",") + "nursery-size=" + size + "m";
+				}
+			} catch (IOException error) {
+				Log.w(tag, "Ignoring unreadable nursery trial", error);
+			}
+		}
+		if (policy.isEmpty()) return;
+		try {
+			android.system.Os.setenv("MONO_GC_PARAMS", policy, false);
+		} catch (android.system.ErrnoException error) {
+			Log.w(tag, "Using the default Mono collector", error);
 		}
 	}
 

@@ -36,6 +36,8 @@ final class BionicSteamRuntime {
 	private static final String ARCHIVE_NAME = BUILD + ".tzst";
 	private static final String ARCHIVE_URL = "https://downloads.gamenative.app/" + ARCHIVE_NAME;
 	private static final String STEAMWORKS_SHA256 = "e1cd0bf2436cefbb8bfcfcc1cea0587e5b9c740769e8340f7b9e9de72785fcf0";
+	// Same audited wrapper after CoreClrGameImage changes only the PE machine field.
+	private static final String STEAMWORKS_ARM64_SHA256 = "474a2af1328c2a2b32bedf8376ed46a50958423313856659ac05bee677d8fdd3";
 	private static final int BUFFER_SIZE = 64 * 1024;
 
 	private record Library(String name, long length, String sha256) {}
@@ -166,7 +168,8 @@ final class BionicSteamRuntime {
 		try {
 			if (OsConstants.S_ISREG(ModInstallStore.modeNoFollow(wrapper))) {
 				try (InputStream input = new FileInputStream(wrapper)) {
-					if (matches(input, null, wrapper.length(), STEAMWORKS_SHA256, new byte[BUFFER_SIZE], null)) return;
+					String expected = AndroidRuntimeEnvironment.isCoreClr(context) ? STEAMWORKS_ARM64_SHA256 : STEAMWORKS_SHA256;
+					if (matches(input, null, wrapper.length(), expected, new byte[BUFFER_SIZE], null)) return;
 				}
 			}
 		} catch (IOException | SecurityException unreadable) {

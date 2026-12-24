@@ -27,6 +27,7 @@
 使用 `tools/android/sync-runtime-from-references.sh` 同步 `android/assets/dotnet_bcl/`、`android/libs/`、`android/gradle/wrapper/gradle-wrapper.jar`（严禁手写维护或提交）：
 
 1. **FMOD 2.03.06 同步与 Java Shim**：同步 Godot template AAR/libs、`.NET/Godot` BCL、crypto native jar 与 2.03.06 FMOD core/Studio/Godot bridge（从 AAR 旁 `arm64/` 或 `STS2_FMOD_ANDROID_LIBS_DIR`/`runtime.fmod_android_libs_dir` 读取，按 SHA 拒绝 2.02 或混搭）。Java shim 同时提供 `getDevices` 与 `getAudioDevices`，替换全部 `FMOD*.class` 并写回后校验 `libs/fmod.jar`；jar 或任一 class 缺失必须 fail closed。
+   - [16 KiB 构建](../build/building-and-packaging.md#fmod-16k) 仅替换固定 SHA 的 release 桥，不接受本地任意摘要。只有原版桥及其已知 strip 结果可例外且必须提示；打包前后桥须对应。两种 APK 复制前用 `tools/android/native/verify-libs.py` 检查 ARM64 LOAD/RELRO、JNI 与桥入口、动态依赖和 ZIP 对齐。禁止独立 `libzstd.so` 或残留 NEEDED。严格验收不传 `--allow-upstream-bridge`，另测两种页大小的启动、音频与 Steam 本体/创意工坊 VZstd。
 2. **Godot 输入池修补（默认启用）**：对 staged debug/release Godot 4.5.1 AAR 运行 `tools/android/patch-godot-input-pool.py`，包装 `GodotInputHandler` 在分配 `InputEventRunnable` 前过滤 `ACTION_BUTTON_PRESS/RELEASE` 及未处理 mouse action（不修改参考 AAR）。回归：`tools/android/test-godot-input-pool.sh`。
 3. **MonoMod 原生布局修补（默认启用）**：调用 `tools/android/patch-monomod-corlib.py`，只更换已锁定 SHA 的 `MonoMod.Utils.dll` 中 `SetMonoCorlibInternal` 方法体（保留 runtime/null gate 与 `ReflectionHelper.AssemblyCache` 语义，删旧私有字段探查与错位 `+0x7b` 写入——ARM64 Mono 9 的 `+0x7b` 是 `ignores_access_checks_assembly_names` 而非 `corlib_internal`）。构建核对 debug/release 原生库 SHA（只接受锁定原库或下述内存总量实验副本，未知组合 fail closed），参考输入不可变，程序集 identity/MVID 不变，诊断以 SHA 为准。回归：`tools/android/test-monomod-corlib.py`、`tools/android/tests/MonoModCorlib.Tests`、`CompatLaunchReadinessTest`。
 4. **实验性 Mono 内存总量修补（默认 `0` 关闭）**：由 `MONO_MEMORY_STATS_FIX` / `runtime.mono_memory_stats_fix` 控制；显式置 `1` 时 `tools/android/patch-mono-memory-stats.py` 只接受锁定 SHA 的 Ekyso ARM64 9.0.7.0 原库及其修复副本，把 `0x1f2444` 从 `_SC_AVPHYS_PAGES` 改为 `_SC_PHYS_PAGES`（只改 `android/libs/{debug,release}/arm64-v8a/` staged 副本，不改参考输入，支持 `--restore`；ELF build ID 不变，以 SHA 为准）。交付实验包同时保留同签名回滚 APK。回归：`python3 tools/android/test-mono-memory-stats.py /path/to/original/libmonosgen-2.0.so`。
@@ -38,7 +39,18 @@
 
    - `apply-series.sh` 只接受原版树或与补丁序列前缀精确一致的源码；新补丁同时进入构建与 staging 配方。`frame-stages.patch` / `vm-trace.patch` 在首次加载时解析进程内录制接口，不在 GC 暂停区查找符号。`uid.patch` 仅给同 UID 同路径的已验证回退消重，真实 UID 表始终优先，不修改用户 PCK。
    - `particle-batches.patch` 只合并 GLES3 标准材质、连续、分数增量、名义步数 ≥60 的合格 2D 初始化；新纳入的固定步长需保留含端点循环的结束相位、帧序号和常规固定步长。一次性、爆发、碰撞、拖尾、子发射器、手动推进、自定义 shader 不改。跑 `audit-particle-costs.py --old-source <旧解包根> --new-source <新解包根>`、`test-particle-preprocess.cpp` 与 `test-frame-trace.c`，统计不等于实际 GPU 时间。
+   - `particle-variants.patch` 仅合并 GLES disable-Z、无湍流/碰撞/子发射且其余采样器 ≤5 的标准材质。变体键、预热键与生成代码同步；开关在同键早退前更新，随机采样留在条件内。`shader-trace.patch` 通过可选 `sts2_trace_shader_v1` 同步描述最慢缓存/编译，不保留指针。`shader-learning.patch` 重建后匹配实际程序键和受支持特化，不能把学习文件当 Shader 输入。跑 `test-frame-trace.c` 和兼容层 GLES 回归，检查曲线增删、同键不同材质、驱动拒绝与旧引擎退避。
    - `noise-jobs.patch` 只在支持线程的 Android 游戏模板上异步生成原生 FastNoiseLite 纹理。不可后台读取共享可变资源，不能在析构或消息队列中等待未完成任务。主线程保留 RID、合并变更、丢弃过期结果；脚本和私有加载队列不能误走该分支。检查首次加载、重入修改、离树释放和关闭。
+   - `tree-trace.patch` 只细分性能记录，不逐节点发 ATrace。单节点计时不跨子树递归，复用原生独占栈；`sts2_trace_tree_v1` 缺失时保留外层。按 ObjectID 仅为新最慢样本取详情，不持有节点、不读动态名称。跑 `test-frame-trace.c`，真机核对深树、Ready 内同步挂载、重入和退树、关闭记录；[字段口径](../build/adb-automation-debugging.md#performance-recording)。
+
+   - `deferred-release.patch` 不改变 GodotSharp 回调表。只接收 Mono 终结线程转交的有所有权的 Variant，或最后一个非脚本包装器解除对应弱绑定后的原生引用；不得暂存失效指针、GCHandle 或推迟脚本解绑。队满同步退回，析构不得持队列锁，关闭入队后在清理绑定前排空。跑 `test-deferred-release.cpp` 和 `AndroidRuntimeEnvironmentTest`；真机对照看[GC 实验](../build/adb-automation-debugging.md#gc-trials)，覆盖切后台、跨房、退出和 MOD 重入。
+
+   - `gc-schedule.patch` 仅在无显式堆预算的并发并行 SGen 上复用成功的分配型小回收。保留最低增长额度、强制、溢出与退化分支；仅在恢复世界后发事件。跑 `test-gc-schedule.c`、`test-frame-trace.c`、`PerformanceRecordingSettingsTest`。启动试验不覆盖已有 `MONO_GC_PARAMS`；不能用 `GetTotalAllocatedBytes(true)` 或逐帧 `GetTotalMemory` 做采样。
+   - `jit-trace.patch` 仅通过可选 `sts2_trace_jit_v1` 在录制线程上拆分最慢编译；不保留指针、不在编译区格式化托管签名。`jit-learning.patch` 对 CoreLib 异步实例只传当前注册游戏映像的状态机 TypeDef，禁止回放外部 token 或地址。回归 `test-frame-trace.c`、双版本 `FirstRunJitProfile.Tests` 和更新学习补丁的 Release Mono 宿主 `--mono`。
+
+6. **[双运行时](../build/building-and-packaging.md#coreclr)**：`dual` 和 `coreclr` 只用 ARM64 release 和配套兼容包。`coreclr.patch` 接在完整主线补丁之后，`out/dual-godot` 独立验配方；`dual` 还要 `out/mono`。单进程只按 `STS2_MANAGED_RUNTIME` 加载一套 VM，只有 Mono 注册预加载/终结线程钩子，Mono 原生 PAL 别名保留 SONAME 并在 P/Invoke 前预载。两版 TLS JNI 的构造签名和证书校验回调不同，均需保留。共用 `dotnet_bcl`，`dotnet_mono` 只存差异，`mono.files` 定义 Mono 的完整视图。切换前持久失效旧缓存，新增 CoreCLR BCL 在同级 `publish/coreclr`。打包只清理最终 package 任务，保留编译缓存；核对双集合散列、原生库及签名。回归：`LaunchProfileRuntimePersistenceTest`、`LaunchProfileEditorRuntimeUiTest`、`CompatPackBundledDowngradeProtectionTest`、`CompatLaunchReadinessTest`、`AndroidRuntimeEnvironmentTest`、`PerformanceRecordingSettingsTest`、`test-frame-trace.c` 和 `DOTNET_BIN=/path/to/dotnet11 port-mod/tools/test-coreclr-harmony.sh`。Linux 宿主不能代替 Android ARM64 真机。
+
+   - Android 原生库目录不属于 Godot 的文件存储作用域。CoreCLR/JIT 必须使用本次安装的 `ApplicationInfo.nativeLibraryDir`，通过系统加载器校验，禁止 `FileAccess::exists()` 预判原生库或从可写 publish 目录加载。初始化失败时 `Main::setup2` 必须在资源加载前返回，JNI 不得推进启动帧或清理尚未创建的主循环。
 
 ## 4. APK 打包与本体重导出关键红线
 
@@ -106,6 +118,13 @@ adb shell run-as com.megacrit.sts2re cat files/launcher/selected_instance.json
 ```
 
 自动化调试脚本会通过 `run-as` 写 `<files>/automation/token.txt` 并推文件到 `files/automation/inbox/<run_id>/`，结果拉回到 ignored 的 `.agent/debug/runs/<run_id>/`。`--preload` 支持 `aggressive`/`tree_warmup`/`vfx_full_tree`/`animation_full`，需最高明细日志时传 `--settings-json '{"preload_debug_enabled":true}'`。
+
+### 真机无人值守基准
+
+- [整局工具](../build/adb-automation-debugging.md#autoplay) 使用普通 importer、专用双隔离配置和独立普通 MOD；保留 `benchmark-gameplay.sh` 的 `.perf` 双战基准隔离限制。不能以启动 Activity 成功替代局内握手、动作进展、终态和录制完整性。`run` 在选择 profile **之前**应用设置：先单独选中，再带 `require_isolated_profile` 配置和启动。`performance_recording` 只改设备偏好，不是存档字段或 `--mode perf`。
+- 断线/异常恢复必须校验事务归属，保留应用私有目录中的存档原件，不能清除应用数据或解锁安全锁屏。结束时先切后台，等 `paused` 尾标，不把 `rotated` 当整局结束；长局边跑边拉取，不能假定设备上还留有全部分段。实显与 swap/step 必须分开统计。
+- 回归：`python3 -m unittest discover -s tools/debug -p 'test_autoplay*.py'`，`python3 tools/debug/autoplay.py build-mod`，Android `OptimizationSettingsTest`、`PerformanceRecordingSettingsTest`。按需在授权专用真机跑一次 `--goal first-fight`，核对 MOD 集合、首张牌完成、奖励推进、性能尾标、熄屏和恢复，再测整局、连续两局及断线恢复。
+- 自动游玩场景：`--goal card-screens` 要区分删牌、锻造与奖励选牌，验证触屏二次确认、首次取消未消费、重开后游戏回报购买成功；`first-upgrade` 需要实际升级。`isolated` 模式逐轮回滚学习文件及着色器目录，已存在和原缺失两种状态都要覆盖；`repeat` 模式不能让完全相同的自动游玩 MOD 因重新部署丢失学习上下文。更新驱动时用 `tools/debug/AutoPlayMod/check` 校验本地各版本引用，真机只用指定的双隔离配置。
 
 ### 重点 Smoke Test（11 项）
 

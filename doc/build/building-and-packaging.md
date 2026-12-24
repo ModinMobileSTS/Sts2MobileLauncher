@@ -183,7 +183,7 @@ STS2_NATIVE_MODE=full tools/package/build_importer_apk.sh
 - 着色器编译时复用关键字和内置函数索引，减少首次显示粒子时的解析开销；不保留已无人使用的材质。节点回池时按信号查询连接，不改断开规则。GLES 对反复刷新的小型 2D 网格按字节比对颜色和 UV，最多保留 256 KiB 属性数据；只对完整替换的 2D 顶点流允许驱动另用存储，局部改动保留其他顶点。
 - 自编引擎复用内置控件和窗口的主题继承链，不缓存主题值；变体优先级、动态改色、重新挂接和扩展类仍按当前主题解析。自编 Mono 在串行全堆回收时预取即将扫描的对象，不改变根、标记顺序、转移或回收条件。真机对照须覆盖主题变更与重挂、跨代引用、固定对象和多次完整回收。
 - 本地 matrix 为 `0.8.2-dev.1`，无官方 revision。覆盖安装时比 `0.8.1` 新、比正式 `0.8.2` 旧；不修改官方发布 pin。测试[使用底层优化](../runtime/compat-pack-loading-flow.md#performance-preloading)需配套 `full` 和本地 matrix（或后续发布的 `v0.8.2` 官方包），不能用官方旧包代替。
-- 自编 GLES 在进度画面扫描公共资源、`res://scenes`（不含 `scenes/debug`）、`res://materials` 和 `res://shaders` 的文本场景、材质与独立 `.gdshader`。`2d-v3` 使旧扫描记录失效。只准备 2D 程序，跳过无关贴图、骨骼和字体，按实际绘制方式准备画布程序及内置裁剪、分组合成。选角、换幕及进房时补充新材质。模板引擎、Vulkan、禁用 GLES 缓存或驱动不支持程序二进制时不运行。清缓存不会影响存档，但下次启动要重新准备。
+- 自编 GLES 在进度画面扫描公共资源、`res://scenes`（不含 `scenes/debug`）、`res://materials` 和 `res://shaders` 的文本场景、材质与独立 `.gdshader`。`2d-v4` 使旧扫描记录失效。只准备 2D 程序，跳过无关贴图、骨骼和字体，按实际绘制方式准备画布程序及内置裁剪、分组合成。部分 2D 粒子可共用同一程序，各材质仍独立控制渐变、曲线和运动。选角、换幕及进房时补充新材质。模板引擎、Vulkan、禁用 GLES 缓存或驱动不支持程序二进制时不运行预热。清缓存不会影响存档，但下次启动要重新准备。
   更换 MOD 组合后，即使程序二进制仍在，也可能重新扫描材质。回归时除空缓存和原样重启外，还要保留二进制切换 MOD 组合，确认重新扫描、动态纹理更新和进入菜单都能完成；不需要先清空缓存。
 - 纯 2D 的普通单视图目标不预留 3D 深度纹理，首次需要 3D 时再挂接。空画布不占用绘制缓冲槽，大批绘制按需续用新缓冲。动态灰度字形首张图集按字号小页起步，后续可扩页，不降低字形像素尺寸。真机检查 2D 转 3D 遮挡、跨缓冲绘制、中文字形和描边扩页；对比内存时分别列出 RSS、换出量和渲染器统计，三者不能直接相加。
 - 首次完成后按游戏版本、本体 DLL 和 PCK 摘要、兼容包及 MOD 上下文、实际 GPU/驱动与 Godot 着色器缓存版本核对已落盘程序；命中时跳过全量扫描。运行时仍须由驱动加载二进制，缺失或被拒绝会重新编译。运行中动态生成的材质、MOD、自定义特效及驱动内部缓存不在此保证内。
@@ -194,9 +194,11 @@ STS2_NATIVE_MODE=full tools/package/build_importer_apk.sh
 自编运行时的专项离线检查（沿用上面的环境；另按运行时文档跑两种 `FramePreparation.Tests` 的真实 GLES 测试）：
 
 ```bash
+cc -std=c11 -Wall -Wextra -Werror -I"$STS2_NATIVE_ROOT/runtime/src/mono/mono/sgen" tools/android/native/test-gc-schedule.c -o "$STS2_NATIVE_ROOT/test-gc" && "$STS2_NATIVE_ROOT/test-gc"
 c++ -std=c++17 -I"$STS2_NATIVE_ROOT/godot" tools/android/native/test-frame-pacer.cpp -o "$STS2_NATIVE_ROOT/test-pacer"
 "$STS2_NATIVE_ROOT/test-pacer"
 cc -std=gnu17 -Wall -Wextra -Werror -pthread tools/android/native/test-frame-trace.c -o "$STS2_NATIVE_ROOT/test-trace" && "$STS2_NATIVE_ROOT/test-trace"
+c++ -std=c++17 -Wall -Wextra -Werror -pthread -I"$STS2_NATIVE_ROOT/godot" tools/android/native/test-deferred-release.cpp -o "$STS2_NATIVE_ROOT/test-release" && "$STS2_NATIVE_ROOT/test-release"
 c++ -std=c++17 -I"$STS2_NATIVE_ROOT/godot/drivers/gles3/storage" tools/android/native/test-particle-preprocess.cpp -o "$STS2_NATIVE_ROOT/test-particles" && "$STS2_NATIVE_ROOT/test-particles"
 python3 tools/debug/test_native_frames.py
 export DOTNET_ROOT="$(dirname "$(realpath "$DOTNET_BIN")")"
@@ -210,6 +212,31 @@ LD_PRELOAD=libgcc_s.so.1 "$DOTNET_BIN" run --project port-mod/tests/CombatHotPat
 ```
 
 这些检查覆盖限帧状态、逐帧归因、原版方法筛选、信号回调及回放数据边界，不验证 Android 实际交换时刻、完整卡牌回池或 ARM64 JIT 行为。`FirstRunJitProfile.Tests` 在配套自编 Mono 宿主上追加 `--mono` 可验证首次调用才执行静态初始化、前后台并发编译、学习快照重载及运行期增量。真机另查 `Combat JIT plan`、`Background combat JIT complete`、`jit.select` 和 `Transition warmup`；不要把发现总数当作编译预算。
+
+<a id="coreclr"></a>
+### Android ARM64 双运行时（CoreCLR 默认，Mono 兼容）
+
+按上节准备独立的 Godot 4.5.1、.NET 9.0.7 源码和构建工具，另需 Python 3.11+、可用的 NuGet 和 GitHub 下载。保留 .NET 9 SDK 编译兼容包。首次构建获取 .NET 11.0.1 官方 Android ARM64 运行库与 MonoMod 并逐项校验 SHA-256。当前签名 pin 早于双运行时支持，开发验证显式使用本地 `matrix`，不得用开发包冒充官方签名发行包。
+
+```bash
+export PATH="$STS2_NATIVE_ROOT/env/bin:$PATH" STS2_NATIVE_MODE=dual COMPAT_PACK_BUILD_MODE=matrix
+source tools/android/env-from-s2.sh
+STS2_NATIVE_MODE=template tools/android/sync-runtime-from-references.sh
+bash tools/android/native/build-mono.sh "$STS2_NATIVE_ROOT"
+tools/android/native/build-godot.sh "$STS2_NATIVE_ROOT"
+tools/package/build_importer_apk.sh
+# 直装版使用相同环境运行 tools/package/build_direct_apk.sh "$STS2_PAYLOAD_ZIP"
+```
+
+安装前退出游戏、备份存档。可直接同签名覆盖，**不要清数据或卸载**。新配置与未指定运行时的旧配置均使用 CoreCLR。若游戏或 MOD 不兼容，在「版本管理 → 启动配置 → 编辑」选择 Mono 9，下次启动游戏生效。每个配置独立记录，切换只重建运行缓存，不复制 PCK 或修改存档。CoreCLR 使用全局化不变模式，区域格式可能与原版不同。
+
+支持双运行时的官方包沿用原有签名和匹配规则。选择旧版标准兼容包时，CoreCLR 使用 APK 中同 target 的适配变体，不覆盖用户已安装的包；第三方自定义兼容包需自行确认运行时支持。`coreclr` 单运行时仍可用于隔离诊断，使用同一双宿主引擎，不装 Mono。两个打包脚本只重建最终 APK，不清空其他 Gradle 编译缓存。
+
+日志 `Android CoreCLR: GodotSharp initialized, compat=true` 表示已完成宿主及兼容入口调用，不代表每个 MOD 已通过验证。建议使用相同配置和存档对照首战、选牌、切后台、保存后重进。打开「性能记录」时，`coreclr_samples` 与 `samples` 按行对齐：渲染线程累计 JIT 纳秒、累计编译方法数、进程累计 GC 暂停纳秒、Gen2 次数。只对连续有效样本取差，不把采样区间的累计差当作原生独占阶段；缺行不代表零耗时。Mono 专属代码预热、SGen 参数、暂停事件和终结线程优化不适用。
+
+CoreCLR 会校验程序集的 CPU 类型。对仅含 IL、标记为 x64 的 `sts2.dll` 和 `Steamworks.NET.dll`，只在启动缓存副本中适配 ARM64 标记，不更改导入本体或 MOD；覆盖装回 Mono 时自动重建原始副本。
+
+若启动即退出，请导出实例的 `godot.log` 和启动器 `sts2.log`。按 `nativeLibraryDir`、`libclrjit.so`、`coreclr_initialize rc=`、`GodotSharp initialized` 查找最后成功的阶段。原生库加载失败不需要重新导入游戏，也不需要额外授予文件管理权限。
 
 ### 4.1 实验性 Mono 内存总量修复（默认关闭）
 

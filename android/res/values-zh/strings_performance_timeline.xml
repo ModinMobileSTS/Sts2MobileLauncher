@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="performance_timeline_position">帧耗时峰值，第 %1$d 批，共 %2$d 批，%3$.2f 秒处：%4$.2f 毫秒</string>
+</resources>

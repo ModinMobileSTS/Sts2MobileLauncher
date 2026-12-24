@@ -2,6 +2,7 @@ package com.godot.game;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.AssetManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
@@ -48,6 +49,7 @@ public final class CompatPackManager {
 	public static final String ENTRY_OVERLAY_PCK = "port_compat.pck";
 	public static final String ARTIFACTS_DIR_NAME = "variants";
 	public static final String PACK_KIND_OFFLINE_BOOTSTRAP = "offline-bootstrap";
+	private static final String OFFLINE_PACK_ID = "sts2-android-offline-bootstrap";
 	public static final String MATCH_MODE_OFFLINE_WILDCARD = "offline-wildcard";
 	static final int MAX_MANIFEST_SCHEMA = 2;
 	static final String LEGACY_STEAM_PACK_ID = CompatPackReleaseTrust.PACK_ID + "-bionic";
@@ -68,7 +70,7 @@ public final class CompatPackManager {
 	private final BundledAssets bundledAssets;
 
 	public CompatPackManager(Context context) {
-		this(context, null);
+		this(context, new ApkAssets(context.getAssets()));
 	}
 
 	CompatPackManager(Context context, BundledAssets bundledAssets) {
@@ -142,18 +144,19 @@ public final class CompatPackManager {
 		}
 	}
 
-	void requireSelectedPackReady() throws IOException {
+	CompatPack requireSelectedPackReady() throws IOException {
 		if (!isCompatPackEnabled()) {
-			return;
+			return null;
 		}
 		String requestedPackId = getSelectedPackIdIgnoringEnabled();
 		if (TextUtils.isEmpty(requestedPackId)) {
-			return;
+			return null;
 		}
 		CompatPack pack = getSelectedPackIgnoringEnabled();
-		if (pack == null || !pack.ready) {
+		if (pack == null || !pack.ready || !requestedPackId.equals(pack.packId)) {
 			throw new IOException(context.getString(R.string.launch_profile_compat_missing_format, requestedPackId));
 		}
+		return pack;
 	}
 
 	public String getSelectedPackId() {
@@ -495,7 +498,7 @@ public final class CompatPackManager {
 		try {
 			String[] names;
 			try {
-				names = bundledAssets == null ? context.getAssets().list(COMPAT_ASSET_DIR) : bundledAssets.list();
+				names = bundledAssets.list(COMPAT_ASSET_DIR);
 			} catch (IOException exception) {
 				Log.w(TAG, "Unable to list bundled compatibility packs.", exception);
 				return new BundledInstallResult(0, false);
@@ -510,9 +513,23 @@ public final class CompatPackManager {
 				if (name == null || !name.toLowerCase(Locale.ROOT).endsWith(".zip")) {
 					continue;
 				}
+				// Dual builds never replace a complete family on an automatic refresh.
+				// Avoid unpacking every target just to reach that same decision again.
+				if (!forceOverwrite && bundledAssets.isDual(context)
+						&& (name.equals(CompatPackReleaseTrust.PACK_ID + ".zip") || name.equals(OFFLINE_PACK_ID + ".zip"))) {
+					String id = name.substring(0, name.length() - 4);
+					synchronized (PACK_STORAGE_LOCK) {
+						CompatPack existing = readReadyFamilyForInstall(new File(getCompatPacksRootDir(), id));
+						if (existing != null && id.equals(existing.packId)) {
+							JSONObject source = existing.manifest.optJSONObject("installed_source");
+							preserved |= source == null || !"bundled_asset".equals(source.optString("kind"));
+							continue;
+						}
+					}
+				}
 				File tempZip = new File(importRoot, "bundled-compat-" + UUID.randomUUID() + ".zip");
 				try {
-					try (InputStream input = bundledAssets == null ? context.getAssets().open(COMPAT_ASSET_DIR + "/" + name) : bundledAssets.open(name)) {
+					try (InputStream input = bundledAssets.open(COMPAT_ASSET_DIR + "/" + name)) {
 						copyStreamToFile(input, tempZip);
 					}
 					InstallResult result = installFromZipFile(tempZip, "bundled_asset", name, policy, null);
@@ -633,6 +650,103 @@ public final class CompatPackManager {
 		return installed;
 	}
 
+	// A CoreCLR fallback is APK-local: never replace an installed OTA or imported family.
+	CompatPack readCoreClrVariant(File work, CompatPack selected, LaunchProfileManager profiles) throws Exception {
+		boolean dual = bundledAssets.isDual(context);
+		String legacy = profiles.legacyBundledCompatTargetId(selected.packId);
+		boolean offline = OFFLINE_PACK_ID.equals(selected.packId);
+		if (!offline && !CompatPackReleaseTrust.PACK_ID.equals(selected.packId) && legacy.isEmpty()) {
+			Log.w(TAG, "Using selected custom pack; CoreCLR support unknown: " + selected.selectionLabel());
+			return selected;
+		}
+		if (offline != selected.isOfflineWildcard()) {
+			throw new IOException("Unexpected selected compatibility pack kind: " + selected.selectionLabel());
+		}
+		String packId = offline ? OFFLINE_PACK_ID : CompatPackReleaseTrust.PACK_ID;
+		String targetId = legacy.isEmpty() ? selected.targetId : legacy;
+		JSONObject source = selected.manifest.optJSONObject("installed_source");
+		boolean bundled = source != null && "bundled_asset".equals(source.optString("kind"));
+		boolean selectedDual = dual && legacy.isEmpty() && supportsBothRuntimes(selected.manifest);
+		CompatPack variant;
+		if (selectedDual && !offline && !bundled) {
+			// Explicitly dual-capable OTA/imported families may add future targets.
+			variant = selected;
+		} else {
+			String name = packId + ".zip";
+			String asset = COMPAT_ASSET_DIR + "/" + name;
+			String hash;
+			try (InputStream input = bundledAssets.open(asset)) {
+				hash = sha256(input, null);
+			}
+			if (selectedDual && bundled && hash.equalsIgnoreCase(installedSourceZipSha256(selected))) {
+				// installFromZipFile verified this exact APK family before publishing it.
+				variant = selected;
+			} else {
+				File root = verifiedApkFamily(work, packId, hash, offline, dual);
+				variant = readSelectionPack(root, targetId);
+			}
+		}
+		if (variant == null || !variant.ready || variant.isOfflineWildcard() != offline) {
+			throw new IOException("Missing CoreCLR compatibility variant: " + packId + "/" + targetId);
+		}
+		LaunchProfileManager.GamePayload payload = profiles.getSelectedPayload();
+		if (payload == null || !isPackCompatibleWithPayload(variant, payload.manifest)) {
+			throw new IOException("CoreCLR variant does not match the selected game: " + variant.selectionLabel());
+		}
+		Log.i(TAG, "Staging CoreCLR " + (variant == selected ? "selected" : "APK") + " variant " + variant.selectionLabel() + " " + variant.compatVersion);
+		return variant;
+	}
+
+	private static boolean supportsBothRuntimes(JSONObject manifest) {
+		JSONArray values = manifest.optJSONArray("supported_runtimes");
+		if (manifest.optInt("schema") != 2 || values == null) return false;
+		boolean mono = false, coreClr = false;
+		for (int i = 0; i < values.length(); i++) {
+			mono |= "mono".equals(values.opt(i));
+			coreClr |= "coreclr".equals(values.opt(i));
+		}
+		return mono && coreClr;
+	}
+
+	private File verifiedApkFamily(File work, String packId, String hash, boolean offline, boolean dual) throws Exception {
+		String name = packId + ".zip";
+		File cache = new File(context.getCacheDir(), "coreclr-family-" + packId);
+		File cached = new File(cache, hash);
+		synchronized (PACK_STORAGE_LOCK) {
+			if (cached.isDirectory()) {
+				try {
+					validateApkFamily(cached, packId, offline, dual);
+					return cached;
+				} catch (IOException | org.json.JSONException invalid) {
+					Log.w(TAG, "Replacing incomplete APK compatibility cache: " + packId, invalid);
+				}
+			}
+			File zip = new File(work, name);
+			try (InputStream input = bundledAssets.open(COMPAT_ASSET_DIR + "/" + name)) {
+				copyStreamToFile(input, zip);
+			}
+			File extracted = new File(work, "extracted");
+			extractZipSafely(zip, extracted, InstallPolicy.DEFAULT, name, null);
+			File root = locateReleasePackRoot(extracted, packId);
+			validateApkFamily(root, packId, offline, dual);
+			FileBrowserSupport.deleteRecursively(cache);
+			FileBrowserSupport.ensureDirectory(cache);
+			if (!root.renameTo(cached)) throw new IOException("Unable to cache APK compatibility family: " + packId);
+			return cached;
+		}
+	}
+
+	private void validateApkFamily(File root, String packId, boolean offline, boolean dual) throws Exception {
+		JSONObject manifest = new JSONObject(readTextFile(new File(root, MANIFEST_FILE_NAME)));
+		validatePackHeader(manifest);
+		if (manifest.optInt("schema") != 2 || !packId.equals(manifest.optString("pack_id"))
+				|| offline != PACK_KIND_OFFLINE_BOOTSTRAP.equals(manifest.optString("pack_kind"))
+				|| (dual && !supportsBothRuntimes(manifest))) {
+			throw new IOException("Unexpected CoreCLR compatibility family: " + packId);
+		}
+		validatePackArtifacts(root, manifest, true, null);
+	}
+
 	private InstallResult installFromZipFile(File zipFile, String sourceKind, String sourceName, InstallPolicy policy,
 			ZipImport.PasswordPrompt passwords) throws Exception {
 		CompatPackRelease release = policy.release;
@@ -660,7 +774,13 @@ public final class CompatPackManager {
 			if (release != null) {
 				validateReleaseManifest(manifest, release);
 			}
-			validatePackArtifacts(packRoot, manifest, release != null, cancellation);
+			boolean bundled = "bundled_asset".equals(sourceKind);
+			boolean dualBundle = bundled && bundledAssets.isDual(context);
+			boolean coreClrBundle = dualBundle || (bundled && bundledAssets.isCoreClr(context));
+			if (dualBundle && !supportsBothRuntimes(manifest)) {
+				throw new IOException("Bundled compatibility family is not dual-runtime capable: " + packId);
+			}
+			validatePackArtifacts(packRoot, manifest, release != null || coreClrBundle, cancellation);
 			manifest.put("installed_at_unix", System.currentTimeMillis() / 1000L);
 			JSONObject source = new JSONObject();
 			source.put("kind", sourceKind);
@@ -676,7 +796,6 @@ public final class CompatPackManager {
 			writeTextFile(new File(packRoot, MANIFEST_FILE_NAME), manifest.toString(2));
 			synchronized (PACK_STORAGE_LOCK) {
 				throwIfCancelled(cancellation); // From here, the commit runs to completion.
-				boolean bundled = "bundled_asset".equals(sourceKind);
 				File targetDir = new File(getCompatPacksRootDir(), packId);
 				CompatPack existing = readReadyFamilyForInstall(targetDir);
 				if (existing != null) {
@@ -689,6 +808,8 @@ public final class CompatPackManager {
 						return new InstallResult(existing, false, bundled && !sourceKind.equals(previousKind));
 					}
 					if (bundled && !policy.forceOverwrite) {
+						// The APK-local fallback must not replace a working rollback pack.
+						if (coreClrBundle) return new InstallResult(existing, false, true);
 						Integer order = CompatPackVersionComparator.compare(manifest.optInt("compat_revision", 0),
 							manifest.optString("compat_version", ""), existing.manifest.optInt("compat_revision", 0), existing.compatVersion);
 						boolean existingBundled = sourceKind.equals(previousKind);
@@ -1317,14 +1438,18 @@ public final class CompatPackManager {
 	}
 
 	private String sha256(File file, CancellationSignal cancellation) throws Exception {
-		MessageDigest digest = MessageDigest.getInstance("SHA-256");
 		try (InputStream inputStream = new BufferedInputStream(new FileInputStream(file))) {
-			byte[] buffer = new byte[8192];
-			int read;
-			while ((read = inputStream.read(buffer)) != -1) {
-				throwIfCancelled(cancellation);
-				digest.update(buffer, 0, read);
-			}
+			return sha256(inputStream, cancellation);
+		}
+	}
+
+	private String sha256(InputStream inputStream, CancellationSignal cancellation) throws Exception {
+		MessageDigest digest = MessageDigest.getInstance("SHA-256");
+		byte[] buffer = new byte[8192];
+		int read;
+		while ((read = inputStream.read(buffer)) != -1) {
+			throwIfCancelled(cancellation);
+			digest.update(buffer, 0, read);
 		}
 		return hexDigest(digest.digest());
 	}
@@ -1440,8 +1565,22 @@ public final class CompatPackManager {
 	}
 
 	interface BundledAssets {
-		String[] list() throws IOException;
+		String[] list(String path) throws IOException;
 		InputStream open(String name) throws IOException;
+
+		/** Production runtime selection; fixture providers can override these hooks. */
+		default boolean isCoreClr(Context context) throws IOException {
+			return AndroidRuntimeEnvironment.isCoreClr(context);
+		}
+
+		default boolean isDual(Context context) throws IOException {
+			return AndroidRuntimeEnvironment.isDual(context);
+		}
+	}
+
+	record ApkAssets(AssetManager assets) implements BundledAssets {
+		@Override public String[] list(String path) throws IOException { return assets.list(path); }
+		@Override public InputStream open(String name) throws IOException { return assets.open(name); }
 	}
 
 	public static final class BundledInstallResult {

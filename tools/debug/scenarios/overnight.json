@@ -1,0 +1,14 @@
+{
+  "goal": "full",
+  "duration": "8h",
+  "character": "random",
+  "seed": "random",
+  "record": "standard",
+  "mods": "current",
+  "cache": "repeat",
+  "cooldown": 180,
+  "max_battery_temp": 42,
+  "max_consecutive_failures": 3,
+  "log_level": "info",
+  "performance_overlay_mode": "off"
+}

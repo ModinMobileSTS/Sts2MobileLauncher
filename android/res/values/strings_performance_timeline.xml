@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="performance_timeline_position">Peak frame time, batch %1$d of %2$d, at %3$.2f seconds: %4$.2f milliseconds</string>
+</resources>

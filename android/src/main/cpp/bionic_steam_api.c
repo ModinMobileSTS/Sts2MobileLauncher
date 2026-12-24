@@ -56,7 +56,14 @@ static int64_t now_ms(void) {
     return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
 }
 
-enum { LOBBY_ENTER = 504, LOBBY_CREATED = 513, CALL_COMPLETED = 703, CONNECTION_CHANGED = 1221 };
+enum {
+    LOBBY_ENTER = 504,
+    LOBBY_CREATED = 513,
+    GAME_LOBBY_JOIN_REQUESTED = 333,
+    GAME_RICH_PRESENCE_JOIN_REQUESTED = 337,
+    CALL_COMPLETED = 703,
+    CONNECTION_CHANGED = 1221
+};
 typedef struct { uint64_t handle; int id; uint32_t bytes; } Completion;
 static struct {
     uint64_t handle;
@@ -207,12 +214,26 @@ static bool forward_connection(SteamCallback *msg) {
     return true;
 }
 
+static bool forward_join_request(SteamCallback *msg) {
+    // Steamworks.NET uses the same sizes for the large and small callback packs here:
+    // two CSteamID values for lobby joins, or one CSteamID plus a 256-byte connect string.
+    int expected = msg->id == GAME_LOBBY_JOIN_REQUESTED ? 16 : 264;
+    if (!msg->param || msg->size != expected) {
+        failure = -1;
+        return false;
+    }
+    INFO("Steam join request callback=%d bytes=%d", msg->id, msg->size);
+    return true;
+}
+
 bool SteamAPI_ManualDispatch_GetNextCallback(int pipe, SteamCallback *msg) {
     if (pipe != game.pipe) return false;
     while (callbacks_left > 0 && game.get_callback(pipe, msg)) {
         --callbacks_left;
         if ((msg->id == CALL_COMPLETED && forward_completion(msg)) ||
-            (msg->id == CONNECTION_CHANGED && forward_connection(msg))) return true;
+            (msg->id == CONNECTION_CHANGED && forward_connection(msg)) ||
+            ((msg->id == GAME_LOBBY_JOIN_REQUESTED || msg->id == GAME_RICH_PRESENCE_JOIN_REQUESTED) &&
+             forward_join_request(msg))) return true;
         game.free_callback(pipe);
     }
     return false;
@@ -237,6 +258,17 @@ bool SteamAPI_ISteamFriends_SetRichPresence(void *self, const char *key, const c
     return SLOT(self, 43, bool, const char *, const char *)(self, key, value);
 }
 void SteamAPI_ISteamFriends_ClearRichPresence(void *self) { SLOT(self, 44, void)(self); }
+
+int sts2_steam_publish_presence(void) {
+    if (sts2_steam_status() != 2 || !api.friends) return 0;
+    return SteamAPI_ISteamFriends_SetRichPresence(
+            api.friends, "status", "Playing Slay the Spire 2 on Android") ? 1 : 0;
+}
+
+void sts2_steam_clear_presence(void) {
+    if (!api.friends) return;
+    SteamAPI_ISteamFriends_SetRichPresence(api.friends, "status", "");
+}
 
 typedef struct { int type, size; uint64_t id; uint8_t reserved[120]; } Identity;
 _Static_assert(sizeof(Identity) == 136, "SteamNetworkingIdentity ABI");

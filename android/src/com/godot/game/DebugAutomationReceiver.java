@@ -9,6 +9,9 @@ import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.Log;
 
+import com.godot.game.steam.core.SteamSettings;
+import com.godot.game.webdav.WebDavSettings;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -225,6 +228,9 @@ final class DebugAutomationRunner {
 		if ("status".equals(normalized)) {
 			return buildStatus();
 		}
+		if ("create_autoplay_profile".equals(normalized)) {
+			return createAutoplayProfile();
+		}
 		if ("configure".equals(normalized)) {
 			configureFromExtras();
 			return buildStatus();
@@ -267,6 +273,29 @@ final class DebugAutomationRunner {
 		return runScenario();
 	}
 
+	// No selection change and no copying saves, MOD lists, private IDs or pending actions.
+	private JSONObject createAutoplayProfile() throws Exception {
+		LaunchProfileManager manager = new LaunchProfileManager(context);
+		LaunchProfileManager.LaunchProfile source = manager.getSelectedProfile();
+		if (source == null || !source.ready || !source.id.equals(extra(intent, "source_profile_id"))
+				|| !ExtraSettingsPreferences.isFirstRunSetupCompleted(context)) {
+			throw new IOException("Initialize and select the source game first");
+		}
+		ExtraSettingsRepository repository = new ExtraSettingsRepository(context);
+		JSONObject current = new JSONObject(FileBrowserSupport.readTextFile(repository.getSettingsFile()));
+		if (!current.optBoolean("seen_ea_disclaimer")) {
+			throw new IOException("Complete the game's early access prompt on this device first");
+		}
+		JSONObject settings = repository.createDefaultSettingsJson();
+		settings.put("seen_ea_disclaimer", current.getBoolean("seen_ea_disclaimer"));
+		if (current.has("language")) settings.put("language", current.get("language"));
+		LaunchProfileManager.LaunchProfile profile = manager.createProfile(source.payloadId, "AutoPlay " + runId,
+			LaunchProfileManager.SAVE_MODE_ISOLATED, LaunchProfileManager.MODS_MODE_ISOLATED,
+			source.compatPackId, source.compatTargetId, LaunchProfileManager.COMPAT_SELECTION_MANUAL, source.useMono, false);
+		FileBrowserSupport.writeTextFile(new File(profile.dir, "default/1/settings.save"), settings.toString(2));
+		return new JSONObject().put("test_profile", profileToJson(profile));
+	}
+
 	private JSONObject runWorkshopDiagnostics() throws Exception {
 		JSONObject details = new JSONObject();
 		String query = normalizedExtra("query", "");
@@ -306,7 +335,32 @@ final class DebugAutomationRunner {
 
 	private void configureFromExtras() throws Exception {
 		ExtraSettingsRepository repository = new ExtraSettingsRepository(context);
-		new LaunchProfileManager(context).bootstrapIfNeeded();
+		LaunchProfileManager profiles = new LaunchProfileManager(context);
+		profiles.bootstrapIfNeeded();
+		// A run applies settings before profile selection. Never let an unattended
+		// request change the previously selected save, even if selection raced.
+		if (hasExtra("require_isolated_profile")) {
+			LaunchProfileManager.LaunchProfile profile = profiles.getSelectedProfile();
+			if (profile == null || !profile.id.equals(extra(intent, "require_isolated_profile"))
+					|| !LaunchProfileManager.SAVE_MODE_ISOLATED.equals(profile.saveMode)
+					|| !LaunchProfileManager.MODS_MODE_ISOLATED.equals(profile.modsMode)
+					|| hasExtra("profile_id") || hasExtra("payload_id") || hasExtra("payload_path")
+					|| hasExtra("save_mode") || hasExtra("mods_mode") || hasExtra("clear")) {
+				throw new IOException("Select the isolated test profile before configuring or launching it");
+			}
+			if (ExtraSettingsPreferences.getBionicSteamId(context, profile.id) != null
+					|| SteamSettings.shouldPullBeforeLaunch(context) || WebDavSettings.shouldPullBeforeLaunch(context)) {
+				throw new IOException("Disable Steam multiplayer and automatic cloud synchronization before autoplay");
+			}
+		}
+		if (hasExtra("performance_recording")) {
+			String value = normalizedExtra("performance_recording", "");
+			if (!"true".equals(value) && !"false".equals(value)) {
+				throw new IOException("performance_recording must be true or false");
+			}
+			ExtraSettingsPreferences.setPerformanceRecordingEnabled(context, Boolean.parseBoolean(value));
+			putEvent("performance_recording", value);
+		}
 		String mode = normalizedExtra("mode", "");
 		if (!mode.isEmpty()) {
 			applyModeDefaults(repository, mode);
@@ -905,6 +959,7 @@ final class DebugAutomationRunner {
 		status.put("version_code", BuildConfig.VERSION_CODE);
 		status.put("files_dir", context.getFilesDir().getAbsolutePath());
 		status.put("first_run_completed", ExtraSettingsPreferences.isFirstRunSetupCompleted(context));
+		status.put("performance_recording", ExtraSettingsPreferences.isPerformanceRecordingEnabled(context));
 		status.put("renderer", RendererPreference.getSelectedRenderer(context));
 		status.put("selected_profile_id", launchProfiles.getSelectedProfileId());
 		LaunchProfileManager.LaunchProfile selectedProfile = launchProfiles.getSelectedProfile();
@@ -970,7 +1025,11 @@ final class DebugAutomationRunner {
 			packs.put(compatToJson(pack));
 		}
 		status.put("compat_packs", packs);
-		status.put("selected_compat", compatToJson(new CompatPackManager(context).getSelectedPackIgnoringEnabled()));
+		CompatPackManager manager = new CompatPackManager(context);
+		CompatPackManager.CompatPack selectedPack = manager.getSelectedPackIgnoringEnabled();
+		status.put("selected_compat", compatToJson(selectedPack));
+		status.put("selected_compat_matches", selectedPack != null && payload.ready
+			&& manager.isPackCompatibleWithPayload(selectedPack, payload.manifest));
 		File offlineProbe = new File(context.getFilesDir(), "launcher/offline-bootstrap-probe.json");
 		if (offlineProbe.isFile()) {
 			try {
@@ -991,6 +1050,7 @@ final class DebugAutomationRunner {
 		json.put("payload_id", profile.payloadId);
 		json.put("compat_pack_id", profile.compatPackId);
 		json.put("compat_target_id", profile.compatTargetId);
+		json.put("managed_runtime", AndroidRuntimeEnvironment.isCoreClr(context, profile) ? "coreclr" : "mono");
 		json.put("compat_selection_source", profile.compatSelectionSource);
 		json.put("save_mode", profile.saveMode);
 		json.put("mods_mode", profile.modsMode);

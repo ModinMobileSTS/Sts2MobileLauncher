@@ -13,6 +13,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -183,6 +184,351 @@ public class CompatPackBundledDowngradeProtectionTest {
 		}
 	}
 
+	@Test public void sameVersionCoverUsesApkVariantWithoutReplacingNewerOtaAndRollbackRestoresMono() throws Exception {
+		installExternal("github_release", "1.0.0", 1000, "ota");
+		String profileId = profile("Keep", FULL, TARGET, MANUAL, true).id;
+		File publish = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
+		File extra = new File(publish.getParentFile(), "coreclr");
+		File game = new File(profiles.getSelectedGameDir(), "data_sts2_windows_x86_64");
+		File overlay = new File(context.getFilesDir(), "port_compat.pck");
+		File save = new File(profiles.getSelectedAccountRootDir(), "profile.save");
+		put(save, "player");
+		for (String name : new String[] {"system.private.corelib.dll", "0Harmony.dll", "STS2Mobile.dll", "extension.dll"}) {
+			put(new File(game, name), "desktop");
+		}
+		GameLaunchPreparationManager preparation = new GameLaunchPreparationManager(context, assets);
+		assets.runtime(null);
+		preparation.prepareAssembliesAndOverlay();
+		File coreLib = new File(publish, "System.Private.CoreLib.dll");
+		File mobile = new File(publish, "STS2Mobile.dll");
+		assertEquals("mono", readUtf8(coreLib));
+		assertEquals("ota", readUtf8(mobile));
+		String selection = packs.buildSelectedCompatStamp();
+		var cache = context.getSharedPreferences("sts2_assembly_setup", Context.MODE_PRIVATE);
+		String monoPayload = cache.getString("payload_stamp", "");
+		assets.runtime("a");
+		assets.zip = fullZip("0.8.2-dev.1", 0, "apk-a");
+		assertEquals(0, packs.installBundledCompatPacks());
+		try (var mapped = Files.newInputStream(coreLib.toPath())) {
+			preparation.prepareAssembliesAndOverlay();
+			assertEquals("mono", new String(mapped.readAllBytes(), StandardCharsets.UTF_8));
+		}
+		assertEquals("a", readUtf8(coreLib));
+		assertEquals("a", readUtf8(new File(publish, "0Harmony.dll")));
+		assertEquals("a", readUtf8(new File(extra, "Extension.dll")));
+		assertEquals("a", readUtf8(new File(extra, "System.New.dll")));
+		for (String name : new String[] {"System.New.dll", "Mono.Only.dll", "system.private.corelib.dll", "extension.dll", "coreclr.runtime", "coreclr.private"}) {
+			assertFalse(name, new File(publish, name).exists());
+		}
+		assertEquals("apk-a", readUtf8(mobile));
+		assertEquals("GDPCapk-a", readUtf8(overlay));
+		// Neither the installed selection stamp nor the runtime stamp changes with this ZIP.
+		assets.zip = fullZip("0.8.2-dev.1", 0, "apk-b");
+		preparation.prepareAssembliesAndOverlay();
+		assertEquals("apk-b", readUtf8(mobile));
+		assertEquals("GDPCapk-b", readUtf8(overlay));
+		assertEquals(selection, packs.buildSelectedCompatStamp());
+		assertInstalled("github_release", "ota");
+		assertEquals(profileId, profiles.getSelectedProfileId());
+		assertEquals(MANUAL, profiles.getSelectedProfile().compatSelectionSource);
+		assertEquals("player", readUtf8(save));
+		assertEquals("desktop", readUtf8(new File(game, "0Harmony.dll")));
+		assertEquals("fixture-game", readUtf8(new File(publish, "sts2.dll")));
+		// The pre-experiment APK checks only these keys before skipping BCL and game copies.
+		assertNotEquals(BuildConfig.VERSION_CODE, cache.getInt("last_version_code", -1));
+		assertNotEquals(selection, cache.getString("compat_stamp", ""));
+		assertNotEquals(monoPayload, cache.getString("payload_stamp", ""));
+		assets.runtime(null);
+		preparation.prepareAssembliesAndOverlay();
+		assertEquals("mono", readUtf8(coreLib));
+		assertEquals("mono", readUtf8(new File(publish, "0Harmony.dll")));
+		assertEquals("desktop", readUtf8(new File(publish, "extension.dll")));
+		assertEquals("ota", readUtf8(mobile));
+		assertEquals("GDPCota", readUtf8(overlay));
+		assertFalse(extra.exists());
+	}
+
+	@Test public void coreClrRetargetsOnlyPureIlInAtomicCopiesAndMonoRestoresDesktopHeaders() throws Exception {
+		installExternal("github_release", "1.0.0", 1000, "ota");
+		profile("Keep", FULL, TARGET, MANUAL, true);
+		File game = new File(profiles.getSelectedGameDir(), "data_sts2_windows_x86_64");
+		File publish = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
+		var pe = java.nio.ByteBuffer.allocate(1024).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+		pe.putShort(0, (short) 0x5a4d).putInt(60, 128).putInt(128, 0x4550)
+			.putShort(132, (short) 0x8664).putShort(134, (short) 1).putShort(148, (short) 240)
+			.putShort(150, (short) 0x2022).putShort(152, (short) 0x20b).putInt(260, 16)
+			.putInt(376, 8192).putInt(380, 72).putInt(404, 8192).putInt(408, 512).putInt(412, 512)
+			.putInt(512, 72).putInt(528, 1);
+		byte[] desktop = pe.array();
+		String[] names = {"sts2.dll", "Steamworks.NET.dll", "other.dll"};
+		for (String name : names) Files.write(new File(game, name).toPath(), desktop);
+		var preparation = new GameLaunchPreparationManager(context, assets);
+		assets.runtime(null);
+		preparation.prepareAssembliesAndOverlay();
+		assets.runtime("a");
+		assets.zip = fullZip("0.8.2", 802, "apk");
+		var cache = context.getSharedPreferences("sts2_assembly_setup", Context.MODE_PRIVATE);
+		cache.edit().putString("payload_stamp", ":coreclr:" + cache.getString("payload_stamp", "")).commit();
+		try (var mapped = Files.newInputStream(new File(publish, "sts2.dll").toPath())) {
+			preparation.prepareAssembliesAndOverlay();
+			assertArrayEquals(desktop, mapped.readAllBytes());
+		}
+		byte[] arm64 = desktop.clone();
+		arm64[133] = (byte) 0xaa;
+		for (String name : names) {
+			assertArrayEquals(desktop, Files.readAllBytes(new File(game, name).toPath()));
+			assertArrayEquals(name.equals("other.dll") ? desktop : arm64, Files.readAllBytes(new File(publish, name).toPath()));
+		}
+		assets.runtime(null);
+		preparation.prepareAssembliesAndOverlay();
+		assertArrayEquals(desktop, Files.readAllBytes(new File(publish, "sts2.dll").toPath()));
+		assets.dual();
+		assets.zip = dualZip(TARGET, "dual");
+		for (boolean mono : new boolean[] {false, true, false}) {
+			selectRuntime(mono);
+			preparation.prepareAssembliesAndOverlay();
+			for (String name : names) {
+				assertArrayEquals(desktop, Files.readAllBytes(new File(game, name).toPath()));
+				assertArrayEquals(mono || name.equals("other.dll") ? desktop : arm64, Files.readAllBytes(new File(publish, name).toPath()));
+			}
+		}
+		File temp = new File(context.getCacheDir(), "native.dll");
+		for (int field : new int[] {168, 296, 528, 544, 576}) {
+			byte[] mixed = desktop.clone();
+			mixed[field] = 2;
+			Files.write(temp.toPath(), mixed);
+			assertFalse(CoreClrGameImage.prepare(temp, new byte[512]));
+			assertArrayEquals(mixed, Files.readAllBytes(temp.toPath()));
+		}
+	}
+
+	@Test public void dualProfileSwitchesBothWaysWithSharedAndOverriddenRuntimeFiles() throws Exception {
+		installExternal("github_release", "1.0.0", 1000, "mono-ota");
+		String id = profile("Switch", FULL, TARGET, MANUAL, true).id;
+		assets.dual();
+		assets.zip = dualZip(TARGET, "apk");
+		assertTrue(packs.installBundledCompatPacksWithResult().preservedNewerOrExternal);
+		var preparation = new GameLaunchPreparationManager(context, assets);
+		File publish = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
+		File extra = new File(publish.getParentFile(), "coreclr");
+		File game = new File(profiles.getSelectedGameDir(), "data_sts2_windows_x86_64");
+		File source = new File(game, "sts2.dll");
+		put(new File(game, "Extension.dll"), "game-extension");
+		put(new File(game, "Mono.Only.dll"), "game-mono-name");
+		var cache = context.getSharedPreferences("sts2_assembly_setup", Context.MODE_PRIVATE);
+		for (boolean mono : new boolean[] {false, true, false, true}) {
+			selectRuntime(mono);
+			preparation.prepareAssembliesAndOverlay();
+			assertEquals(id, profiles.getSelectedProfileId());
+			assertEquals(TARGET, profiles.getSelectedCompatTargetId());
+			assertEquals(mono ? "mono" : "a", readUtf8(new File(publish, "System.Private.CoreLib.dll")));
+			assertEquals(mono ? "mono" : "a", readUtf8(new File(publish, "MonoMod.Utils.dll")));
+			assertEquals("a", readUtf8(new File(publish, "GodotSharp.dll")));
+			assertEquals(mono ? "mono-pdb" : "core-pdb", readUtf8(new File(publish, "0Harmony.pdb")));
+			assertEquals(mono ? "mono" : "game-mono-name", readUtf8(new File(publish, "Mono.Only.dll")));
+			assertEquals(!mono, new File(extra, "System.New.dll").isFile());
+			assertEquals(!mono, new File(extra, "Extension.dll").isFile());
+			assertEquals(mono, new File(publish, "Extension.dll").isFile());
+			if (mono) assertEquals("game-extension", readUtf8(new File(publish, "Extension.dll")));
+			assertEquals(mono ? "mono-ota" : "apk", readUtf8(new File(publish, "STS2Mobile.dll")));
+			assertEquals(mono ? "GDPCmono-ota" : "GDPCapk", readUtf8(new File(context.getFilesDir(), "port_compat.pck")));
+			for (String name : new String[] {"coreclr.runtime", "coreclr.private", "dual.runtime", "mono.files"}) {
+				assertFalse(name, new File(publish, name).exists());
+			}
+			assertEquals("fixture-game", readUtf8(source));
+			assertEquals("fixture-game", readUtf8(new File(publish, "sts2.dll")));
+			assertNotEquals(BuildConfig.VERSION_CODE, cache.getInt("last_version_code", -1));
+			assertNotEquals(packs.buildSelectedCompatStamp(), cache.getString("compat_stamp", ""));
+			assertInstalled("github_release", "mono-ota");
+		}
+		// A same-version legacy launcher must not see a dual cache as its own.
+		assets.runtime(null);
+		preparation.prepareAssembliesAndOverlay();
+		assertEquals(BuildConfig.VERSION_CODE, cache.getInt("last_version_code", -1));
+		assertEquals(packs.buildSelectedCompatStamp(), cache.getString("compat_stamp", ""));
+		assertEquals("mono", readUtf8(new File(publish, "GodotSharp.dll")));
+	}
+
+	@Test public void interruptedDualCutoverCannotReuseStaleRuntimeOrPayloadStamps() throws Exception {
+		assets.dual();
+		assets.zip = dualZip(TARGET, "apk");
+		assertEquals(1, packs.installBundledCompatPacks());
+		profile("Interrupt", FULL, TARGET, MANUAL, true);
+		var preparation = new GameLaunchPreparationManager(context, assets);
+		preparation.prepareAssembliesAndOverlay();
+		File publish = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
+		var cache = context.getSharedPreferences("sts2_assembly_setup", Context.MODE_PRIVATE);
+		String coreStamp = cache.getString("compat_stamp", "");
+		String payloadStamp = cache.getString("payload_stamp", "");
+		selectRuntime(true);
+		assets.mono.put("System.Private.CoreLib.dll", null);
+		assertThrows(IOException.class, preparation::prepareAssembliesAndOverlay);
+		assertFalse(cache.contains("last_version_code"));
+		assertFalse(cache.contains("payload_stamp"));
+		assertNotEquals(coreStamp, cache.getString("compat_stamp", ""));
+		assets.mono.put("System.Private.CoreLib.dll", "mono");
+		preparation.prepareAssembliesAndOverlay();
+		assertEquals("mono", readUtf8(new File(publish, "System.Private.CoreLib.dll")));
+		// Simulate the pre-dual version keys surviving an interrupted rollback.
+		cache.edit().putString("compat_stamp", coreStamp).putString("payload_stamp", payloadStamp).commit();
+		put(new File(publish, "sts2.dll"), "stale-images");
+		selectRuntime(false);
+		preparation.prepareAssembliesAndOverlay();
+		assertEquals("a", readUtf8(new File(publish, "System.Private.CoreLib.dll")));
+		assertEquals("fixture-game", readUtf8(new File(publish, "sts2.dll")));
+		assertFalse(new File(publish, "Mono.Only.dll").exists());
+	}
+
+	@Test public void dualCoreClrUsesOnlyCertifiedOtaAndRefusesUnknownTargetWithoutRebinding() throws Exception {
+		assets.dual();
+		assets.zip = dualZip(TARGET, "apk");
+		installExternal("github_release", "0.7.0", 700, "legacy-ota");
+		profile("Keep", FULL, TARGET, MANUAL, true);
+		assertEquals(0, packs.installBundledCompatPacks());
+		assertInstalled("github_release", "legacy-ota");
+		var preparation = new GameLaunchPreparationManager(context, assets);
+		File mobile = new File(context.getFilesDir(), ".godot/mono/publish/arm64/STS2Mobile.dll");
+		preparation.prepareAssembliesAndOverlay();
+		assertEquals("apk", readUtf8(mobile));
+		String future = "future-target";
+		var installed = packs.importCompatPack(Uri.fromFile(dualZip(future, "dual-ota")));
+		installed.manifest.getJSONObject("installed_source").put("kind", "github_release");
+		File manifest = new File(installed.dir, CompatPackManager.MANIFEST_FILE_NAME);
+		put(manifest, installed.manifest.toString());
+		packs.selectPack(FULL, future, MANUAL);
+		preparation.prepareAssembliesAndOverlay();
+		assertEquals("dual-ota", readUtf8(mobile));
+		assertEquals("GDPCdual-ota", readUtf8(new File(context.getFilesDir(), "port_compat.pck")));
+		installed.manifest.put("supported_runtimes", new JSONArray().put("mono"));
+		put(manifest, installed.manifest.toString());
+		assertThrows(IOException.class, preparation::prepareAssembliesAndOverlay);
+		assertEquals(future, profiles.getSelectedCompatTargetId());
+		assertInstalled("github_release", "dual-ota");
+		selectRuntime(true);
+		preparation.prepareAssembliesAndOverlay();
+		assertEquals("dual-ota", readUtf8(mobile));
+	}
+
+	@Test public void dualCoreClrPreservesManualOfflineAndCustomSelections() throws Exception {
+		assets.dual();
+		packs.importCompatPack(Uri.fromFile(offlineZip()));
+		profile("Offline", OFFLINE, "offline-any", MANUAL, true);
+		var manifest = packs.getSelectedPack().manifest;
+		manifest.put("supported_runtimes", new JSONArray().put("mono").put("coreclr"));
+		assets.family = OFFLINE;
+		assets.zip = zip(manifest, "variants/offline-any/", "offline-dual", true);
+		var preparation = new GameLaunchPreparationManager(context, assets);
+		File mobile = new File(context.getFilesDir(), ".godot/mono/publish/arm64/STS2Mobile.dll");
+		preparation.prepareAssembliesAndOverlay();
+		assertEquals("offline-dual", readUtf8(mobile));
+		assertEquals(OFFLINE, profiles.getSelectedCompatPackId());
+		selectRuntime(true);
+		preparation.prepareAssembliesAndOverlay();
+		assertEquals("offline", readUtf8(mobile));
+		selectRuntime(false);
+		packs.importCompatPack(Uri.fromFile(steamZip("custom", TARGET)));
+		packs.selectPack("custom", TARGET, MANUAL);
+		preparation.prepareAssembliesAndOverlay();
+		assertEquals("steam", readUtf8(mobile));
+		assertEquals("custom", profiles.getSelectedCompatPackId());
+		assertEquals(MANUAL, profiles.getSelectedProfile().compatSelectionSource);
+	}
+
+	@Test public void dualUsesVerifiedCurrentApkWhilePreservingPreviousBundleForMono() throws Exception {
+		assets.dual();
+		assets.zip = dualZip(TARGET, "first");
+		assertEquals(1, packs.installBundledCompatPacks());
+		profile("Keep", FULL, TARGET, MANUAL, true);
+		var preparation = new GameLaunchPreparationManager(context, assets);
+		File mobile = new File(context.getFilesDir(), ".godot/mono/publish/arm64/STS2Mobile.dll");
+		preparation.prepareAssembliesAndOverlay();
+		assertEquals("first", readUtf8(mobile));
+		assets.zip = dualZip(TARGET, "second");
+		assertEquals(0, packs.installBundledCompatPacks());
+		preparation.prepareAssembliesAndOverlay();
+		assertEquals("second", readUtf8(mobile));
+		assets.zip = fullZip("1.0.0", 1000, "not-certified");
+		assertThrows(IOException.class, preparation::prepareAssembliesAndOverlay);
+		assertEquals("second", readUtf8(mobile));
+		selectRuntime(true);
+		preparation.prepareAssembliesAndOverlay();
+		assertEquals("first", readUtf8(mobile));
+		assertInstalled("bundled_asset", "first");
+	}
+
+	private void selectRuntime(boolean mono) throws Exception {
+		var p = profiles.getSelectedProfile();
+		profiles.updateProfile(p.id, p.payloadId, p.displayName, p.saveMode, p.modsMode, p.compatPackId, p.compatTargetId, null, mono);
+	}
+
+	@Test public void interruptedRuntimeReplacementCannotLeaveLegacyCacheValid() throws Exception {
+		installExternal("saf_zip", "0.8.1", 801, "installed");
+		profile("User", FULL, TARGET, MANUAL, true);
+		GameLaunchPreparationManager preparation = new GameLaunchPreparationManager(context, assets);
+		assets.runtime(null);
+		preparation.prepareAssembliesAndOverlay();
+		assets.runtime("a");
+		assets.zip = fullZip("0.8.2", 802, "apk");
+		assets.bcl.put("System.New.dll", null);
+		assertThrows(IOException.class, preparation::prepareAssembliesAndOverlay);
+		var cache = context.getSharedPreferences("sts2_assembly_setup", Context.MODE_PRIVATE);
+		assertNotEquals(BuildConfig.VERSION_CODE, cache.getInt("last_version_code", -1));
+		File coreLib = new File(context.getFilesDir(), ".godot/mono/publish/arm64/System.Private.CoreLib.dll");
+		assertEquals("a", readUtf8(coreLib));
+		assets.runtime(null);
+		preparation.prepareAssembliesAndOverlay();
+		assertEquals("mono", readUtf8(coreLib));
+		assertInstalled("saf_zip", "installed");
+	}
+
+	@Test public void coreClrInstallsMissingFamilyButKeepsEvenOlderWorkingBundleAndRejectsInvalidVariants() throws Exception {
+		assets.runtime("a");
+		assets.zip = fullZip("0.7.0", 700, "old");
+		assertEquals(1, packs.installBundledCompatPacks());
+		profile("Keep", FULL, TARGET, MANUAL, true);
+		assets.zip = fullZip("0.9.0", 900, "new");
+		assertEquals(0, packs.installBundledCompatPacks());
+		assertInstalled("bundled_asset", "old");
+		GameLaunchPreparationManager preparation = new GameLaunchPreparationManager(context, assets);
+		preparation.prepareAssembliesAndOverlay();
+		File mobile = new File(context.getFilesDir(), ".godot/mono/publish/arm64/STS2Mobile.dll");
+		assertEquals("new", readUtf8(mobile));
+		assets.zip = steamZip(FULL, "other");
+		assertThrows(IOException.class, preparation::prepareAssembliesAndOverlay);
+		assets.zip = zip(selectedFull().manifest, "variants/" + TARGET + "/", "missing-manifest-checksum", false);
+		assertThrows(IOException.class, preparation::prepareAssembliesAndOverlay);
+		assertEquals("new", readUtf8(mobile));
+		assertEquals("GDPCnew", readUtf8(new File(context.getFilesDir(), "port_compat.pck")));
+		assertInstalled("bundled_asset", "old");
+	}
+
+	@Test public void coreClrOfflineSelectionAndDisabledLaunchDoNotReviveInstalledOrPayloadCompat() throws Exception {
+		packs.importCompatPack(Uri.fromFile(offlineZip()));
+		profile("Offline", OFFLINE, "offline-any", MANUAL, true);
+		assets.runtime("a");
+		assets.family = OFFLINE;
+		assets.zip = zip(packs.getSelectedPack().manifest, "variants/offline-any/", "offline-apk", true);
+		put(new File(profiles.getSelectedGameDir(), "data_sts2_windows_x86_64/STS2Mobile.dll"), "desktop");
+		GameLaunchPreparationManager preparation = new GameLaunchPreparationManager(context, assets);
+		preparation.prepareAssembliesAndOverlay();
+		File publish = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
+		File mobile = new File(publish, "STS2Mobile.dll");
+		File overlay = new File(context.getFilesDir(), "port_compat.pck");
+		assertEquals("offline-apk", readUtf8(mobile));
+		assertEquals("GDPCoffline-apk", readUtf8(overlay));
+		assertEquals("offline", readUtf8(packs.getSelectedPack().dllFile));
+		new ExtraSettingsRepository(context).saveSetting(json -> json.put(ExtraSettingsRepository.KEY_ANDROID_COMPAT_PACK_ENABLED, false));
+		put(new File(publish, "System.Obsolete.dll"), "stale");
+		assets.runtime("b");
+		preparation.prepareAssembliesAndOverlay();
+		assertFalse(mobile.exists());
+		assertFalse(overlay.exists());
+		assertFalse(new File(publish, "System.Obsolete.dll").exists());
+		assertEquals("b", readUtf8(new File(publish, "System.Private.CoreLib.dll")));
+		assertEquals("b", readUtf8(new File(publish, "MonoMod.Utils.dll")));
+		assertEquals(OFFLINE, profiles.getSelectedCompatPackId());
+	}
+
 	private File steamZip(String id, String target) throws Exception {
 		JSONObject manifest = new JSONObject().put("schema", 2).put("pack_id", id).put("compat_version", "0.8.1")
 			.put("bionic_steam_api", 1).put("targets", new JSONArray().put(new JSONObject().put("target_id", target).put("version", target)));
@@ -268,6 +614,13 @@ public class CompatPackBundledDowngradeProtectionTest {
 		assertEquals("GDPC" + content, readUtf8(pack.overlayPckFile));
 	}
 
+	private File dualZip(String target, String content) throws Exception {
+		JSONObject manifest = new JSONObject().put("schema", 2).put("pack_id", FULL).put("compat_version", "0.9.0")
+			.put("supported_runtimes", new JSONArray().put("mono").put("coreclr"))
+			.put("targets", new JSONArray().put(new JSONObject().put("target_id", target).put("version", TARGET)));
+		return zip(manifest, "variants/" + target + "/", content, true);
+	}
+
 	private File fullZip(String version, int revision, String content) throws Exception {
 		JSONObject manifest = new JSONObject().put("schema", 2).put("pack_id", FULL).put("compat_version", version)
 			.put("targets", new JSONArray().put(new JSONObject().put("target_id", TARGET).put("version", TARGET)));
@@ -324,7 +677,64 @@ public class CompatPackBundledDowngradeProtectionTest {
 
 	private static final class FixtureAssets implements CompatPackManager.BundledAssets {
 		File zip;
-		@Override public String[] list() { return zip == null ? new String[0] : new String[] { FULL + ".zip" }; }
-		@Override public InputStream open(String name) throws IOException { return Files.newInputStream(zip.toPath()); }
+		String family = FULL;
+		final Map<String, String> bcl = new LinkedHashMap<>();
+		final Map<String, String> mono = new LinkedHashMap<>();
+
+		@Override public boolean isDual(Context context) {
+			return bcl.containsKey("dual.runtime");
+		}
+
+		@Override public boolean isCoreClr(Context context) {
+			if (!isDual(context)) return bcl.containsKey("coreclr.runtime");
+			var profile = new LaunchProfileManager(context).getSelectedProfile();
+			return profile == null || !profile.useMono;
+		}
+
+		void dual() {
+			runtime("a");
+			bcl.put("dual.runtime", "b".repeat(64) + "\n");
+			bcl.put("0Harmony.pdb", "core-pdb");
+			bcl.put("STS2Mobile.dll", "shared-fallback");
+			bcl.put("mono.files", "0Harmony.dll\n0Harmony.pdb\nGodotSharp.dll\nMono.Only.dll\nMonoMod.Utils.dll\nSTS2Mobile.dll\nSystem.Private.CoreLib.dll\n");
+			mono.put("0Harmony.pdb", "mono-pdb");
+			for (String name : new String[] {"0Harmony.dll", "Mono.Only.dll", "MonoMod.Utils.dll", "System.Private.CoreLib.dll"}) {
+				mono.put(name, "mono");
+			}
+		}
+
+		void runtime(String identity) {
+			bcl.clear();
+			mono.clear();
+			for (String name : new String[] {"GodotSharp.dll", "System.Private.CoreLib.dll", "0Harmony.dll", "MonoMod.Utils.dll"}) {
+				bcl.put(name, identity == null ? "mono" : identity);
+			}
+			if (identity == null) {
+				bcl.put("Mono.Only.dll", "mono");
+			} else {
+				bcl.put("coreclr.runtime", identity.repeat(64) + "\n");
+				bcl.put("coreclr.private", "System.New.dll\nExtension.dll\n");
+				bcl.put("System.New.dll", identity);
+				bcl.put("Extension.dll", identity);
+			}
+		}
+
+		@Override public String[] list(String path) {
+			if ("dotnet_bcl".equals(path)) return bcl.keySet().toArray(new String[0]);
+			if ("dotnet_mono".equals(path)) return mono.keySet().toArray(new String[0]);
+			return zip == null ? new String[0] : new String[] { family + ".zip" };
+		}
+		@Override public InputStream open(String name) throws IOException {
+			if (name.equals("compat_packs/" + family + ".zip") && zip != null) return Files.newInputStream(zip.toPath());
+			if (name.startsWith("dotnet_mono/")) {
+				String value = mono.get(name.substring("dotnet_mono/".length()));
+				if (value != null) return new ByteArrayInputStream(value.getBytes(StandardCharsets.UTF_8));
+			}
+			if (name.startsWith("dotnet_bcl/")) {
+				String value = bcl.get(name.substring("dotnet_bcl/".length()));
+				if (value != null) return new ByteArrayInputStream(value.getBytes(StandardCharsets.UTF_8));
+			}
+			throw new IOException("Asset missing: " + name);
+		}
 	}
 }

@@ -2,6 +2,7 @@ package com.godot.game;
 
 import android.animation.ObjectAnimator;
 import android.app.Dialog;
+import android.content.ActivityNotFoundException;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.res.ColorStateList;
@@ -72,6 +73,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	private static final int REQUEST_IMPORT_FULL_DATA_BACKUP = 1005;
 	private static final int REQUEST_STEAM_PAYLOAD_RESULT = 1008;
 	private static final int REQUEST_IMPORT_BIONIC_STEAM = 1009;
+	private static final int REQUEST_EXPORT_MODS = 1010;
 	private static final long COMPAT_LAUNCH_DIALOG_CHECK_DEBOUNCE_MS = 45_000L;
 	private static final ExecutorService MOD_IMPORT_EXECUTOR = Executors.newSingleThreadExecutor(runnable -> new Thread(runnable, "sts2-mod-import"));
 
@@ -121,6 +123,8 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	private boolean directoriesReady;
 	private int pendingPickerRequest;
 	private Intent pendingPickerResult;
+	private ExtraSettingsRepository.ModSelection[] pendingModExport;
+	private boolean returningFromModExport;
 	private Runnable cancelLaunchPreparation;
 	private final Handler startupHandler = new Handler(Looper.getMainLooper());
 	private final Runnable continueStartup = this::continueStartupWhenIdle;
@@ -139,6 +143,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 		if (savedInstanceState != null) {
 			pendingPickerRequest = savedInstanceState.getInt("pending_picker_request");
 			pendingPickerResult = savedInstanceState.getParcelable("pending_picker_result");
+			pendingModExport = (ExtraSettingsRepository.ModSelection[]) savedInstanceState.getSerializable("pending_mod_export");
 		}
 		// Resolving the selected roots also bootstraps launch profiles, on the readiness worker.
 		ModInstallReadiness.open(this, repository::ensureAppDirectories, () -> openSettings(savedInstanceState));
@@ -167,6 +172,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	@Override
 	protected void onSaveInstanceState(Bundle outState) {
 		super.onSaveInstanceState(outState);
+		if (pendingModExport != null) outState.putSerializable("pending_mod_export", pendingModExport);
 		if (pendingPickerResult != null) {
 			outState.putInt("pending_picker_request", pendingPickerRequest);
 			outState.putParcelable("pending_picker_result", pendingPickerResult);
@@ -180,11 +186,12 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 		if (directoriesReady && contentFrame != null) {
 			if (currentTabId == R.id.nav_game && homePage != null) {
 				homePage.setPageActive(true);
-			} else {
+			} else if (!returningFromModExport) {
 				refreshCurrentScreen();
 			}
 			maybeRunCleanExitSteamCloudPush();
 		}
+		returningFromModExport = false;
 		updateCompatReleaseDialog();
 		scheduleStartupContinuation();
 	}
@@ -505,11 +512,15 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 		if (busy) {
 			return;
 		}
+		createZipDocument(REQUEST_EXPORT_SAVE, repository.buildDefaultSaveExportName());
+	}
+
+	private void createZipDocument(int request, String name) {
 		Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
 		intent.addCategory(Intent.CATEGORY_OPENABLE);
 		intent.setType("application/zip");
-		intent.putExtra(Intent.EXTRA_TITLE, repository.buildDefaultSaveExportName());
-		startActivityForResult(intent, REQUEST_EXPORT_SAVE);
+		intent.putExtra(Intent.EXTRA_TITLE, name);
+		startActivityForResult(intent, request);
 	}
 
 	@Override
@@ -731,6 +742,28 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 			.show();
 	}
 
+	private RadioButton addProfileChoice(LinearLayout content, int title, int first, int second, boolean selectSecond) {
+		ExtraSettingsUi.addSmallSpacing(content, ExtraSettingsUi.sectionTitle(this, getString(title)));
+		RadioGroup group = new RadioGroup(this);
+		group.setOrientation(RadioGroup.VERTICAL);
+		RadioButton firstButton = profileRadioButton(first);
+		RadioButton secondButton = profileRadioButton(second);
+		group.addView(firstButton);
+		group.addView(secondButton);
+		group.check(selectSecond ? secondButton.getId() : firstButton.getId());
+		content.addView(group);
+		return secondButton;
+	}
+
+	private RadioButton profileRadioButton(int label) {
+		RadioButton option = new RadioButton(this);
+		option.setText(label);
+		option.setTextColor(ExtraSettingsUi.COLOR_ON_SURFACE);
+		option.setButtonTintList(ColorStateList.valueOf(ExtraSettingsUi.COLOR_PRIMARY));
+		option.setId(View.generateViewId());
+		return option;
+	}
+
 	private void showLaunchProfileDialog(String profileId, String payloadId) {
 		try {
 			LaunchProfileManager.LaunchProfile profile = TextUtils.isEmpty(profileId) ? null : launchProfileManager.readProfile(profileId);
@@ -792,45 +825,31 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 			}));
 			ExtraSettingsUi.addSmallSpacing(content, selectCompat);
 
-			TextView saveLabel = ExtraSettingsUi.sectionTitle(this, getString(R.string.launch_profile_save_mode_title));
-			ExtraSettingsUi.addSmallSpacing(content, saveLabel);
-			RadioGroup saveGroup = new RadioGroup(this);
-			saveGroup.setOrientation(RadioGroup.VERTICAL);
-			RadioButton saveGlobal = new RadioButton(this);
-			saveGlobal.setText(R.string.launch_profile_save_mode_global);
-			saveGlobal.setTextColor(ExtraSettingsUi.COLOR_ON_SURFACE);
-			saveGlobal.setButtonTintList(ColorStateList.valueOf(ExtraSettingsUi.COLOR_PRIMARY));
-			saveGlobal.setId(View.generateViewId());
-			RadioButton saveIsolated = new RadioButton(this);
-			saveIsolated.setText(R.string.launch_profile_save_mode_isolated);
-			saveIsolated.setTextColor(ExtraSettingsUi.COLOR_ON_SURFACE);
-			saveIsolated.setButtonTintList(ColorStateList.valueOf(ExtraSettingsUi.COLOR_PRIMARY));
-			saveIsolated.setId(View.generateViewId());
-			saveGroup.addView(saveGlobal);
-			saveGroup.addView(saveIsolated);
-			saveGroup.check((profile == null || LaunchProfileManager.SAVE_MODE_ISOLATED.equals(profile.saveMode)) ? saveIsolated.getId() : saveGlobal.getId());
-			content.addView(saveGroup);
-
-			TextView modsLabel = ExtraSettingsUi.sectionTitle(this, getString(R.string.launch_profile_mods_mode_title));
-			ExtraSettingsUi.addSmallSpacing(content, modsLabel);
-			RadioGroup modsGroup = new RadioGroup(this);
-			modsGroup.setOrientation(RadioGroup.VERTICAL);
-			RadioButton modsGlobal = new RadioButton(this);
-			modsGlobal.setText(R.string.launch_profile_mods_mode_global);
-			modsGlobal.setTextColor(ExtraSettingsUi.COLOR_ON_SURFACE);
-			modsGlobal.setButtonTintList(ColorStateList.valueOf(ExtraSettingsUi.COLOR_PRIMARY));
-			modsGlobal.setId(View.generateViewId());
-			RadioButton modsIsolated = new RadioButton(this);
-			modsIsolated.setText(R.string.launch_profile_mods_mode_isolated);
-			modsIsolated.setTextColor(ExtraSettingsUi.COLOR_ON_SURFACE);
-			modsIsolated.setButtonTintList(ColorStateList.valueOf(ExtraSettingsUi.COLOR_PRIMARY));
-			modsIsolated.setId(View.generateViewId());
-			modsGroup.addView(modsGlobal);
-			modsGroup.addView(modsIsolated);
-			modsGroup.check((profile == null || LaunchProfileManager.MODS_MODE_ISOLATED.equals(profile.modsMode)) ? modsIsolated.getId() : modsGlobal.getId());
-			content.addView(modsGroup);
-
+			RadioButton saveIsolated = addProfileChoice(content, R.string.launch_profile_save_mode_title,
+				R.string.launch_profile_save_mode_global, R.string.launch_profile_save_mode_isolated,
+				profile == null || LaunchProfileManager.SAVE_MODE_ISOLATED.equals(profile.saveMode));
+			RadioButton modsIsolated = addProfileChoice(content, R.string.launch_profile_mods_mode_title,
+				R.string.launch_profile_mods_mode_global, R.string.launch_profile_mods_mode_isolated,
+				profile == null || LaunchProfileManager.MODS_MODE_ISOLATED.equals(profile.modsMode));
 			ExtraSettingsUi.addSmallSpacing(content, ExtraSettingsUi.caption(this, getString(R.string.launch_profile_mode_hint)));
+
+			RadioButton monoChoice;
+			if (AndroidRuntimeEnvironment.isDual(this)) {
+				monoChoice = addProfileChoice(content, R.string.launch_profile_runtime_title,
+					R.string.launch_profile_runtime_coreclr, R.string.launch_profile_runtime_mono, profile != null && profile.useMono);
+				ExtraSettingsUi.addSmallSpacing(content, ExtraSettingsUi.caption(this, getString(R.string.launch_profile_runtime_hint)));
+			} else {
+				monoChoice = null;
+			}
+			MaterialCheckBox copyChoice;
+			if (profile != null && monoChoice != null) {
+				copyChoice = new MaterialCheckBox(this);
+				copyChoice.setText(R.string.launch_profile_save_copy);
+				copyChoice.setTextColor(ExtraSettingsUi.COLOR_ON_SURFACE);
+				ExtraSettingsUi.addSmallSpacing(content, copyChoice);
+			} else {
+				copyChoice = null;
+			}
 
 			LinearLayout buttons = ExtraSettingsUi.horizontal(this);
 			buttons.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
@@ -839,20 +858,25 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 			cancel.setOnClickListener(v -> dialog.dismiss());
 			ok.setOnClickListener(v -> {
 				String name = nameInput.getText() == null ? "" : nameInput.getText().toString().trim();
-				String saveMode = saveGroup.getCheckedRadioButtonId() == saveIsolated.getId() ? LaunchProfileManager.SAVE_MODE_ISOLATED : LaunchProfileManager.SAVE_MODE_GLOBAL;
-				String modsMode = modsGroup.getCheckedRadioButtonId() == modsIsolated.getId() ? LaunchProfileManager.MODS_MODE_ISOLATED : LaunchProfileManager.MODS_MODE_GLOBAL;
+				String saveMode = saveIsolated.isChecked() ? LaunchProfileManager.SAVE_MODE_ISOLATED : LaunchProfileManager.SAVE_MODE_GLOBAL;
+				String modsMode = modsIsolated.isChecked() ? LaunchProfileManager.MODS_MODE_ISOLATED : LaunchProfileManager.MODS_MODE_GLOBAL;
+				boolean useMono = monoChoice != null ? monoChoice.isChecked() : profile != null && profile.useMono;
+				boolean duplicate = copyChoice != null && copyChoice.isChecked();
 				dialog.dismiss();
 				runAsyncOperation(getString(R.string.status_busy_save_launch_profile), () -> {
-					if (profile == null) {
+					if (profile == null || duplicate) {
 						if (selectedPayload[0] == null || !selectedPayload[0].ready) {
 							throw new IllegalStateException(getString(R.string.launch_profile_payload_missing));
 						}
-						launchProfileManager.createProfile(selectedPayload[0].id, name, saveMode, modsMode, selectedCompatPackId[0], selectedCompatTargetId[0], selectedCompatSource[0], true);
+						String newName = duplicate && name.equals(profile.displayName) ? getString(R.string.launch_profile_copy_name, name) : name;
+						String source = selectedCompatSource[0] == null ? profile.compatSelectionSource : selectedCompatSource[0];
+						launchProfileManager.createProfile(selectedPayload[0].id, newName, saveMode, modsMode, selectedCompatPackId[0], selectedCompatTargetId[0], source, useMono, true);
 						repository.ensureAppDirectories();
 						return getString(R.string.status_create_launch_profile_done);
 					}
 					String updatedPayloadId = selectedPayload[0] == null ? profile.payloadId : selectedPayload[0].id;
-					launchProfileManager.updateProfile(profile.id, updatedPayloadId, name, saveMode, modsMode, selectedCompatPackId[0], selectedCompatTargetId[0], selectedCompatSource[0]);
+					launchProfileManager.updateProfile(profile.id, updatedPayloadId, name, saveMode, modsMode, selectedCompatPackId[0], selectedCompatTargetId[0], selectedCompatSource[0],
+						useMono == profile.useMono ? null : useMono);
 					repository.ensureAppDirectories();
 					return getString(R.string.status_update_launch_profile_done);
 				});
@@ -1060,11 +1084,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 		if (busy) {
 			return;
 		}
-		Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-		intent.addCategory(Intent.CATEGORY_OPENABLE);
-		intent.setType("application/zip");
-		intent.putExtra(Intent.EXTRA_TITLE, repository.buildDefaultFullDataBackupName());
-		startActivityForResult(intent, REQUEST_EXPORT_FULL_DATA_BACKUP);
+		createZipDocument(REQUEST_EXPORT_FULL_DATA_BACKUP, repository.buildDefaultFullDataBackupName());
 	}
 
 	@Override
@@ -1084,6 +1104,22 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 				startActivityForResult(intent, REQUEST_IMPORT_FULL_DATA_BACKUP);
 			})
 			.show();
+	}
+
+	@Override
+	public void requestExportMods(List<ExtraSettingsRepository.ModEntry> entries) {
+		if (busy || pendingModExport != null) return;
+		if (entries.isEmpty()) {
+			showMessage(getString(R.string.mod_batch_empty));
+			return;
+		}
+		pendingModExport = ExtraSettingsRepository.ModSelection.capture(entries);
+		try {
+			createZipDocument(REQUEST_EXPORT_MODS, ModZip.defaultName(pendingModExport));
+		} catch (ActivityNotFoundException exception) {
+			pendingModExport = null;
+			showError(exception);
+		}
 	}
 
 	@Override
@@ -1137,7 +1173,10 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	@Override
 	protected void onActivityResult(int requestCode, int resultCode, Intent data) {
 		super.onActivityResult(requestCode, resultCode, data);
+		// Keep the selection on cancellation and avoid racing the export lease with a fresh MOD scan.
+		returningFromModExport = requestCode == REQUEST_EXPORT_MODS && currentTabId == R.id.nav_mods;
 		if (resultCode != RESULT_OK || data == null) {
+			if (requestCode == REQUEST_EXPORT_MODS) pendingModExport = null;
 			return;
 		}
 		// Android can redeliver the picker's result to a recreated Activity before it resumes.
@@ -1190,6 +1229,15 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 			runAsyncOperation(getString(R.string.status_busy_import_full_data_backup), () -> {
 				repository.importFullDataBackupZip(uri, zipPasswords);
 				return getString(R.string.status_import_full_data_backup_done);
+			});
+		} else if (requestCode == REQUEST_EXPORT_MODS) {
+			ExtraSettingsRepository.ModSelection[] selection = pendingModExport;
+			pendingModExport = null;
+			Uri uri = data.getData();
+			if (selection == null || uri == null) return;
+			runAsyncOperation(getString(R.string.status_busy_export_mods), () -> {
+				boolean hasLegacy = repository.exportModsZip(uri, selection);
+				return getString(hasLegacy ? R.string.status_export_mods_legacy : R.string.status_export_mods_done, selection.length);
 			});
 		} else if (requestCode == REQUEST_IMPORT_MOD) {
 			List<Uri> uris = extractDocumentUris(data);
@@ -1774,6 +1822,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 			return current != null && current.ready && current.payload != null && profile.id.equals(current.id)
 				&& profile.createdAtUnix == current.createdAtUnix && profile.displayName.equals(current.displayName)
 				&& profile.saveMode.equals(current.saveMode) && profile.modsMode.equals(current.modsMode)
+				&& profile.useMono == current.useMono
 				&& profile.payloadId.equals(current.payloadId)
 				&& profile.payload.installedAtUnix == current.payload.installedAtUnix
 				&& profile.payload.version.equals(current.payload.version) && profile.payload.commit.equals(current.payload.commit)

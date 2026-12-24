@@ -547,6 +547,7 @@ android/src/com/godot/game/steam/core/SteamClientIdentity.kt
 - Steam directory/content server 响应中的 `use_as_proxy`、`proxy_request_path_template` 与 `bypass_proxies_of_type` 会保留到 `CdnServer` 模型。请求按协议显式生成 proxy route 与 origin route；可用时先尝试 Steam 返回的 proxy endpoint，再回落同一源 CDN 的 origin endpoint，不再用 endpoint 数据类相等误判“已经是代理”。
 - 该 proxy 能力只接受 Steam directory/content API 返回的服务器，不复用 Steam Community/API/图片的 `steamcommunity.rmbgame.net` / `steamstore.rmbgame.net` 兼容访问，因此 depot auth token 不会发送给这些第三方兼容域名。
 - CDN token 保存 Steam 返回的 expiration，并在过期前刷新；同一 host 的并发 chunk 在 403/过期刷新时通过 singleflight 合并，避免重复 CM token 请求，也不会把已被拒绝的旧 token 再从 cache 返回。
+- 本体下载会在一次任务内复用已登录的 CM session，避免 appinfo、depot key、manifest 和 chunk 阶段重复建连；每个 app/depot 使用独立 CDN pool，先按 Steam weighted load/历史健康排序，再根据真实 chunk 的吞吐与延迟 EWMA 动态分配不同节点，失败节点短暂冷却并自动切换，保留 proxy → origin 回退与 token 边界。
 - manifest/chunk 响应可校验预期长度；chunk 会以 manifest 的 compressed length 为准，长度不匹配视为当前路由失败并进入后续回退/重试。
 - OkHttp Call 通过 cancellable coroutine 异步等待；用户取消或父协程失败会立即 `Call.cancel()`，不会被同步 `execute()` 的长 read/call timeout 卡住。
 
