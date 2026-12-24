@@ -57,7 +57,6 @@ import java.util.Comparator;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -96,12 +95,14 @@ public class LogViewerActivity extends AppCompatActivity {
 
 	private final List<LogEntry> logEntries = new ArrayList<>();
 	private final List<LogEntry> visibleLogEntries = new ArrayList<>();
-    private final List<LogEntry> latestRuntimeEntries = new ArrayList<>(2);
+    private List<LogEntry> latestRuntimeEntries = Collections.emptyList();
 	private final List<ListItem> listItems = new ArrayList<>();
-	private final LinkedHashSet<Integer> selectedPositions = new LinkedHashSet<>();
+    private final Set<String> selectedPaths = new HashSet<>();
+    private boolean allSelected;
     private final Handler scanHandler = new Handler(Looper.getMainLooper());
     private final Object scanBatchLock = new Object();
     private List<LogEntry> pendingScanEntries = new ArrayList<>();
+    private List<LogEntry> pendingLatestRuntimeEntries = Collections.emptyList();
     private long pendingScanGeneration;
     private long nextScanDeliveryAt;
     private boolean scanDeliveryScheduled;
@@ -125,7 +126,6 @@ public class LogViewerActivity extends AppCompatActivity {
 	private MaterialButton selectionExportButton;
 
     private MaterialToolbar toolbar;
-    private boolean selectionMode;
 	private boolean refreshing;
 	private String sourceFilter = SOURCE_ALL;
 	private String searchQuery = "";
@@ -151,7 +151,7 @@ public class LogViewerActivity extends AppCompatActivity {
 		configureSearchAndFilters();
 		configureSelectionActions();
 		shareAllFab.setIcon(MaterialSymbols.drawable(this, "folder_zip", COLOR_ON_PRIMARY, 20));
-        shareAllFab.setOnClickListener(v -> shareLogEntries(new ArrayList<>(latestRuntimeEntries)));
+        shareAllFab.setOnClickListener(v -> shareLogEntries(latestRuntimeEntries));
 		adapter = new LogAdapter();
 		logsRecyclerView.setLayoutManager(new LinearLayoutManager(this));
 		logsRecyclerView.setAdapter(adapter);
@@ -177,7 +177,7 @@ public class LogViewerActivity extends AppCompatActivity {
 
 
     private void handleBackNavigation() {
-        if (selectionMode) {
+        if (isSelecting()) {
             finishSelectionMode();
         } else {
             finish();
@@ -190,7 +190,7 @@ public class LogViewerActivity extends AppCompatActivity {
 		if (requestCode != REQUEST_EXPORT_LOGS) {
 			return;
 		}
-		List<LogEntry> exportEntries = new ArrayList<>(pendingExportEntries);
+		List<LogEntry> exportEntries = pendingExportEntries;
 		pendingExportEntries = Collections.emptyList();
 		if (resultCode != RESULT_OK || data == null || data.getData() == null || exportEntries.isEmpty()) {
 			return;
@@ -222,6 +222,7 @@ public class LogViewerActivity extends AppCompatActivity {
     }
 
     private void updateToolbar() {
+        boolean selectionMode = isSelecting();
         toolbar.getMenu().clear();
         toolbar.inflateMenu(selectionMode ? R.menu.menu_log_selection : R.menu.menu_log_viewer);
         toolbar.setBackgroundTintList(ColorStateList.valueOf(selectionMode ? COLOR_PRIMARY_CONTAINER : COLOR_SURFACE));
@@ -229,14 +230,16 @@ public class LogViewerActivity extends AppCompatActivity {
         toolbar.setNavigationIconTint(selectionMode ? Color.WHITE : COLOR_ON_SURFACE);
         toolbar.setNavigationIcon(MaterialSymbols.drawable(this, selectionMode ? "close" : "arrow_back", selectionMode ? Color.WHITE : COLOR_ON_SURFACE, 24));
         if (selectionMode) {
-            toolbar.setTitle(getString(R.string.log_viewer_selection_title, selectedPositions.size()));
+            updateSelectionTitle();
             toolbar.setSubtitle(null);
             toolbar.getMenu().findItem(R.id.action_select_all).setIcon(MaterialSymbols.drawable(this, "select_all", Color.WHITE, 24));
         } else {
             toolbar.setTitle(R.string.log_viewer_title);
             toolbar.getMenu().findItem(R.id.action_refresh_logs).setIcon(MaterialSymbols.drawable(this, "refresh", COLOR_ON_SURFACE, 24));
             toolbar.getMenu().findItem(R.id.action_refresh_logs).setEnabled(!refreshing);
-            if (!refreshing) {
+            if (refreshing) {
+                toolbar.setSubtitle(R.string.log_viewer_status_loading);
+            } else {
                 updateSummary();
             }
         }
@@ -274,7 +277,10 @@ public class LogViewerActivity extends AppCompatActivity {
 
 			@Override
 			public void onTextChanged(CharSequence s, int start, int before, int count) {
-				searchQuery = s == null ? "" : s.toString().trim();
+                String query = s == null ? "" : s.toString().trim();
+                if (query.equals(searchQuery)) return;
+                finishSelectionMode();
+                searchQuery = query;
 				applyFilters();
 			}
 
@@ -307,6 +313,7 @@ public class LogViewerActivity extends AppCompatActivity {
 				new int[] {COLOR_ON_PRIMARY_CONTAINER, COLOR_ON_SURFACE_VARIANT}));
 		chip.setOnCheckedChangeListener((button, checked) -> {
 			if (checked && !source.equals(sourceFilter)) {
+                finishSelectionMode();
 				sourceFilter = source;
 				applyFilters();
 			}
@@ -329,12 +336,11 @@ public class LogViewerActivity extends AppCompatActivity {
         refreshing = true;
         long generation = ++refreshGeneration;
         resetScanUpdates(generation);
-        updateSubtitle(getString(R.string.log_viewer_status_loading));
         finishSelectionMode();
         logEntries.clear();
         visibleLogEntries.clear();
         listItems.clear();
-        latestRuntimeEntries.clear();
+        latestRuntimeEntries = Collections.emptyList();
         adapter.notifyDataSetChanged();
         updateCrashBanner();
         updateFilterChipLabels();
@@ -345,7 +351,7 @@ public class LogViewerActivity extends AppCompatActivity {
             try {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
                 List<LogEntry> entries = scanLogEntries(generation);
-                List<LogEntry> latest = findLatestRuntimeEntries(entries);
+                List<LogEntry> latest = RuntimeLogFiles.selectLatest(entries, entry -> entry.file);
                 runOnUiThread(() -> applyRefreshedLogs(generation, entries, latest));
             } catch (Exception exception) {
                 runOnUiThread(() -> failRefresh(generation, exception));
@@ -363,40 +369,19 @@ public class LogViewerActivity extends AppCompatActivity {
         scanThread = null;
         logEntries.clear();
         logEntries.addAll(entries);
-        latestRuntimeEntries.clear();
-        latestRuntimeEntries.addAll(latest);
+        latestRuntimeEntries = latest;
         updateCrashBanner();
         applyFilters();
-        updateSummary();
         updateToolbar();
     }
 
-    private List<LogEntry> findLatestRuntimeEntries(List<LogEntry> entries) {
-        List<File> candidates = new ArrayList<>();
-        for (LogEntry entry : entries) {
-            String name = entry.file.getName();
-            if ("godot.log".equals(name) || "sts2.log".equals(name)) {
-                candidates.add(entry.file);
-            }
-        }
-        List<LogEntry> latest = new ArrayList<>(2);
-        for (File file : RuntimeLogFiles.selectLatest(candidates)) {
-            for (LogEntry entry : entries) {
-                if (entry.file.equals(file)) {
-                    latest.add(entry);
-                    break;
-                }
-            }
-        }
-        return latest;
-    }
-
-    private void queueScannedLogs(long generation, List<LogEntry> entries) {
+    private void queueScannedLogs(long generation, List<LogEntry> entries, List<LogEntry> latest) {
         synchronized (scanBatchLock) {
             if (pendingScanGeneration != generation) {
                 return;
             }
             pendingScanEntries.addAll(entries);
+            if (latest != null) pendingLatestRuntimeEntries = latest;
             if (!scanDeliveryScheduled) {
                 scanDeliveryScheduled = true;
                 scanHandler.postDelayed(deliverScanBatch, Math.max(0L, nextScanDeliveryAt - SystemClock.uptimeMillis()));
@@ -410,6 +395,7 @@ public class LogViewerActivity extends AppCompatActivity {
         synchronized (scanBatchLock) {
             generation = pendingScanGeneration;
             entries = pendingScanEntries;
+            latestRuntimeEntries = pendingLatestRuntimeEntries;
             pendingScanEntries = new ArrayList<>();
             scanDeliveryScheduled = false;
             nextScanDeliveryAt = SystemClock.uptimeMillis() + SCAN_UI_UPDATE_MS;
@@ -421,6 +407,7 @@ public class LogViewerActivity extends AppCompatActivity {
         synchronized (scanBatchLock) {
             scanHandler.removeCallbacks(deliverScanBatch);
             pendingScanEntries.clear();
+            pendingLatestRuntimeEntries = Collections.emptyList();
             pendingScanGeneration = generation;
             scanDeliveryScheduled = false;
             nextScanDeliveryAt = 0L;
@@ -455,11 +442,11 @@ public class LogViewerActivity extends AppCompatActivity {
 
     private void updateSummary() {
         if (logEntries.isEmpty()) {
-            updateSubtitle(getString(R.string.log_viewer_summary_empty));
+            toolbar.setSubtitle(R.string.log_viewer_summary_empty);
             return;
         }
         LogEntry newestEntry = logEntries.get(0);
-        updateSubtitle(getString(R.string.log_viewer_summary_count, logEntries.size(), formatRecentDate(newestEntry.lastModified)));
+        toolbar.setSubtitle(getString(R.string.log_viewer_summary_count, logEntries.size(), formatRecentDate(newestEntry.lastModified)));
     }
 
     private void updateEmptyListVisibility() {
@@ -476,17 +463,10 @@ public class LogViewerActivity extends AppCompatActivity {
         logsRecyclerView.setVisibility(empty ? View.GONE : View.VISIBLE);
     }
 
-    private void updateSubtitle(CharSequence subtitle) {
-        if (!selectionMode) {
-            toolbar.setSubtitle(subtitle);
-        }
-    }
-
 	private void applyFilters() {
 		if (adapter == null) {
 			return;
 		}
-		finishSelectionMode();
 		visibleLogEntries.clear();
 		String query = searchQuery.toLowerCase(Locale.ROOT);
 		for (LogEntry entry : logEntries) {
@@ -500,7 +480,8 @@ public class LogViewerActivity extends AppCompatActivity {
 		}
 		rebuildListItems();
 		adapter.notifyDataSetChanged();
-        shareAllFab.setVisibility(selectionMode || latestRuntimeEntries.isEmpty() ? View.GONE : View.VISIBLE);
+        if (allSelected) updateSelectionTitle();
+        updateLatestAction();
         updateEmptyListVisibility();
         updateFilterChipLabels();
 	}
@@ -510,8 +491,7 @@ public class LogViewerActivity extends AppCompatActivity {
         Calendar day = Calendar.getInstance();
         long dayStart = Long.MAX_VALUE;
         long dayEnd = Long.MIN_VALUE;
-        for (int i = 0; i < visibleLogEntries.size(); i++) {
-            LogEntry entry = visibleLogEntries.get(i);
+        for (LogEntry entry : visibleLogEntries) {
             if (entry.lastModified < dayStart || entry.lastModified >= dayEnd) {
                 day.setTimeInMillis(entry.lastModified);
                 day.set(Calendar.HOUR_OF_DAY, 0);
@@ -523,7 +503,7 @@ public class LogViewerActivity extends AppCompatActivity {
                 dayEnd = day.getTimeInMillis();
                 listItems.add(ListItem.header(formatGroupDate(entry.lastModified)));
 			}
-			listItems.add(ListItem.entry(i, entry));
+			listItems.add(ListItem.entry(entry));
 		}
 	}
 
@@ -560,10 +540,19 @@ public class LogViewerActivity extends AppCompatActivity {
 
     private List<LogEntry> scanLogEntries(long generation) {
         List<LogEntry> results = new ArrayList<>();
+        List<LogEntry> live = new ArrayList<>(2);
         LogFileScanner.BatchConsumer consumer = batch -> {
-            List<LogEntry> converted = convertScannedEntries(batch);
+            int previousCount = live.size();
+            List<LogEntry> converted = convertScannedEntries(batch, live);
             results.addAll(converted);
-            queueScannedLogs(generation, converted);
+            // Only compare new live files with the previous winners. The final pass rechecks all candidates.
+            List<LogEntry> latest = null;
+            if (live.size() != previousCount) {
+                latest = RuntimeLogFiles.selectLatest(live, entry -> entry.file);
+                live.clear();
+                live.addAll(latest);
+            }
+            queueScannedLogs(generation, converted, latest);
         };
         File externalFilesDir = getExternalFilesDir(null);
         LogFileScanner.scan(
@@ -580,12 +569,12 @@ public class LogViewerActivity extends AppCompatActivity {
         return results;
     }
 
-    private List<LogEntry> convertScannedEntries(List<LogFileScanner.Entry> scannedEntries) {
+    private List<LogEntry> convertScannedEntries(List<LogFileScanner.Entry> scannedEntries, List<LogEntry> live) {
         List<LogEntry> converted = new ArrayList<>(scannedEntries.size());
         for (LogFileScanner.Entry scanned : scannedEntries) {
             String fileName = scanned.file.getName();
             String sourceType = resolveSourceType(scanned.relativePath, fileName);
-            converted.add(new LogEntry(
+            LogEntry entry = new LogEntry(
                     scanned.file,
                     scanned.displayPath,
                     scanned.archivePath,
@@ -593,7 +582,9 @@ public class LogViewerActivity extends AppCompatActivity {
                     sourceType,
                     scanned.storageLabel,
                     scanned.lastModified,
-                    scanned.size));
+                    scanned.size);
+            converted.add(entry);
+            if (RuntimeLogFiles.isLiveName(fileName)) live.add(entry);
         }
         return converted;
     }
@@ -629,29 +620,6 @@ public class LogViewerActivity extends AppCompatActivity {
         return SOURCE_RUNTIME;
     }
 
-	private void onLogClicked(int position) {
-		if (position < 0 || position >= visibleLogEntries.size()) {
-			return;
-		}
-        if (selectionMode) {
-			toggleSelection(position);
-			return;
-		}
-		openLogDetail(visibleLogEntries.get(position));
-	}
-
-	private boolean onLogLongPressed(int position) {
-        if (refreshing || position < 0 || position >= visibleLogEntries.size()) {
-			return false;
-		}
-        if (!selectionMode) {
-			startSelection(position);
-		} else {
-			toggleSelection(position);
-		}
-		return true;
-	}
-
 	private void openLogDetail(LogEntry entry) {
 		try {
 			Intent intent = new Intent(this, LogFileViewerActivity.class);
@@ -667,47 +635,39 @@ public class LogViewerActivity extends AppCompatActivity {
 		}
 	}
 
-	private void startSelection(int position) {
-        selectionMode = true;
-		setItemSelected(position, true);
-		setSelectionActionsVisible(true);
-		updateSelectionActionMode();
-	}
+    private boolean isSelecting() {
+        return allSelected || !selectedPaths.isEmpty();
+    }
 
-	private void toggleSelection(int position) {
-		boolean selected = selectedPositions.contains(position);
-		setItemSelected(position, !selected);
-		if (selectedPositions.isEmpty()) {
-			finishSelectionMode();
-			return;
-		}
-		updateSelectionActionMode();
-	}
-
-	private void setItemSelected(int position, boolean selected) {
-		if (selected) {
-			selectedPositions.add(position);
-		} else {
-			selectedPositions.remove(position);
-		}
-		adapter.notifyDataSetChanged();
-	}
-
-    private void updateSelectionActionMode() {
-        if (selectionMode) {
+    private void toggleSelection(LogEntry entry) {
+        boolean wasSelecting = isSelecting();
+        if (allSelected) {
+            // A manual change freezes the visible selection; later batches must not extend it.
+            allSelected = false;
+            for (LogEntry visible : visibleLogEntries) selectedPaths.add(visible.archivePath);
+        }
+        if (!selectedPaths.remove(entry.archivePath)) selectedPaths.add(entry.archivePath);
+        adapter.notifyDataSetChanged();
+        if (wasSelecting != isSelecting()) {
+            setSelectionActionsVisible(isSelecting());
             updateToolbar();
+        } else {
+            updateSelectionTitle();
         }
     }
 
+    private void updateSelectionTitle() {
+        int count = allSelected ? visibleLogEntries.size() : selectedPaths.size();
+        toolbar.setTitle(getString(R.string.log_viewer_selection_title, count));
+    }
+
     private void finishSelectionMode() {
-        boolean wasSelecting = selectionMode;
-        selectionMode = false;
-        selectedPositions.clear();
+        if (!isSelecting()) return;
+        allSelected = false;
+        selectedPaths.clear();
         setSelectionActionsVisible(false);
-        if (wasSelecting) {
-            adapter.notifyDataSetChanged();
-            updateToolbar();
-        }
+        adapter.notifyDataSetChanged();
+        updateToolbar();
     }
 
 	private void setSelectionActionsVisible(boolean visible) {
@@ -723,31 +683,29 @@ public class LogViewerActivity extends AppCompatActivity {
             selectionActionsBar.setAlpha(1f);
             selectionActionsBar.setTranslationY(0f);
         }
-        shareAllFab.setVisibility(visible || latestRuntimeEntries.isEmpty() ? View.GONE : View.VISIBLE);
+        updateLatestAction();
 	}
 
-	private List<LogEntry> getSelectedEntries() {
-		List<LogEntry> entries = new ArrayList<>();
-		for (int i = 0; i < visibleLogEntries.size(); i++) {
-			if (selectedPositions.contains(i)) {
-				entries.add(visibleLogEntries.get(i));
-			}
-		}
-		return entries;
-	}
+    private void updateLatestAction() {
+        shareAllFab.setVisibility(isSelecting() || latestRuntimeEntries.isEmpty() ? View.GONE : View.VISIBLE);
+    }
 
-	private void selectAllLogs() {
-		if (visibleLogEntries.isEmpty()) {
-			return;
-		}
-		selectedPositions.clear();
-		for (int i = 0; i < visibleLogEntries.size(); i++) {
-			selectedPositions.add(i);
-		}
-		adapter.notifyDataSetChanged();
-		updateSelectionActionMode();
-	}
+    private List<LogEntry> getSelectedEntries() {
+        if (allSelected) return new ArrayList<>(visibleLogEntries);
+        List<LogEntry> entries = new ArrayList<>(selectedPaths.size());
+        for (LogEntry entry : visibleLogEntries) {
+            if (selectedPaths.contains(entry.archivePath)) entries.add(entry);
+        }
+        return entries;
+    }
 
+    private void selectAllLogs() {
+        if (allSelected || visibleLogEntries.isEmpty()) return;
+        selectedPaths.clear();
+        allSelected = true;
+        adapter.notifyDataSetChanged();
+        updateSelectionTitle();
+    }
 
 	private void shareSelectedLogs() {
 		List<LogEntry> entries = getSelectedEntries();
@@ -760,14 +718,13 @@ public class LogViewerActivity extends AppCompatActivity {
 		if (entries == null || entries.isEmpty()) {
 			return;
 		}
-		List<LogEntry> exportEntries = new ArrayList<>(entries);
 		new Thread(() -> {
 			try {
 				File sharedDirectory = new File(getCacheDir(), "shared");
 				ensureDirectory(sharedDirectory);
                 File zipFile = File.createTempFile("sts2-logs-", ".zip", sharedDirectory);
 				try (OutputStream outputStream = new BufferedOutputStream(new FileOutputStream(zipFile))) {
-					writeLogsZip(outputStream, exportEntries);
+					writeLogsZip(outputStream, entries);
 				}
 				Uri uri = FileProvider.getUriForFile(this, BuildConfig.APPLICATION_ID + ".fileprovider", zipFile);
 				runOnUiThread(() -> {
@@ -794,7 +751,7 @@ public class LogViewerActivity extends AppCompatActivity {
 		if (entries.isEmpty()) {
 			return;
 		}
-		pendingExportEntries = new ArrayList<>(entries);
+		pendingExportEntries = entries;
 		try {
 			Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
 			intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -975,7 +932,7 @@ public class LogViewerActivity extends AppCompatActivity {
 				return;
 			}
 			LogViewHolder entryHolder = (LogViewHolder) holder;
-			entryHolder.bind(item.entry, item.entryIndex, selectedPositions.contains(item.entryIndex));
+            entryHolder.bind(item.entry, allSelected || selectedPaths.contains(item.entry.archivePath));
 		}
 
 		@Override
@@ -1014,7 +971,8 @@ public class LogViewerActivity extends AppCompatActivity {
 				if (position != RecyclerView.NO_POSITION) {
 					ListItem item = listItems.get(position);
 					if (item.type == ListItem.TYPE_ENTRY) {
-						onLogClicked(item.entryIndex);
+                        if (isSelecting()) toggleSelection(item.entry);
+                        else openLogDetail(item.entry);
 					}
 				}
 			});
@@ -1024,11 +982,13 @@ public class LogViewerActivity extends AppCompatActivity {
 					return false;
 				}
 				ListItem item = listItems.get(position);
-				return item.type == ListItem.TYPE_ENTRY && onLogLongPressed(item.entryIndex);
+                if (item.type != ListItem.TYPE_ENTRY) return false;
+                toggleSelection(item.entry);
+                return true;
 			});
 		}
 
-		void bind(LogEntry entry, int entryIndex, boolean selected) {
+		void bind(LogEntry entry, boolean selected) {
 			nameText.setText(entry.file.getName());
 			sourceBadgeText.setText(entry.sourceLabel);
 			storageText.setText(entry.storageLabel + " · " + Formatter.formatFileSize(LogViewerActivity.this, entry.size));
@@ -1073,22 +1033,20 @@ public class LogViewerActivity extends AppCompatActivity {
 		static final int TYPE_ENTRY = 2;
 		final int type;
 		final String header;
-		final int entryIndex;
 		final LogEntry entry;
 
-		private ListItem(int type, String header, int entryIndex, LogEntry entry) {
+		private ListItem(int type, String header, LogEntry entry) {
 			this.type = type;
 			this.header = header;
-			this.entryIndex = entryIndex;
 			this.entry = entry;
 		}
 
 		static ListItem header(String value) {
-			return new ListItem(TYPE_HEADER, value, RecyclerView.NO_POSITION, null);
+			return new ListItem(TYPE_HEADER, value, null);
 		}
 
-		static ListItem entry(int index, LogEntry value) {
-			return new ListItem(TYPE_ENTRY, null, index, value);
+		static ListItem entry(LogEntry value) {
+			return new ListItem(TYPE_ENTRY, null, value);
 		}
 	}
 
