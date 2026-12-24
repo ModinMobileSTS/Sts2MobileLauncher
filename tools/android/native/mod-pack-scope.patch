@@ -1,0 +1,186 @@
+diff --git a/core/io/file_access_pack.h b/core/io/file_access_pack.h
+--- a/core/io/file_access_pack.h
++++ b/core/io/file_access_pack.h
+@@ -110,6 +110,10 @@
+ 
+ 	static inline PackedData *singleton = nullptr;
+ 	bool disabled = false;
++#ifdef ANDROID_ENABLED
++	String main_pack;
++	String pack_for_path(const String &p_path) const;
++#endif
+ 
+ 	void _free_packed_dirs(PackedDir *p_dir);
+ 	void _get_file_paths(PackedDir *p_dir, const String &p_parent_dir, HashSet<String> &r_paths) const;
+@@ -120,6 +124,11 @@
+ 	void remove_path(const String &p_path);
+ 	uint8_t *get_file_hash(const String &p_path);
+ 	HashSet<String> get_file_paths() const;
++#ifdef ANDROID_ENABLED
++	void set_main_pack(const String &p_path) { main_pack = p_path; }
++	static int gles_input_owner(const String &p_path);
++	static String resolve_dependency(int64_t p_uid, const String &p_path);
++#endif
+ 
+ 	void set_disabled(bool p_disabled) { disabled = p_disabled; }
+ 	_FORCE_INLINE_ bool is_disabled() const { return disabled; }
+diff --git a/core/io/file_access_pack.cpp b/core/io/file_access_pack.cpp
+--- a/core/io/file_access_pack.cpp
++++ b/core/io/file_access_pack.cpp
+@@ -31,6 +31,9 @@
+ #include "file_access_pack.h"
+ 
+ #include "core/io/file_access_encrypted.h"
++#ifdef ANDROID_ENABLED
++#include "core/io/resource_loader.h"
++#endif
+ #include "core/object/script_language.h"
+ #include "core/os/os.h"
+ #include "core/version.h"
+@@ -153,7 +156,63 @@
+ 	}
+ }
+ 
++#ifdef ANDROID_ENABLED
++String PackedData::pack_for_path(const String &p_path) const {
++	const PackedFile *entry = files.getptr(PathMD5(p_path.simplify_path().trim_prefix("res://").md5_buffer()));
++	return entry && entry->offset != 0 ? entry->pack : String();
++}
++
++// Only the startup scanner uses this classification. Follow the live index
++// (replacement files included); never open, instantiate or retain a resource.
++int PackedData::gles_input_owner(const String &p_path) {
++	const PackedData *packs = get_singleton();
++	if (!packs || packs->disabled || packs->main_pack.is_empty() || !p_path.begins_with("res://")) {
++		return 0;
++	}
++	const String &base = packs->main_pack;
++	const String direct = packs->pack_for_path(p_path);
++	const String remap = packs->pack_for_path(p_path + ".remap");
++	if ((!direct.is_empty() && direct != base) || (!remap.is_empty() && remap != base)) {
++		return 2;
++	}
++	const String target = ResourceLoader::path_remap(p_path);
++	if (!target.begins_with("res://")) {
++		return 0;
++	}
++	const String pack = target == p_path ? direct : packs->pack_for_path(target);
++	return pack.is_empty() ? 0 : (pack == base ? 1 : 2);
++}
++
++// A mod may export a copy of a game material under another path with the
++// original UID. Keep UID-only loads and ordinary renames authoritative. An
++// explicit dependency wins only when its own packed header proves the UID
++// and the new mapping comes from a different pack. No global UID mutation.
++String PackedData::resolve_dependency(int64_t p_uid, const String &p_path) {
++	const String mapped = ResourceUID::get_singleton()->get_id_path(p_uid);
++	const PackedData *packs = get_singleton();
++	if (mapped == p_path || !packs || packs->disabled || !p_path.begins_with("res://") || !mapped.begins_with("res://") ||
++			p_path.contains("..") || p_path.contains_char('\\')) {
++		return mapped;
++	}
++	const String original = packs->pack_for_path(p_path);
++	if (original.is_empty() || !packs->pack_for_path(p_path + ".remap").is_empty()) {
++		return mapped;
++	}
++	String replacement = packs->pack_for_path(mapped + ".remap");
++	if (replacement.is_empty()) {
++		replacement = packs->pack_for_path(mapped);
++	}
++	if (!replacement.is_empty() && replacement != original && ResourceLoader::get_resource_uid(p_path) == p_uid) {
++		return p_path;
++	}
++	return mapped;
++}
++#endif
++
+ void PackedData::clear() {
++#ifdef ANDROID_ENABLED
++	main_pack = String();
++#endif
+ 	files.clear();
+ 	_free_packed_dirs(root);
+ 	root = memnew(PackedDir);
+diff --git a/core/config/project_settings.cpp b/core/config/project_settings.cpp
+--- a/core/config/project_settings.cpp
++++ b/core/config/project_settings.cpp
+@@ -563,6 +563,12 @@
+ 	if (!ok) {
+ 		return false;
+ 	}
++
++#ifdef ANDROID_ENABLED
++	if (p_main_pack) {
++		PackedData::get_singleton()->set_main_pack(p_pack);
++	}
++#endif
+ 
+ 	if (project_loaded) {
+ 		// This pack may have declared new global classes (make sure they are picked up).
+diff --git a/core/core_bind.cpp b/core/core_bind.cpp
+--- a/core/core_bind.cpp
++++ b/core/core_bind.cpp
+@@ -42,6 +42,7 @@
+ #include "core/os/thread_safe.h"
+ #include "core/variant/typed_array.h"
+ #ifdef ANDROID_ENABLED
++#include "core/io/file_access_pack.h"
+ #include "platform/android/sts2_swap_work.h"
+ #ifdef GLES3_ENABLED
+ #include "drivers/gles3/shader_gles3.h"
+@@ -2103,6 +2104,7 @@
+ 	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_loading_budget_usec"), &Sts2SwapWork::loading_budget);
+ #ifdef GLES3_ENABLED
+ 	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_cache_key"), &ShaderGLES3::warmup_key);
++	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_input_owner", "path"), &PackedData::gles_input_owner);
+ 	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_inputs_2d_v2", "path", "load", "scan"), &ShaderGLES3::warmup_inputs);
+ 	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_prepare_2d", "material", "kind", "uses"), &ShaderGLES3::warmup_2d);
+ 	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_stats"), &ShaderGLES3::warmup_stats);
+diff --git a/scene/resources/resource_format_text.cpp b/scene/resources/resource_format_text.cpp
+--- a/scene/resources/resource_format_text.cpp
++++ b/scene/resources/resource_format_text.cpp
+@@ -36,6 +36,7 @@
+ #include "core/object/script_language.h"
+ #include "scene/property_utils.h"
+ #ifdef ANDROID_ENABLED
++#include "core/io/file_access_pack.h"
+ #include "scene/resources/placeholder_textures.h"
+ #endif
+ 
+@@ -572,7 +573,11 @@
+ 			ResourceUID::ID uid = ResourceUID::get_singleton()->text_to_id(uidt);
+ 			if (uid != ResourceUID::INVALID_ID && ResourceUID::get_singleton()->has_id(uid)) {
+ 				// If a UID is found and the path is valid, it will be used, otherwise, it falls back to the path.
++#ifdef ANDROID_ENABLED
++				path = PackedData::resolve_dependency(uid, path);
++#else
+ 				path = ResourceUID::get_singleton()->get_id_path(uid);
++#endif
+ 			} else {
+ #ifdef TOOLS_ENABLED
+ 				// Silence a warning that can happen during the initial filesystem scan due to cache being regenerated.
+diff --git a/core/io/resource_format_binary.cpp b/core/io/resource_format_binary.cpp
+--- a/core/io/resource_format_binary.cpp
++++ b/core/io/resource_format_binary.cpp
+@@ -33,6 +33,9 @@
+ #include "core/config/project_settings.h"
+ #include "core/io/dir_access.h"
+ #include "core/io/file_access_compressed.h"
++#ifdef ANDROID_ENABLED
++#include "core/io/file_access_pack.h"
++#endif
+ #include "core/io/missing_resource.h"
+ #include "core/object/script_language.h"
+ #include "core/version.h"
+@@ -1081,7 +1084,11 @@
+ 			if (!p_keep_uuid_paths && er.uid != ResourceUID::INVALID_ID) {
+ 				if (ResourceUID::get_singleton()->has_id(er.uid)) {
+ 					// If a UID is found and the path is valid, it will be used, otherwise, it falls back to the path.
++#ifdef ANDROID_ENABLED
++					er.path = PackedData::resolve_dependency(er.uid, er.path);
++#else
+ 					er.path = ResourceUID::get_singleton()->get_id_path(er.uid);
++#endif
+ 				} else {
+ #ifdef TOOLS_ENABLED
+ 					// Silence a warning that can happen during the initial filesystem scan due to cache being regenerated.

@@ -1,0 +1,55 @@
+diff --git a/drivers/gles3/shader_gles3.cpp b/drivers/gles3/shader_gles3.cpp
+--- a/drivers/gles3/shader_gles3.cpp
++++ b/drivers/gles3/shader_gles3.cpp
+@@ -926,7 +926,7 @@ String ShaderGLES3::warmup_key() {
+ 	}
+ 	// The three base hashes include the raw vendor, renderer, driver version,
+ 	// built-in GLSL and platform defines. Never use the shortened adapter name.
+-	return "2d-v4:GLSC" + itos(cache_file_version) + ":" + canvas + ":" + particles + ":" + copy;
++	return "2d-v5:GLSC" + itos(cache_file_version) + ":" + canvas + ":" + particles + ":" + copy;
+ }
+ 
+ static bool sts2_collect_misses = false;
+@@ -984,6 +984,7 @@ enum Sts2DrawUse {
+ 	STS2_MESH = 4,
+ 	STS2_INSTANCES = 8,
+ 	STS2_DYNAMIC = 15,
+ 	STS2_PARTICLE_PROCESS = 16,
++	STS2_PRIMITIVE = 32,
+ };
+ 
+@@ -1133,6 +1134,7 @@ String ShaderGLES3::warmup_version(RID p_version, uint64_t p_mask, int p_canvas_uses) {
+ 		if (mask != p_mask && mask != specialization_default_mask) {
+ 			if (particles) return String();
+ 			if (mask == (p_mask | CanvasShaderGLES3::USE_NINEPATCH)) p_canvas_uses = STS2_NINEPATCH;
++			else if (mask == (p_mask | CanvasShaderGLES3::USE_PRIMITIVE)) p_canvas_uses = STS2_PRIMITIVE;
+ 			else if (mask == (p_mask | CanvasShaderGLES3::USE_ATTRIBUTES)) p_canvas_uses = STS2_MESH;
+ 			else if (mask == (p_mask | CanvasShaderGLES3::USE_ATTRIBUTES | CanvasShaderGLES3::USE_INSTANCING)) p_canvas_uses = STS2_INSTANCES;
+ 			else return String();
+@@ -1154,10 +1156,13 @@ String ShaderGLES3::warmup_version(RID p_version, uint64_t p_mask, int p_canvas_uses) {
+ 			break;
+ 		}
+ 	}
+-	uint64_t masks[4] = { p_mask };
++	uint64_t masks[5] = { p_mask };
+ 	int count = 1;
+ 	if (p_canvas_uses & STS2_NINEPATCH) {
+ 		masks[count++] = p_mask | CanvasShaderGLES3::USE_NINEPATCH;
+ 	}
++	if (p_canvas_uses & STS2_PRIMITIVE) {
++		masks[count++] = p_mask | CanvasShaderGLES3::USE_PRIMITIVE;
++	}
+ 	if (p_canvas_uses & STS2_MESH) {
+ 		masks[count++] = p_mask | CanvasShaderGLES3::USE_ATTRIBUTES;
+@@ -1231,7 +1236,10 @@ String ShaderGLES3::warmup_2d(const Variant &p_input, int p_kind, int p_uses) {
+ 				if (!GLES3::Config::get_singleton()->float_texture_supported) {
+ 					base |= CanvasShaderGLES3::USE_RGBA_SHADOWS;
+ 				}
+-				result = ms->shaders.canvas_shader.warmup_version(version, base, p_kind == 3 ? STS2_DYNAMIC : p_uses);
++				// A primitive on the default canvas rewrites the whole cache on first use.
++				// Some drivers reserialize other programs differently, invalidating the
++				// receipt. Cover this command before publication, not on every material.
++				result = ms->shaders.canvas_shader.warmup_version(version, base, p_kind == 3 ? STS2_DYNAMIC | STS2_PRIMITIVE : p_uses);
+ 			}
+ 		} else if (shader && shader->data && shader->mode == RS::SHADER_PARTICLES) {
+ 			auto *data = static_cast<GLES3::ParticlesShaderData *>(shader->data);

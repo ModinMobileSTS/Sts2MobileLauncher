@@ -8,6 +8,7 @@ import time
 
 from .device import Device, DeviceError
 from .launcher import ConfigurationError, Launcher, RUNS, TX, identifier, read_result, restore
+from .mod_load import mod_load_report
 from .recording import Recording, pull_latest
 
 CHECKPOINTS = {goal: goal.replace('-', '_') for goal in
@@ -192,6 +193,9 @@ def finish_capture(device, directory, args, recorder, result, before):
             result['stats'] = recorder.finish()
         finally:
             pull_logs(device, directory, args.profile, before, result.get('pid', ''))
+            report = mod_load_report(directory)
+            write_json(directory / 'mod-load.json', report)
+            result['mod_load'] = report['counts']
 
 
 def trial(device, args, directory: Path, artifacts) -> dict:
@@ -274,6 +278,8 @@ def summarize(directory, results):
                    upgrades=actions.get('smith_completed', 0), reward_selections=selections.count('NCardRewardSelectionScreen'),
                    deck_selections=selections.count('NDeckCardSelectScreen'))
         row.update({key: r['stats'].get(key) for key in fields})
+        for status in ('selected', 'observed', 'degraded', 'unobserved'):
+            row['mods_' + status] = r.get('mod_load', {}).get(status)
         rows.append(row)
     write_json(directory / 'summary.json', {'completed': sum(r['ok'] for r in results), 'runs': rows})
     if rows:

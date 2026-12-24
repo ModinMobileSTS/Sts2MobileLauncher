@@ -273,6 +273,7 @@ STS2Mobile.ModEntry
 
 2. `PlatformPatches` 与 `SavePathPatches` 作为保命 patch 最先独立应用；前者跳过桌面 Steam 初始化，后者重定向当前 launch profile 的存档/设置路径。两组 patch 分别捕获异常，避免后续诊断或 UI patch 在特定 ROM 上失败时导致原版 `steam_api64` 路径重新执行。PC / Steam Cloud 带来的历史记录仍保留原始 `PlatformType.Steam` 元数据；早期本地化保护安装后，`RunHistoryPatches` 只把历史详情 `DisplayRun`、玩家切换 `SelectPlayer` 和玩家图标 `LoadRun` 中的身份查询替换为安全 wrapper：桌面 Steamworks 未初始化或原生库不可用时，本地 ID 回落到 Android/null-platform ID（多人未命中时沿用原版“选择第一个玩家”逻辑），名称回落到 null-platform 已缓存名称或稳定 ID 文本。该补丁不改写历史文件，也不改变 Steam transport、邀请或大厅协议。
 3. BaseLib/RitsuLib/ModelDb/UnlockState 兼容。
+   - 普通 MOD 的 DLL/PCK 文件名与清单只有大小写差异时，优先精确匹配，否则只尝试同目录唯一匹配，不改包内原件。遇同名歧义、符号链接或越界路径时请修正安装内容。`sts2.log` 中的 `[ModLoad]` 分开列出注册、文件和初始化结果。文件载入或入口返回成功不代表所有功能都可用，还需看 MOD 自己的报错。
    - `BaseLibCompatPatches` 只保留对 `BaseLib.Utils.Patching.AsyncMethodCall.Create` 的异步状态机 hook 屏蔽，不再拦截 `BaseLib.Patches.Saves.ExtendedSavePatches.Patch(Harmony)`。BaseLib 在自己的初始化阶段为卡牌、遗物、药水、奖励、玩家与整局存档注册 JSON 扩展字段，保留原有数据格式与恢复流程；注册不能延迟到首次序列化元数据缓存之后。依赖 `CardModifier` 的永久卡牌修改因此可以写入存档；已经丢失的字段不会自动重建，应从仍含记录的备份恢复。这不表示 BaseLib 异步 hooks 已恢复，也不表示所有 MOD 已完成 Android 验证。真实 BaseLib 的跨进程磁盘回归见[离线验证流程](../modding/offline-mod-validation.md#33-baselib-扩展存档原生回归)。legacy worktree 注入同步包含 `BaseLibCompatPatches.cs`，避免诊断包恢复旧屏蔽。
    - 关键时序不变式：MOD 如 YuWanCard/BaseLib 用 `ModelDb.GetEntry` 的 Harmony postfix 给自定义内容 ID 加命名空间前缀（如 `ENCOUNTER.YUWANCARD-KILLER_ELITE`），并按 type **永久缓存**第一次 `GetEntry` 结果。PC 上每个 MOD 的 `PatchAll` 在 `ModManager.Initialize`（`ExecuteVeryEarly`）期间运行，严格早于 `ModelDb.Init`（`ExecuteEssential`），因此 ID 计算时前缀 patch 早已就位。兼容层必须**在 MOD patch 全部应用前，绝不对任何 MOD 模型类型调用 `ModelDb.GetId`/`GetEntry`**，否则会污染前缀缓存并把模型注册到错误 key。
    - `ModelDbInitPatch` 把 `ModelDb.Init` 替换为干净的 two-phase，并分两层处理占位：
@@ -325,6 +326,8 @@ STS2Mobile.ModEntry
    **普通 MOD**：本地 full 兼容包也接受中文路径。当前角色、牌组、遗物、药水、能力和球的声明资源按局保留；敌人视觉、遭遇和已生成背景只参与本房准备。两种模式的漏载学习均只接受通用本体白名单，旧快照中的 MOD 目录条目不再恢复。标准 Spine 使用离体姿势，帧动画使用当前动画的静态首帧；不会为预览实例化 MOD 场景。没有安全声明或时间不足时，资源仍由游戏按需加载。
 
    文字布局、卡牌显示与原生 Spine 可见性优化按补丁冲突分别退避。开启普通 MOD 时不复用出牌条件查询结果，不放宽手牌批处理、充能球和战斗特效对象池的限制。
+
+   更新后的自编 Android 引擎会复用短文本的字形排版结果和系统字体候选，不改变面板刷新间隔和交互。不同资源包复用了同一 UID 时，显式依赖指向另一个包且文件自身声明了该 UID 才优先使用该路径；按 UID 单独加载和正常的同路径替换不变。配套 full 包启动时只对明确来自外部包的输入免做 GLES 私扫，实际绘制仍按需加载。首次战斗可在原有预算内提前编译已安装的战斗回调，不提前运行 MOD 逻辑。
 
    已核对版本在抽牌、出牌和状态变化时减少手牌列表、参战成员和效果查询的临时分配。每次仍按当前顺序重新判断谁在场、哪些牌可见和能否出牌。MOD 包装监听器返回值时不会绕过包装，直接改写相关迭代器时则沿用原逻辑。
 
@@ -392,6 +395,8 @@ STS2Mobile.ModEntry
    性能记录里，`cards.grid_init`、`cards.reward_refresh`、`cards.attach_tree`、`cards.update_visuals` 和 `cards.description` 表示同步工作，文字排版继续看 `engine.text_shape` 和 `engine.label_layout`。`frames.card_selection` 按 `frame_id` / `sample_index` 存首次可见卡面 `first_visible_us` 与可选择 `first_interactive_us`，从选牌界面开始 Ready 到符合条件的绘制前采样计时，后者包含原版防误触时间；不是点击到物理屏幕呈现延迟。未采集不填零。
 
    主菜单和模型就绪后，用一至两个低优先级线程准备首回合、出牌、伤害、常用界面和上次漏掉的代码，包括真实调用的异步辅助方法。CoreCLR 启动/进程累计最多尝试 3072/5500 个不同方法，配套 Mono 为 5000/7000 个。选角和换幕每批最多补 500 个，优先当前牌组与遗物，进房先准备资源再补最多 200 个方法。已核对的 v0.111 及以上单人战斗中，新入手的牌还能优先补最多 32 个方法。不展开所有卡牌、怪物或 MOD，也不模拟出牌。
+
+   CoreCLR 还会在原有配额内准备已加载的 RandomForeseer 预测和 KikiMAIster 统计热点。只提前编译能匹配的方法，不提前执行预测、调用统计回调或修改第三方文件。更换使用不同文件名大小写的入口或额外资源包后，启动器会重新核对学习上下文。
 
    学习只记录启动结束后游戏线程实际发生的编译。CoreCLR 单独保留最多 1024 条，按生成的机器码大小排序（不是编译耗时）；同配置重启时，在上述基础配额之外最多增加 1024 个有效热点和 384 个相关异步辅助方法，避免挤掉首回合和房间预热。Mono 保留最多 2560 条，按编译耗时排序。切换运行时不混用学习结果。关闭学习仍会按内置优先级预热。
 

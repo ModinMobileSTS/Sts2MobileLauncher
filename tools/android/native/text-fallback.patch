@@ -1,0 +1,268 @@
+diff --git a/platform/android/os_android.h b/platform/android/os_android.h
+--- a/platform/android/os_android.h
++++ b/platform/android/os_android.h
+@@ -79,6 +79,18 @@
+ 	mutable List<FontInfo> fonts;
+ 	mutable HashSet<String> font_names;
+ 	mutable bool font_config_loaded = false;
++	mutable Mutex font_config_mutex;
++
++	// Android scores fonts.xml, not the string. Glyph coverage is checked
++	// separately by the text server, including on a cache hit.
++	struct FallbackOrder {
++		String family, locale, script;
++		int weight = 0, stretch = 0;
++		bool italic = false;
++		Vector<String> paths;
++	};
++	mutable FallbackOrder fallback_orders[16];
++	mutable unsigned int fallback_count = 0;
+ 
+ 	GodotJavaWrapper *godot_java = nullptr;
+ 	GodotIOJavaWrapper *godot_io_java = nullptr;
+diff --git a/platform/android/os_android.cpp b/platform/android/os_android.cpp
+--- a/platform/android/os_android.cpp
++++ b/platform/android/os_android.cpp
+@@ -455,6 +455,7 @@
+ }
+ 
+ void OS_Android::_load_system_font_config() const {
++	fallback_count = 0;
+ 	font_aliases.clear();
+ 	fonts.clear();
+ 	font_names.clear();
+@@ -583,6 +584,7 @@
+ }
+ 
+ Vector<String> OS_Android::get_system_fonts() const {
++	MutexLock lock(font_config_mutex);
+ 	if (!font_config_loaded) {
+ 		_load_system_font_config();
+ 	}
+@@ -594,12 +596,22 @@
+ }
+ 
+ Vector<String> OS_Android::get_system_font_path_for_text(const String &p_font_name, const String &p_text, const String &p_locale, const String &p_script, int p_weight, int p_stretch, bool p_italic) const {
++	MutexLock lock(font_config_mutex);
+ 	if (!font_config_loaded) {
+ 		_load_system_font_config();
+ 	}
+ 	String font_name = p_font_name.to_lower();
+ 	if (font_aliases.has(font_name)) {
+ 		font_name = font_aliases[font_name];
++	}
++	const bool reusable = font_config_loaded && font_name.length() <= 128 && p_locale.length() <= 64 && p_script.length() <= 16;
++	if (reusable) {
++		for (unsigned int i = 0; i < MIN(fallback_count, unsigned(std::size(fallback_orders))); i++) {
++			const FallbackOrder &entry = fallback_orders[i];
++			if (entry.weight == p_weight && entry.stretch == p_stretch && entry.italic == p_italic && entry.family == font_name && entry.locale == p_locale && entry.script == p_script) {
++				return entry.paths;
++			}
++		}
+ 	}
+ 	String root = String(getenv("ANDROID_ROOT")).path_join("fonts");
+ 	String lang_prefix = p_locale.split("_")[0];
+@@ -642,10 +654,14 @@
+ 		}
+ 	}
+ 
++	if (reusable) {
++		fallback_orders[fallback_count++ % std::size(fallback_orders)] = { font_name, p_locale, p_script, p_weight, p_stretch, p_italic, ret };
++	}
+ 	return ret;
+ }
+ 
+ String OS_Android::get_system_font_path(const String &p_font_name, int p_weight, int p_stretch, bool p_italic) const {
++	MutexLock lock(font_config_mutex);
+ 	if (!font_config_loaded) {
+ 		_load_system_font_config();
+ 	}
+diff --git a/modules/text_server_adv/text_server_adv.h b/modules/text_server_adv/text_server_adv.h
+--- a/modules/text_server_adv/text_server_adv.h
++++ b/modules/text_server_adv/text_server_adv.h
+@@ -305,6 +305,9 @@
+ 		HashMap<int32_t, FontGlyph> glyph_map;
+ 		HashMap<Vector2i, Vector2> kerning_map;
+ 		hb_font_t *hb_handle = nullptr;
++#ifdef ANDROID_ENABLED
++		uint64_t shape_id = 0;
++#endif
+ 
+ #ifdef MODULE_FREETYPE_ENABLED
+ 		FT_Face face = nullptr;
+@@ -698,6 +701,31 @@
+ 	mutable HashMap<SystemFontKey, SystemFontCache, SystemFontKeyHasher> system_fonts;
+ 	mutable HashMap<String, PackedByteArray> system_font_data;
+ 
++#ifdef ANDROID_ENABLED
++	// Only cache HarfBuzz output, never laid-out paragraphs or control state.
++	// A new FreeType size or face gets a fresh ID even if its address is reused.
++	mutable SafeNumeric<uint64_t> next_shape_id{ 0 };
++	struct ShortRun {
++		uint64_t face = 0;
++		unsigned int serial = 0;
++		hb_language_t language = nullptr;
++		hb_script_t script = HB_SCRIPT_INVALID;
++		hb_direction_t direction = HB_DIRECTION_INVALID;
++		int flags = 0;
++		String text;
++		LocalVector<hb_glyph_info_t> glyphs;
++		LocalVector<hb_glyph_position_t> positions;
++	};
++	ShortRun short_runs[256];
++	// Missing coverage is a property of the font file, not the caller's
++	// weight/size. Only remember complete, successful face scans.
++	struct MissingGlyph {
++		String file;
++		char32_t code = 0;
++	};
++	MissingGlyph missing_glyphs[1024];
++#endif
++
+ 	void _update_chars(ShapedTextDataAdvanced *p_sd) const;
+ 	void _generate_runs(ShapedTextDataAdvanced *p_sd) const;
+ 	void _realign(ShapedTextDataAdvanced *p_sd) const;
+diff --git a/modules/text_server_adv/text_server_adv.cpp b/modules/text_server_adv/text_server_adv.cpp
+--- a/modules/text_server_adv/text_server_adv.cpp
++++ b/modules/text_server_adv/text_server_adv.cpp
+@@ -1493,6 +1493,9 @@
+ 		}
+ 
+ 		fd->hb_handle = hb_ft_font_create(fd->face, nullptr);
++#ifdef ANDROID_ENABLED
++		fd->shape_id = next_shape_id.increment();
++#endif
+ 
+ 		fd->ascent = (fd->face->size->metrics.ascender / 64.0) * fd->scale;
+ 		fd->descent = (-fd->face->size->metrics.descender / 64.0) * fd->scale;
+@@ -5666,6 +5669,12 @@
+ 				}
+ 			}
+ 
++#ifdef ANDROID_ENABLED
++			MissingGlyph &missing = missing_glyphs[hash_murmur3_one_32(p_text[0], E.hash()) % std::size(missing_glyphs)];
++			if (missing.code == p_text[0] && missing.file == E) {
++				continue;
++			}
++#endif
+ 			if (!system_font_data.has(E)) {
+ 				system_font_data[E] = FileAccess::get_file_as_bytes(E);
+ 			}
+@@ -5684,9 +5693,16 @@
+ 			// Select matching style from collection.
+ 			int best_score = 0;
+ 			int best_match = -1;
+-			for (int face_idx = 0; face_idx < _font_get_face_count(sysf.rid); face_idx++) {
++			const int face_count = _font_get_face_count(sysf.rid);
++#ifdef ANDROID_ENABLED
++			bool absent = face_count > 0;
++#endif
++			for (int face_idx = 0; face_idx < face_count; face_idx++) {
+ 				_font_set_face_index(sysf.rid, face_idx);
+ 				if (unlikely(!_font_has_char(sysf.rid, p_text[0]))) {
++#ifdef ANDROID_ENABLED
++					absent = absent && !_get_font_data(sysf.rid)->cache.is_empty();
++#endif
+ 					continue;
+ 				}
+ 				BitField<FontStyle> style = _font_get_style(sysf.rid);
+@@ -5706,6 +5722,11 @@
+ 				}
+ 			}
+ 			if (best_match == -1) {
++#ifdef ANDROID_ENABLED
++				if (absent) {
++					missing = { E, p_text[0] };
++				}
++#endif
+ 				_free_rid(sysf.rid);
+ 				continue;
+ 			} else {
+@@ -5770,7 +5791,7 @@
+ 				system_fonts[key].var.push_back(sysf);
+ 			} else {
+ 				SystemFontCache &sysf_cache = system_fonts[key];
+-				sysf_cache.max_var = _font_get_face_count(sysf.rid);
++				sysf_cache.max_var = face_count;
+ 				sysf_cache.var.push_back(sysf);
+ 			}
+ 			f = sysf.rid;
+@@ -6763,7 +6784,9 @@
+ 	MutexLock lock(fd->mutex);
+ 
+ 	Vector2i fss = _get_size(fd, fs);
+-	hb_font_t *hb_font = _font_get_hb_handle(f, fs);
++	FontForSizeAdvanced *face = nullptr;
++	ERR_FAIL_COND(!_ensure_cache_for_size(fd, fss, face));
++	hb_font_t *hb_font = face->hb_handle;
+ 	double scale = _font_get_scale(f, fs);
+ 	double sp_sp = p_sd->extra_spacing[SPACING_SPACE] + _font_get_spacing(f, SPACING_SPACE);
+ 	double sp_gl = p_sd->extra_spacing[SPACING_GLYPH] + _font_get_spacing(f, SPACING_GLYPH);
+@@ -6794,17 +6817,49 @@
+ 		hb_buffer_set_language(p_sd->hb_buffer, lang);
+ 	}
+ 
+-	hb_buffer_add_utf32(p_sd->hb_buffer, (const uint32_t *)p_sd->text.ptr(), p_sd->text.length(), p_start, p_end - p_start);
+-
+ 	Vector<hb_feature_t> ftrs;
+ 	_add_features(_font_get_opentype_feature_overrides(f), ftrs);
+ 	_add_features(p_sd->spans[p_span].features, ftrs);
+ 
+-	hb_shape(hb_font, p_sd->hb_buffer, ftrs.is_empty() ? nullptr : &ftrs[0], ftrs.size());
+-
+ 	unsigned int glyph_count = 0;
+-	hb_glyph_info_t *glyph_info = hb_buffer_get_glyph_infos(p_sd->hb_buffer, &glyph_count);
+-	hb_glyph_position_t *glyph_pos = hb_buffer_get_glyph_positions(p_sd->hb_buffer, &glyph_count);
++	const hb_glyph_info_t *glyph_info;
++	const hb_glyph_position_t *glyph_pos;
++#ifdef ANDROID_ENABLED
++	// Rebuilt UI rows repeat short strings. Only whole runs have no context
++	// outside the key. Keep BiDi, fallback, metric rounding and wrapping live.
++	ShortRun *entry = nullptr;
++	const hb_language_t language = hb_buffer_get_language(p_sd->hb_buffer);
++	if (face->shape_id && ftrs.is_empty() && p_start == 0 && p_end == p_sd->text.length() && p_end <= 48) {
++		entry = &short_runs[hash_murmur3_one_64(face->shape_id, p_sd->text.hash()) % std::size(short_runs)];
++	}
++	if (entry && entry->face == face->shape_id && entry->serial == hb_font_get_serial(hb_font) && entry->language == language &&
++			entry->script == p_script && entry->direction == p_direction && entry->flags == flags && entry->text == p_sd->text) {
++		glyph_count = entry->glyphs.size();
++		glyph_info = entry->glyphs.ptr();
++		glyph_pos = entry->positions.ptr();
++	} else
++#endif
++	{
++		hb_buffer_add_utf32(p_sd->hb_buffer, (const uint32_t *)p_sd->text.ptr(), p_sd->text.length(), p_start, p_end - p_start);
++		hb_shape(hb_font, p_sd->hb_buffer, ftrs.is_empty() ? nullptr : &ftrs[0], ftrs.size());
++		glyph_info = hb_buffer_get_glyph_infos(p_sd->hb_buffer, &glyph_count);
++		glyph_pos = hb_buffer_get_glyph_positions(p_sd->hb_buffer, &glyph_count);
++#ifdef ANDROID_ENABLED
++		if (entry && glyph_count > 0 && glyph_count <= 64 && hb_buffer_allocation_successful(p_sd->hb_buffer)) {
++			entry->face = face->shape_id;
++			entry->serial = hb_font_get_serial(hb_font);
++			entry->language = language;
++			entry->script = p_script;
++			entry->direction = p_direction;
++			entry->flags = flags;
++			entry->text = p_sd->text;
++			entry->glyphs.resize(glyph_count);
++			entry->positions.resize(glyph_count);
++			memcpy(entry->glyphs.ptr(), glyph_info, glyph_count * sizeof(*glyph_info));
++			memcpy(entry->positions.ptr(), glyph_pos, glyph_count * sizeof(*glyph_pos));
++		}
++#endif
++	}
+ 
+ 	int mod = 0;
+ 	if (fd->antialiasing == FONT_ANTIALIASING_LCD) {
+@@ -8239,6 +8294,11 @@
+ 	}
+ 	system_fonts.clear();
+ 	system_font_data.clear();
++#ifdef ANDROID_ENABLED
++	for (MissingGlyph &missing : missing_glyphs) {
++		missing = {};
++	}
++#endif
+ }
+ 
+ void TextServerAdvanced::_cleanup() {

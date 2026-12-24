@@ -36,6 +36,8 @@ The dual-runtime APK keeps both runtimes offline. The first game launch after in
 
 On CoreCLR, the updated APK supports the single-argument MonoMod calls used by MODs such as RitsuLib. With the matching full compatibility pack, eligible unsigned x64 IL-only MOD DLLs load from private ARM64 copies. Your installed files stay intact. This does not translate native Windows libraries.
 
+With a matching full pack, an entry DLL or PCK whose name differs only in letter case can load without renaming the MOD. Exact names win; ambiguous matches and links are not used. Search `sts2.log` for `[ModLoad]` to distinguish registration, file loading and initialization. A successful initializer does not guarantee every feature of a MOD works.
+
 ## Screenshots
 
 <p align="center">
@@ -110,6 +112,8 @@ With an updated pack, CoreCLR and the paired Mono runtime warm up the first turn
 On supported builds, low-level optimizations also reduce temporary allocations when refreshing the hand and querying combat effects. MODs still see each playability check and can change the roster, card visibility and effect order between queries.
 
 With the updated full pack and supported RitsuLib releases, drawing and playing cards can avoid repeated scans when RitsuLib already has to check all combat effects. No MOD files need to be changed. Disable **Use low-level optimizations** and restart to compare.
+
+Updated source-built Android runtimes reuse repeated short text shaping and font searches without slowing down overlay refreshes. When different packs use the same material UID, a verified explicit dependency can still select its own material. With the matching full pack, GLES startup preparation skips external inputs, not actual MOD rendering. Eligible first-turn MOD callbacks can be compiled in advance without executing them.
 
 On supported solo game versions, low-level optimizations prepare card displays during transitions and on the rewards list, and spread deck selection work across frames. Selection, confirmation, cancellation and rerolls stay with the game.
 

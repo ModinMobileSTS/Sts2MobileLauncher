@@ -11,8 +11,40 @@ import zipfile
 
 from autoplay import parse
 from autoplay_lib.launcher import BOT, ConfigurationError, SANDBOX, TX, bundled_variant, choose_mods, validate_status
+from autoplay_lib.mod_load import mod_load_report
 from autoplay_lib.record_stats import Coverage
 from autoplay_lib.runner import Watchdog, battery_limit, checkpoint_met, completed, summarize
+
+
+class ModLoadReport(unittest.TestCase):
+    def test_registration_does_not_mask_missing_files_or_a_failed_feature(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory)
+            entries = [dict(id=name, enabled=name != 'off') for name in
+                       (BOT, 'off', 'Case', 'Pause', 'Assets', 'Old', 'Broken', 'Late')]
+            (path / 'launcher.json').write_text(json.dumps(dict(mods=entries)))
+            self.assertEqual(mod_load_report(path)['counts']['unobserved'], 6)
+
+            def event(name, degraded=False):
+                return 'I DOTNET [STS2Mobile] [ModLoad] ' + json.dumps({
+                    'id': name, 'registered': True, 'degraded': degraded,
+                    'dll': {'resolution': 'missing' if degraded else 'case_fallback'}})
+
+            (path / 'sts2.log').write_text('\n'.join([
+                event('Old'), 'I Sts2Logcat collector started time=now', event('Case'),
+                'E godot [ERROR] [PAUSE] Unsupported game API; grace was not installed: missing method',
+                event('Pause'), event('Assets', True), event('Broken')[:-4], event('Late'),
+                'I DOTNET [STS2Mobile] DeferredModPatchQueue: failed to replay deferred patch #3 during Late: invalid',
+                event(BOT), event('off'), 'E godot [ERROR] [Other] failed to install a feature']))
+            report = mod_load_report(path)
+            self.assertEqual(report['counts'], dict(selected=6, observed=1, degraded=3, unobserved=2))
+            mods = {row['id']: row for row in report['mods']}
+            self.assertEqual(mods['Case']['status'], 'observed')
+            self.assertEqual(mods['Pause']['error_lines'], {'feature': 4})
+            self.assertEqual(mods['Late']['error_lines'], {'replay': 9})
+            self.assertEqual(mods['Assets']['status'], 'degraded')
+            self.assertEqual(mods['Old']['status'], 'unobserved')
+            self.assertEqual(mods['Broken']['status'], 'unobserved')
 
 
 class ProfileRollback(unittest.TestCase):

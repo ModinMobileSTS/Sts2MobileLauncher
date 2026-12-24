@@ -35,7 +35,7 @@
 ## 3. 预加载、热身、VFX 池与资源生命周期
 
 - **底层优化模式（`PreloadPolicy`）、后台 JIT 与热路径补丁**：
-  - `PreloadPolicy` 按启动选择唯一模式：`android_low_level_optimization_enabled` 与 `android_optimization_{gles,combat_code,vfx,learning}_enabled` 均缺省开，不覆盖旧 `preload_*`；仅旧模式允许旧开关热更新。GLES `2d-v4` 私扫非 debug 场景、材质与独立 shader，不能在失败时退回完整场景解码；额外常驻 VFX 仅限 `WarmAssetPolicy.CombatEffects`，不得经学习列表或通用启动快照重新锁死房间专属资源。主菜单根直接持有背景；不要把整个 `MainMenuSet` 固定。房间收集成功后仅在单人遮罩内周期性 purge，不恢复独占 Dispose。
+  - `PreloadPolicy` 按启动选择唯一模式：`android_low_level_optimization_enabled` 与 `android_optimization_{gles,combat_code,vfx,learning}_enabled` 均缺省开，不覆盖旧 `preload_*`；仅旧模式允许旧开关热更新。GLES `2d-v5` 私扫非 debug 场景、材质与独立 shader，不能在失败时退回完整场景解码；额外常驻 VFX 仅限 `WarmAssetPolicy.CombatEffects`，不得经学习列表或通用启动快照重新锁死房间专属资源。主菜单根直接持有背景；不要把整个 `MainMenuSet` 固定。房间收集成功后仅在单人遮罩内周期性 purge，不恢复独占 Dispose。
   - `FloorParticlePatches` 仅 114/115 的 Android GLES，`NTreasureRoom` 与 `NVfxParticleSystem` 分别核对自有 Ready、场景与 shader 指纹、节点和子资源；宝箱 18 位全关，其他七场景仅缩放位开。预热与发射共用同一检查和三采样器程序；不要给原始 `particles_floor_collision.gdshader` 放开独立扫描、替身或学习通路。`FramePreparation.Tests` 用 `STS2_FRAME_FLOOR_PCK` 指向相应原版 PCK。
   - `preload-gles.json` 仅同一预热指纹、GLES 和学习同时开启时重放。最多 32 条经过校验的 2D 材质键或本体独立着色器，启动完成后才采集；后台仅处理字符串和文件。禁止重放外部源码、资源指针或盲信旧 mask。回归 `CombatHotPath.Tests`、`RoomWarmup.Tests`，真机复查冷启动、重启、换 MOD、开箱及首次战斗。
   - 图鉴分帧不得在创建单个节点或 `AddChild` 中间让帧；取消后仍要收取已接受的 threaded request，禁止发布过期选择。验证快速切换/重开、全锁首屏、滚动筛选、方向导航中途接管、语言和缩放改变、普通 MOD 及性能记录开关。球池与普通 VFX 池分离，只复用已完成原版淡出和退订的视觉；手牌首战仅补池缺口。遮挡时只控制本次暂停的原生 Spine 更新模式，不禁用整棵子树。回归：`CardHotPath.Tests`、`AndroidSettingsMerge.Tests`、`CombatHotPath.Tests`、`FramePreparation.Tests`。
@@ -53,6 +53,8 @@
   - `RitsuHookFilter` 只在首次主菜单、底层优化启用、已知游戏和已激活的 RitsuLib 索引形状下安装。保留 `CanFilterQuery` 的原始拒绝分支；仅游戏线程、在原 `DetourGate` 下确认未完整加载集合非空且全为静态程序集时省去动态扫描。动态或混合待检查、阻断解除、其他线程及外部补丁须走原逻辑；不缓存过滤结果，不改程序集注册、BaseLib 或监听器。用可信解压包及相应原版引用，逐 ABI 独立进程跑 `CombatHotPath.Tests -- --ritsu <compat/基线/STS2-RitsuLib.Runtime.dll> <原版引用目录>`；真机双隔离首战须从游戏日志核实两个前置实际初始化及启用标记，不能只看启动器勾选。
   - 场景 GC 只在成功加载且 `AbstractRoom.Enter` 成功后、单人当前房间且遮罩仍不透明时补判增长。拒绝过期房间和已发生大回收的窗口；沿用 VM 票据，80 ms 是请求收尾的阈值而非暂停上限。不可在 VM 拒绝时补一次同步 Full GC。回归：双形状 `FramePreparation.Tests`（含 `STS2_FRAME_REFERENCE_DLLS`）和 `CardHotPath.Tests`。
   - 战斗代码扩展只能取真实 IL 的直接调用、闭包与原版值类型异步状态机对应的白名单 CoreLib builder；跳过已有 Harmony owner，按实际 handle 去重，不凭 token 合并泛型。学习文件 schema 2 可记录游戏状态机 TypeDef 提示，必须反查声明并重新过补丁过滤；同游戏 MVID 跨上下文只排序，不增加根或重存旧记录。入手提权每型一次最多 32 个。等待按绘制让帧、检查任务实际退出而非队列已空，限启动进度及 `Opaque()` 单人战斗，禁止在游戏线程 Join。
+  - `Engine._sts2_gles_input_owner` 只有明确外包（2）才排除启动私扫和独立 shader 重放，未知（0）、本体（1）、旧引擎仍要求验证，不放行失败。指纹包含必需输入集合和 MOD 上下文。首次战斗观察者仅从实际已装的 prefix/postfix 取 MVID 和方法号，按可用 MOD 白名单和原预算筛选，禁止预执行或为取补丁做全域反射。回归 `CombatHotPath.Tests -- --gles-only`、`RoomWarmup.Tests`、`FirstRunJitProfile.Tests` 及同配置 GLES 真机冷/热启动。
+  - 学习上下文同时计入实际大小写回退文件、附加入口的文件名、长度和时间。`canvas-primitive.patch` 补齐默认画布 `USE_PRIMITIVE`，默认画布须在同键延迟材质之后、发布票据之前准备，不对任意材质批量扩展；重启需见 `GLES precompile cache hit`，只看 `source=0` 不能证明跳过私扫。CoreCLR 另按首击实测的预测和统计类型查本模块声明方法，限启动预算 1/8 和 MOD 预算 1/2，不遍历 DLL、不读外部 token、不执行方法，仍排除已有补丁与初始化器。
 - **普通 MOD 的转场边界**：
   - 只读当前模型、逐模型隔离异常。原版 slug 和硬编码推断不用于 MOD；卡牌只在 `_pool` 已有值时读 `AllPortraitPaths`，不解析 `Pool`。怪物只看声明视觉，严禁读 `MonsterModel.AssetPaths` 构建招式；只用已生成槽位、声明的可能怪物与 `_backgroundAssets`，不生成房间或消耗 RNG。MOD 角色等共享资源随 `Reset` 清掉保留标记，房间资源走原版淘汰。每局计划最多 128 个 MOD 共享类型、本房 64 个，声明路径序列最多 64 项，遵守单人、遮罩和微秒截止时间。
   - 通用路径准入与学习准入分离：安全 Unicode `res://` 允许 `mods/` 和独立包根，拒绝控制字符、反斜杠、穿越、`user/`、`scenes/debug/`；两种模式学习读写均只放行 `WarmAssetPolicy.CanPin` 的通用本体路径。GLES 冷扫只限 `scenes`、`materials`、`shaders`。选角、幕、房间原版集合完成后最多 35 ms，战斗缓存优先段也受转场前 35 ms 限制，补加载只用剩余预算。按实际缓存实例去重，不持有资源，不得把被截断的延迟材质标为完成。
