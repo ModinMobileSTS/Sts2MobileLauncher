@@ -11,6 +11,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.widget.Chronometer;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -22,7 +23,7 @@ final class NativeGameLoadingScreen extends FrameLayout {
 	private final ProgressBar progressBar;
 	private int currentProgress;
 
-	NativeGameLoadingScreen(Context context) {
+	NativeGameLoadingScreen(Context context, String details) {
 		super(context);
 		setBackgroundColor(Color.BLACK);
 		setClickable(true);
@@ -47,7 +48,8 @@ final class NativeGameLoadingScreen extends FrameLayout {
 
 		description = new TextView(context);
 		description.setText(R.string.native_loading_starting);
-		description.setTextColor(Color.WHITE);
+		description.setTextColor(0xFFE0E0E0);
+		description.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
 		description.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
 		description.setGravity(Gravity.CENTER);
 		LinearLayout.LayoutParams descriptionParams = new LinearLayout.LayoutParams(
@@ -64,8 +66,17 @@ final class NativeGameLoadingScreen extends FrameLayout {
 		progressBar.setProgressTintList(white);
 		progressBar.setProgressBackgroundTintList(ColorStateList.valueOf(Color.argb(80, 255, 255, 255)));
 		LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(dp(280), ViewGroup.LayoutParams.WRAP_CONTENT);
-		progressParams.topMargin = dp(24);
+		progressParams.topMargin = dp(16);
 		content.addView(progressBar, progressParams);
+
+		Chronometer elapsed = new Chronometer(context);
+		elapsed.setFormat(details + "  ·  %s");
+		elapsed.setTextColor(0xFFB0B0B0);
+		elapsed.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+		elapsed.setGravity(Gravity.CENTER);
+		elapsed.setPadding(0, dp(8), 0, 0);
+		content.addView(elapsed);
+		elapsed.start();
 
 		FrameLayout.LayoutParams contentParams = new FrameLayout.LayoutParams(
 			ViewGroup.LayoutParams.MATCH_PARENT,

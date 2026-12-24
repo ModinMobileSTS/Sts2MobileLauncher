@@ -190,6 +190,8 @@ Steam Cloud 与 WebDAV 的非强制同步使用逐文件的共同基线：仅本
 
 ## 7. Godot 启动与 runtime 入口
 
+黑底启动画面跟随 Android 语言，支持简体中文、繁体中文和英文。图形环境初始化后，提示会切换到游戏场景初始化；Godot 主循环启动后，画面自动关闭。下方显示本次运行时、所选渲染器和进入该画面后的用时。进度条按启动阶段推进，不代表资源加载百分比。
+
 `GodotApp.getCommandLine()`：
 
 - 添加 renderer/display 参数。

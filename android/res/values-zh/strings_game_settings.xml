@@ -4,6 +4,16 @@
     <string name="game_settings_header">附加设置</string>
     <string name="game_settings_hint">这里的修改会在完全重启游戏后生效。</string>
     <string name="launch_game">启动游戏</string>
+    <string name="native_loading_title">正在启动 STS2</string>
+    <string name="native_loading_starting">正在启动运行环境…</string>
+    <string name="native_loading_verifying">正在校验启动文件…</string>
+    <string name="native_loading_configuring">正在配置运行环境…</string>
+    <string name="native_loading_renderer">正在配置渲染器…</string>
+    <string name="native_loading_audio">正在初始化音频…</string>
+    <string name="native_loading_engine">正在启动游戏引擎…</string>
+    <string name="native_loading_surface">正在初始化 Godot 图形环境…</string>
+    <string name="native_loading_scene">正在初始化游戏场景…</string>
+    <string name="native_loading_ready">准备就绪</string>
     <string name="shortcut_launch_game_short">启动游戏</string>
     <string name="shortcut_launch_game_long">启动游戏</string>
     <string name="shortcut_open_settings_short">附加设置</string>

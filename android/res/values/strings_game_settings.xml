@@ -11,8 +11,8 @@
     <string name="native_loading_renderer">Configuring renderer…</string>
     <string name="native_loading_audio">Initializing audio…</string>
     <string name="native_loading_engine">Starting game engine…</string>
-    <string name="native_loading_surface">Creating render surface…</string>
-    <string name="native_loading_game">Loading game…</string>
+    <string name="native_loading_surface">Initializing Godot graphics…</string>
+    <string name="native_loading_scene">Initializing the game scene…</string>
     <string name="native_loading_ready">Ready</string>
     <string name="shortcut_launch_game_short">Launch Game</string>
     <string name="shortcut_launch_game_long">Launch the game</string>

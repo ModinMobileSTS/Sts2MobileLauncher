@@ -98,6 +98,7 @@ public class GodotApp extends GodotActivity {
 	private GodotInputSourceHost inputSourceHostPlugin;
 	private BionicSteam bionicSteam;
 	private volatile NativeGameLoadingScreen nativeLoadingScreen;
+	private String nativeLoadingDetails;
 	private volatile int nativeLoadingProgress;
 	private volatile int nativeLoadingDescriptionRes = R.string.native_loading_starting;
 	private boolean nativeLoadingScreenDismissed;
@@ -193,7 +194,7 @@ public class GodotApp extends GodotActivity {
 	private void configureGameBeforeGodot(String steamId) {
 		updateNativeLoadingState(25, R.string.native_loading_configuring);
 		AndroidRuntimeEnvironment.configure(this, TAG);
-		AndroidRuntimeEnvironment.loadRuntime(this);
+		String runtime = AndroidRuntimeEnvironment.loadRuntime(this);
 		if (steamId != null) {
 			bionicSteam = new BionicSteam(this);
 			bionicSteam.start(steamId);
@@ -203,6 +204,8 @@ public class GodotApp extends GodotActivity {
 		logGodotAppLaunchSnapshot("onCreate_after_logcat_start");
 		GlesShaderCache.Mode cacheMode = RendererPreference.getShaderCacheMode(this);
 		String renderer = RendererPreference.getSelectedRenderer(this);
+		nativeLoadingDetails = ("coreclr".equals(runtime) ? "CoreCLR" : "Mono") + "  ·  "
+			+ (RendererPreference.RENDERER_VULKAN.equals(renderer) ? "Vulkan" : "OpenGL ES");
 		updateNativeLoadingState(40, R.string.native_loading_renderer);
 		try {
 			GlesShaderCache.apply(getFilesDir(), renderer, cacheMode);
@@ -269,7 +272,7 @@ public class GodotApp extends GodotActivity {
 			Log.w(TAG, "Unable to attach native loading screen: content root is unavailable.");
 			return;
 		}
-		NativeGameLoadingScreen screen = new NativeGameLoadingScreen(this);
+		NativeGameLoadingScreen screen = new NativeGameLoadingScreen(this, nativeLoadingDetails);
 		nativeLoadingScreen = screen;
 		((ViewGroup) content).addView(screen, new ViewGroup.LayoutParams(
 			ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1086,7 +1089,7 @@ public class GodotApp extends GodotActivity {
 	@Override
 	public void onGodotSetupCompleted() {
 		super.onGodotSetupCompleted();
-		updateNativeLoadingState(85, R.string.native_loading_game);
+		updateNativeLoadingState(85, R.string.native_loading_scene);
 	}
 
 	@Override

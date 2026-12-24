@@ -52,6 +52,8 @@ This project is an experimental, unofficial Android port and launcher framework 
 
 The launcher follows Android’s language setting. Traditional Chinese is shared across Taiwan, Hong Kong and Macao; this does not change the language of the imported game.
 
+The [startup screen](doc/runtime/compat-pack-loading-flow.md#7-godot-启动与-runtime-入口) shows the current stage, selected runtime and renderer, and elapsed time. The clock measures time on this screen, not time remaining.
+
 Expand **About → Contributors** to fetch the launcher and compatibility pack contributors from GitHub. Each person appears once, bot accounts are excluded, and tapping a username opens their GitHub profile.
 
 **Export installed MODs:** Expand a MOD card and tap the download icon, or long-press a card, select MODs and tap **Export**. Choose a destination in the system file picker. One MOD produces a ZIP you can import directly. For multiple MODs, extract the outer ZIP first, then import the individual ZIPs. [Which files are included](doc/modding/mod-and-compat-notes.md#mod-export)
