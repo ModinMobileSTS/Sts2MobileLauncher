@@ -51,6 +51,7 @@
 6. **[双运行时](../build/building-and-packaging.md#coreclr)**：`dual` 和 `coreclr` 只用 ARM64 release 和配套兼容包。`coreclr.patch` 接在完整主线补丁之后，`out/dual-godot` 独立验配方；`dual` 还要 `out/mono`。单进程只按 `STS2_MANAGED_RUNTIME` 加载一套 VM，只有 Mono 注册预加载/终结线程钩子，Mono 原生 PAL 别名保留 SONAME 并在 P/Invoke 前预载。两版 TLS JNI 的构造签名和证书校验回调不同，均需保留。共用 `dotnet_bcl`，`dotnet_mono` 只存差异，`mono.files` 定义 Mono 的完整视图。切换前持久失效旧缓存，新增 CoreCLR BCL 在同级 `publish/coreclr`。打包只清理最终 package 任务，保留编译缓存；核对双集合散列、原生库及签名。回归：`LaunchProfileRuntimePersistenceTest`、`LaunchProfileEditorRuntimeUiTest`、`CompatPackBundledDowngradeProtectionTest`、`CompatLaunchReadinessTest`、`AndroidRuntimeEnvironmentTest`、`PerformanceRecordingSettingsTest`、`test-frame-trace.c` 和 `DOTNET_BIN=/path/to/dotnet11 port-mod/tools/test-coreclr-harmony.sh`。Linux 宿主不能代替 Android ARM64 真机。
 
    - Android 原生库目录不属于 Godot 的文件存储作用域。CoreCLR/JIT 必须使用本次安装的 `ApplicationInfo.nativeLibraryDir`，通过系统加载器校验，禁止 `FileAccess::exists()` 预判原生库或从可写 publish 目录加载。初始化失败时 `Main::setup2` 必须在资源加载前返回，JNI 不得推进启动帧或清理尚未创建的主循环。
+   - `CoreClrAndroid` 对锁定的 prerelease.4 保留 `PlatformTriple.TryDisableInlining`、`Compile`、`GetNativeMethodBody` 的 `MethodBase` 单参数重载，转发到真实双参数方法的默认 handle；不要伪造内联保护成功或替换新版后端。用 .NET 11 的 `test-coreclr-harmony.sh` 验证精确反射绑定、先编译再打补丁、JIT 事件和入口地址。
 
 ## 4. APK 打包与本体重导出关键红线
 

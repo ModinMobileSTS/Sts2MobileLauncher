@@ -16,6 +16,27 @@ var os = module.GetMemberReferences().OfType<MethodReference>().Single(m =>
     m.DeclaringType.FullName == "MonoMod.Utils.PlatformDetection" && m.Name == "get_OS");
 const int android = 0x29; // OSKind.Android (Linux + subtype 1)
 
+// Keep the PC MOD reflection/binary contract. Optional parameters still count
+// in metadata; a MethodBase-only lookup cannot bind the runtime-variant API.
+foreach (var name in new[] { "TryDisableInlining", "Compile", "GetNativeMethodBody" })
+{
+    var target = triple.Methods.Single(m => m.Name == name && m.IsPublic && !m.IsStatic
+        && m.Parameters.Count == 2 && m.Parameters[0].ParameterType.FullName == "System.Reflection.MethodBase"
+        && m.Parameters[1].ParameterType.FullName == "System.RuntimeMethodHandle" && m.Parameters[1].IsOptional);
+    var overload = new MethodDefinition(name, MethodAttributes.Public | MethodAttributes.HideBySig, target.ReturnType);
+    overload.Parameters.Add(new ParameterDefinition("method", ParameterAttributes.None, target.Parameters[0].ParameterType));
+    // The zero-initialized handle selects exactly the upstream default variant.
+    overload.Body.InitLocals = true;
+    overload.Body.Variables.Add(new VariableDefinition(target.Parameters[1].ParameterType));
+    var il = overload.Body.GetILProcessor();
+    il.Emit(Ldarg_0);
+    il.Emit(Ldarg_1);
+    il.Emit(Ldloc_0);
+    il.Emit(Call, target);
+    il.Emit(Ret);
+    triple.Methods.Add(overload);
+}
+
 // Preserve the desktop path for exercising this exact assembly in host tests.
 void OnAndroid(MethodDefinition method, params Instruction[] body)
 {

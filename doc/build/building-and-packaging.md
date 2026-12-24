@@ -234,7 +234,9 @@ tools/package/build_importer_apk.sh
 
 日志 `Android CoreCLR: GodotSharp initialized, compat=true` 表示已完成宿主及兼容入口调用，不代表每个 MOD 已通过验证。建议使用相同配置和存档对照首战、选牌、切后台、保存后重进。打开「性能记录」时，`coreclr_samples` 与 `samples` 按行对齐：渲染线程累计 JIT 纳秒、累计编译方法数、进程累计 GC 暂停纳秒、Gen2 次数。只对连续有效样本取差，不把采样区间的累计差当作原生独占阶段；缺行不代表零耗时。Mono 专属代码预热、SGen 参数、暂停事件和终结线程优化不适用。
 
-CoreCLR 会校验程序集的 CPU 类型。对仅含 IL、标记为 x64 的 `sts2.dll` 和 `Steamworks.NET.dll`，只在启动缓存副本中适配 ARM64 标记，不更改导入本体或 MOD；覆盖装回 Mono 时自动重建原始副本。
+CoreCLR 会校验程序集的 CPU 类型。对仅含 IL、标记为 x64 的 `sts2.dll` 和 `Steamworks.NET.dll`，只在启动缓存副本中适配 ARM64 标记；切回 Mono 时自动重建原始副本。
+
+新版 APK 保留 MonoMod 的旧版单参数接口，供 RitsuLib 等 MOD 使用。配套完整兼容包在 CoreCLR 下按需为当前 MOD 目录中符合条件的无签名 x64 纯 IL DLL 生成 ARM64 缓存副本，包括按路径加载的依赖。不会改写安装目录、清单、PCK 或导出内容；更新后无需手动清缓存，Mono 直接使用原件。原生 Windows 库、混合模式、已签名或带预编译机器码的 DLL 不转换。
 
 若启动即退出，请导出实例的 `godot.log` 和启动器 `sts2.log`。按 `nativeLibraryDir`、`libclrjit.so`、`coreclr_initialize rc=`、`GodotSharp initialized` 查找最后成功的阶段。原生库加载失败不需要重新导入游戏，也不需要额外授予文件管理权限。
 
