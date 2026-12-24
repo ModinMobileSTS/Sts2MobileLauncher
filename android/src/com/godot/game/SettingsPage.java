@@ -1,6 +1,7 @@
 package com.godot.game;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -707,6 +708,9 @@ public final class SettingsPage {
 		MaterialCardView card = ExtraSettingsUi.card(context);
 		LinearLayout content = ExtraSettingsUi.cardContent(context, card);
 		content.addView(ExtraSettingsUi.iconTitleRow(context, R.drawable.ic_dashboard_24, R.string.settings_system_title, R.string.settings_system_subtitle, null));
+		MaterialButton storage = ExtraSettingsUi.tonalButton(context, R.string.storage_title, R.drawable.ic_layers_24);
+		storage.setOnClickListener(v -> context.startActivity(new Intent(context, StorageActivity.class)));
+		ExtraSettingsUi.addSmallSpacing(content, storage);
 		addSpinnerRow(content, R.drawable.ic_rocket_launch_24, R.string.launcher_startup_behavior_title, buildLauncherStartupBehaviorLabels(), findStringIndex(LAUNCHER_STARTUP_VALUES, ExtraSettingsPreferences.getLauncherStartupBehavior(context)), position -> ExtraSettingsPreferences.setLauncherStartupBehavior(context, LAUNCHER_STARTUP_VALUES[position]));
 		addSpinnerRow(content, R.drawable.ic_speed_24, R.string.performance_overlay_title, Arrays.asList(
 			context.getString(R.string.performance_overlay_off),
