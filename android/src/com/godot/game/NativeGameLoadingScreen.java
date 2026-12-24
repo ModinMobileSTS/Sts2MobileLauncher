@@ -30,6 +30,8 @@ final class NativeGameLoadingScreen extends FrameLayout {
 		setFocusable(true);
 		setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
 		setOnTouchListener((view, event) -> true);
+		addView(new StartupLogBackground(context),
+			ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
 
 		LinearLayout content = new LinearLayout(context);
 		content.setOrientation(LinearLayout.VERTICAL);

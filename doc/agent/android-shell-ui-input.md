@@ -75,6 +75,7 @@
 
 - 首次向导未完成时重定向回 `GameSettingsActivity`。
 - **GLES Shader 缓存隔离**：`configureGameBeforeGodot()` 在引擎初始化前读取设备级偏好 `sts2_extra_settings.gles_shader_cache_disable_mode`（`off` 默认、`particles`、`all`）；`GlesShaderCache` 仅在选择 OpenGL ES 时隔离对应路径，已有目录 rename 到 `<files>/.sts2-gles-cache/`，关闭或切 Vulkan 先恢复，不能删除玩家手动放置的普通空文件。**禁止**在运行中清缓存或改不可变 payload 的 `override.cfg`。
+- **原生启动画面**：`StartupLogBackground` 仅在挂载期间接收 `Sts2LogcatCollector` 已通过会话和等级检查的实时行，禁止重读文件、另开 logcat 或逐行投递 UI 消息。背景缓存有界，绘制不占用采集锁，退出取消待刷新任务。回归：`StartupLogBackgroundTest`、`Sts2LogcatCollectorTest`。
 - **`getCommandLine()`**：
   - 拼接 renderer/log 参数并固定追加 `--force-steam off`；**禁止**把 `fullscreen_render_size` 转为 `--resolution`（由 full compat 动态 RT 协调器应用）。
   - `log_level`（`off`/`info` 默认/`debug`/`very_debug`）转为 STS2 `-log <LogType> <LogLevel>`（覆盖 Generic/Network/Actions/GameSync/VisualSync）；选择 `off` 时完全禁用 `godot.log` 与 `sts2.log` 且不追加 `-log`。

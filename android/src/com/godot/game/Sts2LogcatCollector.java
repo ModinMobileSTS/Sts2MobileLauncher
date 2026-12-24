@@ -25,6 +25,7 @@ import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Consumer;
 
 public final class Sts2LogcatCollector {
 	private static final String TAG = "Sts2Logcat";
@@ -41,6 +42,7 @@ public final class Sts2LogcatCollector {
 	private static File activeLogsDir;
 	private static String activeLogLevel = ExtraSettingsRepository.LOG_LEVEL_INFO;
 	private static int activeGeneration;
+	private static volatile Consumer<String> loadingScreen;
 	private static OutputStream logOutput;
 	private static File outputFile;
 	private static long outputBytes;
@@ -54,6 +56,15 @@ public final class Sts2LogcatCollector {
 		});
 
 	private Sts2LogcatCollector() {
+	}
+
+	// The UI thread owns the single splash subscription. Never wait for file I/O on attach/detach.
+	static void subscribeLoadingScreen(Consumer<String> listener) {
+		loadingScreen = listener;
+	}
+
+	static void unsubscribeLoadingScreen(Consumer<String> listener) {
+		if (loadingScreen == listener) loadingScreen = null;
 	}
 
 	public static void start(Context context) {
@@ -212,6 +223,8 @@ public final class Sts2LogcatCollector {
 				return;
 			}
 			appendRawLocked(logFile, line);
+			Consumer<String> listener = loadingScreen;
+			if (listener != null) listener.accept(line);
 		}
 	}
 

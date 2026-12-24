@@ -73,6 +73,8 @@ You can **Package latest** while the log list is still scanning. The launcher ch
 2. **Android Compatibility Pack (`port-mod/` submodule):** Acts as a low-level hook (based on Harmony), loaded at the very beginning of the game boot process. It intercepts and fixes various PC-to-Android incompatibilities (e.g., input adaptation, path redirection, PC-specific shader replacement, Mod loader bridging).
 3. **Base Game (Provided by User):** Supplied by the user either by importing the PC version's `SlayTheSpire2.zip` or another supported archive (including RAR/RAR5, 7z, tar/tgz/tbz/txz, gzip, bzip2, xz, zstd, lz4, cab, cpio, ar, and lha), or by legally downloading it via the SteamPipe API after logging into their Steam account within the app.
 
+**Game startup:** Live app logs scroll up behind the loading indicator and fade toward the top. The background stays black when logging is off. A pause in the log does not necessarily mean the game has stalled.
+
 **Settings → System → Manage storage:** Compare game versions, imported and Workshop mods, saves, snapshots and other private files across all profiles. Totals include app cache but not the APK. Tap a category or explore the space map to find large folders and select an item in File Browser. Cleanup offers the Workshop listing cache, old shared copies and preview files; archived logs require a separate opt-in. Use Mods or the version manager to uninstall content safely.
 
 The `tmp` folder under **Other files** holds temporary files shared by the launcher, game runtime and mods. Cleanup leaves it alone because files may still be in use.
