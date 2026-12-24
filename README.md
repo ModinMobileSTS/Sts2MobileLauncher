@@ -75,6 +75,8 @@ You can **Package latest** while the log list is still scanning. The launcher ch
 
 **Settings → System → Manage storage:** Compare game versions, imported and Workshop mods, saves, snapshots and other private files across all profiles. Totals include app cache but not the APK. Tap a category or explore the space map to find large folders and select an item in File Browser. Cleanup offers the Workshop listing cache, old shared copies and preview files; archived logs require a separate opt-in. Use Mods or the version manager to uninstall content safely.
 
+The `tmp` folder under **Other files** holds temporary files shared by the launcher, game runtime and mods. Cleanup leaves it alone because files may still be in use.
+
 **File Browser → Text Editor:** Tap a UTF-8 file (up to 4 MiB) to edit it locally with [Sora Editor](https://github.com/Rosemoe/sora-editor/tree/0.23.7). The editor highlights saves, JSON, YAML, configuration files, markup and common scripts. Tap the syntax label to switch modes or the line/column indicator to jump. Use the scrollable symbol row, undo/redo and find/replace without leaving the file. Wrap and read-only controls are under **More**. Save before opening the file in another app.
 
 **Password-protected ZIPs:** When you pick a game, MOD, compatibility pack, save or full backup locally, the launcher prompts only if the ZIP is encrypted (ZipCrypto or AES). You can retry without picking the file again or cancel without replacing your saves. Passwords are not saved.

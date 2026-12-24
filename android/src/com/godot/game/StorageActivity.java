@@ -126,7 +126,9 @@ public final class StorageActivity extends AppCompatActivity {
 		spinner.setIndeterminate(true);
 		progress.addView(spinner);
 		progress.addView(spacer(this, 16));
-		progress.addView(body(this, cache || logs ? R.string.storage_cleaning : R.string.storage_scanning));
+		TextView message = body(this, cache || logs ? R.string.storage_cleaning : R.string.storage_scanning);
+		message.setGravity(Gravity.CENTER);
+		progress.addView(message);
 		content.addView(progress);
 		Context app = getApplicationContext();
 		worker.execute(() -> {
