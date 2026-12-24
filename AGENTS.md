@@ -19,6 +19,8 @@
   - 新增直接引用资源、改编第三方仓库实现或新增依赖时同步 `THIRD_PARTY_LICENSES.md` 与 `README.md`。
 - **发布流程红线**：启动器“按 release 流程”默认只执行[网盘内测阶段](doc/build/building-and-packaging.md#0-启动器发布先内测再公开)：构建导入版与直装版并上传到两个网盘各自的版本文件夹，每盘只私发一个无提取码文件夹链接（夸克永久、钛盘 `model=2`），此阶段不打 tag、不发 GitHub Release；等用户明确确认内测通过后再用同一导入版发 GitHub Release。网盘目录与 CLI 命令见本地 `.agent/agent-docs/release-process.md`。
 
+- Vulkan 描述符池源码修复位于 `tools/android/godot-patches/`，仅供匹配的定制 Godot 4.5.1 源码显式应用；正常 runtime 同步/兼容包/APK 构建不应用它。保持单次 fresh-pool 重试、成功集合生命周期与线性 reset 边界，失败不吞错；不得把宿主回归或官方源码参考文件当成定制引擎重建/真机视觉验证。应用和测试见 `doc/runtime/vulkan-descriptor-pool-recovery.md`。
+
 ### 编码代理开发节奏
 
 1. **开工先协调**：默认同一工作区可能有多个代理。先查看父仓库和 `port-mod/` 的 HEAD、暂存区及工作区改动，再与并行代理约定各自负责的文件或代码段。遇到重叠先协商由一人整合；发现文件有新改动时，基于最新内容继续，禁止覆盖、回滚或收起他人的改动。

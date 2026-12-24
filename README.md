@@ -223,6 +223,8 @@ tools/android/sync-runtime-from-references.sh
 ```
 The pinned Android FMOD 2.03.06 libraries and `fmod-release.aar` come from Utopia-rise's [prebuilt 6.1.0-4.5.0 addon](https://github.com/utopia-rise/fmod-gdextension/releases/download/6.1.0-4.5.0/addons.zip). See [FMOD Android build inputs](doc/build/building-and-packaging.md#44-fmod-android-构建输入) for the debug/release layout, checksums, and why the APK cannot be used as the reference input.
 
+**Engine-maintainer draft (not enabled in builds):** the [Vulkan descriptor-pool recovery proposal](doc/runtime/vulkan-descriptor-pool-recovery.md) is based on [Godot 4.5.1-stable](https://github.com/godotengine/godot/tree/4.5.1-stable) (MIT). It requires matching custom engine source, review and a native rebuild; runtime sync and APK/compatibility-pack builds do not apply it.
+
 For a **16 KiB** build, [rebuild and select the ARM64 bridge](doc/build/building-and-packaging.md#fmod-16k) using the pinned Godot extension, godot-cpp and [FMOD's 2.03.06 C/C++ headers](https://github.com/fmod/fmod-for-unreal/tree/716995c9b06c664871de311141af8658661ee9b8/FMODStudio/Source/FMODStudio/Public/FMOD). Both FMOD engine libraries stay unchanged. The default upstream bridge still requires 4 KiB compatibility. Workshop links zstd statically in either build.
 
 ### 5. Stage Compatibility Packs (Compat Packs)

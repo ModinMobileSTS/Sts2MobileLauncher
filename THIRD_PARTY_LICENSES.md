@@ -30,6 +30,7 @@
 
 | 组件 | 本仓库位置/用途 | 许可证/注意事项 |
 | --- | --- | --- |
+| Godot Engine Vulkan pool recovery patch | [`tools/android/godot-patches/0001-vulkan-descriptor-pool-retry.patch`](tools/android/godot-patches/0001-vulkan-descriptor-pool-retry.patch)：基于 [Godot 4.5.1-stable](https://github.com/godotengine/godot/tree/4.5.1-stable/drivers/vulkan) 的原生源码差异，仅提供匹配源码的有限换池恢复；不包含完整引擎或运行库。 | MIT；保留上游源码头与随附 [Godot 许可](tools/android/godot-patches/LICENSE.godot.txt)。 |
 | Godot Engine Android template | `android/` Gradle template 结构、`GodotApp.java` 等；构建时同步 Godot Android AAR / GodotSharp / Mono publish runtime 到 gitignored 路径。 | MIT。保留 Godot 文件头；完整 runtime 不入库。 |
 | 性能分支可选原生构建 | `tools/android/native/` 维护对 [Godot 4.5.1](https://github.com/godotengine/godot/tree/4.5.1-stable) 和 [.NET 9.0.7 Mono](https://github.com/dotnet/runtime/tree/v9.0.7) 的补丁，链接 [Godot Swappy](https://github.com/godotengine/godot-swappy/releases/tag/from-source-2025-01-31)。 | Godot / Mono：MIT，Swappy：Apache-2.0。自编 APK 的 `assets/native-licenses/` 带对应源码树的授权、第三方声明；不提交完整源码树或库。原有 BCL、模板及插件的许可仍独立适用。 |
 | Godot.NET.Sdk 4.5.1（仅原生回归） | `port-mod/tests/FramePreparation.Tests` 验证真实 ResourceLoader/节点生命周期；`port-mod/tests/BaseLibExtendedSave.Tests` 验证真实 BaseLib 扩展存档跨进程写入/读回；`port-mod/tests/SpineWarmup.Tests` 验证独立 Spine 预览的真实渲染与生命周期；均配合官方桌面 .NET 引擎，不改变发布 APK 的依赖。 | MIT；<https://github.com/godotengine/godot>。测试引擎下载与生成产物仅保留在 ignored 路径，不提交。 |
