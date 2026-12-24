@@ -1,0 +1,104 @@
+diff --git a/drivers/vulkan/rendering_device_driver_vulkan.h b/drivers/vulkan/rendering_device_driver_vulkan.h
+--- a/drivers/vulkan/rendering_device_driver_vulkan.h
++++ b/drivers/vulkan/rendering_device_driver_vulkan.h
+@@ -31,6 +31,7 @@
+ #pragma once
+ 
+ #include "core/templates/hash_map.h"
++#include "core/templates/hash_set.h"
+ #include "core/templates/paged_allocator.h"
+ #include "drivers/vulkan/rendering_context_driver_vulkan.h"
+ #include "drivers/vulkan/rendering_shader_container_vulkan.h"
+@@ -456,11 +457,13 @@
+ 
+ 	using DescriptorSetPools = RBMap<DescriptorSetPoolKey, HashMap<VkDescriptorPool, uint32_t>>;
+ 	DescriptorSetPools descriptor_set_pools;
++	// Keep a failed pool unavailable until destruction or a successful linear reset.
++	HashSet<VkDescriptorPool> unavailable_descriptor_set_pools;
+ 	uint32_t max_descriptor_sets_per_pool = 0;
+ 
+ 	HashMap<int, DescriptorSetPools> linear_descriptor_set_pools;
+ 	bool linear_descriptor_pools_enabled = true;
+-	VkDescriptorPool _descriptor_set_pool_find_or_create(const DescriptorSetPoolKey &p_key, DescriptorSetPools::Iterator *r_pool_sets_it, int p_linear_pool_index);
++	VkDescriptorPool _descriptor_set_pool_find_or_create(const DescriptorSetPoolKey &p_key, DescriptorSetPools::Iterator *r_pool_sets_it, int p_linear_pool_index, bool p_force_new_pool = false);
+ 	void _descriptor_set_pool_unreference(DescriptorSetPools::Iterator p_pool_sets_it, VkDescriptorPool p_vk_descriptor_pool, int p_linear_pool_index);
+ 
+ 	// Global flag to toggle usage of immutable sampler when creating pipeline layouts.
+diff --git a/drivers/vulkan/rendering_device_driver_vulkan.cpp b/drivers/vulkan/rendering_device_driver_vulkan.cpp
+--- a/drivers/vulkan/rendering_device_driver_vulkan.cpp
++++ b/drivers/vulkan/rendering_device_driver_vulkan.cpp
+@@ -3801,13 +3801,13 @@
+ /*********************/
+ /**** UNIFORM SET ****/
+ /*********************/
+-VkDescriptorPool RenderingDeviceDriverVulkan::_descriptor_set_pool_find_or_create(const DescriptorSetPoolKey &p_key, DescriptorSetPools::Iterator *r_pool_sets_it, int p_linear_pool_index) {
++VkDescriptorPool RenderingDeviceDriverVulkan::_descriptor_set_pool_find_or_create(const DescriptorSetPoolKey &p_key, DescriptorSetPools::Iterator *r_pool_sets_it, int p_linear_pool_index, bool p_force_new_pool) {
+ 	bool linear_pool = p_linear_pool_index >= 0;
+ 	DescriptorSetPools::Iterator pool_sets_it = linear_pool ? linear_descriptor_set_pools[p_linear_pool_index].find(p_key) : descriptor_set_pools.find(p_key);
+ 
+-	if (pool_sets_it) {
++	if (pool_sets_it && !p_force_new_pool) {
+ 		for (KeyValue<VkDescriptorPool, uint32_t> &E : pool_sets_it->value) {
+-			if (E.value < max_descriptor_sets_per_pool) {
++			if (E.value < max_descriptor_sets_per_pool && !unavailable_descriptor_set_pools.has(E.key)) {
+ 				*r_pool_sets_it = pool_sets_it;
+ 				return E.key;
+ 			}
+@@ -3923,6 +3923,7 @@
+ 	HashMap<VkDescriptorPool, uint32_t>::Iterator pool_rcs_it = p_pool_sets_it->value.find(p_vk_descriptor_pool);
+ 	pool_rcs_it->value--;
+ 	if (pool_rcs_it->value == 0) {
++		unavailable_descriptor_set_pools.erase(p_vk_descriptor_pool);
+ 		vkDestroyDescriptorPool(vk_device, p_vk_descriptor_pool, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_DESCRIPTOR_POOL));
+ 		p_pool_sets_it->value.erase(p_vk_descriptor_pool);
+ 		if (p_pool_sets_it->value.is_empty()) {
+@@ -4118,6 +4119,7 @@
+ 	// Need a descriptor pool.
+ 	DescriptorSetPools::Iterator pool_sets_it;
+ 	VkDescriptorPool vk_pool = _descriptor_set_pool_find_or_create(pool_key, &pool_sets_it, p_linear_pool_index);
++	ERR_FAIL_COND_V_MSG(vk_pool == VK_NULL_HANDLE, UniformSetID(), "Cannot create descriptor pool.");
+ 	DEV_ASSERT(vk_pool);
+ 	pool_sets_it->value[vk_pool]++;
+ 
+@@ -4131,6 +4133,23 @@
+ 	VkDescriptorSet vk_descriptor_set = VK_NULL_HANDLE;
+ 
+ 	VkResult res = vkAllocateDescriptorSets(vk_device, &descriptor_set_allocate_info, &vk_descriptor_set);
++	if (res == VK_ERROR_FRAGMENTED_POOL || res == VK_ERROR_OUT_OF_POOL_MEMORY) {
++		// Keep existing sets valid, but do not allocate from this pool again.
++		unavailable_descriptor_set_pools.insert(vk_pool);
++		_descriptor_set_pool_unreference(pool_sets_it, vk_pool, p_linear_pool_index);
++		WARN_PRINT("Vulkan descriptor pool allocation failed with error " + itos(res) + "; retrying once with a fresh pool.");
++
++		// Unreference may erase the bucket; obtain a fresh iterator and pool.
++		vk_pool = _descriptor_set_pool_find_or_create(pool_key, &pool_sets_it, p_linear_pool_index, true);
++		ERR_FAIL_COND_V_MSG(vk_pool == VK_NULL_HANDLE, UniformSetID(), "Cannot create descriptor pool.");
++		pool_sets_it->value[vk_pool]++;
++		descriptor_set_allocate_info.descriptorPool = vk_pool;
++		vk_descriptor_set = VK_NULL_HANDLE;
++		res = vkAllocateDescriptorSets(vk_device, &descriptor_set_allocate_info, &vk_descriptor_set);
++		if (res == VK_ERROR_FRAGMENTED_POOL || res == VK_ERROR_OUT_OF_POOL_MEMORY) {
++			unavailable_descriptor_set_pools.insert(vk_pool);
++		}
++	}
+ 	if (res) {
+ 		_descriptor_set_pool_unreference(pool_sets_it, vk_pool, p_linear_pool_index);
+ 		ERR_FAIL_V_MSG(UniformSetID(), "Cannot allocate descriptor sets, error " + itos(res) + ".");
+@@ -4185,8 +4204,15 @@
+ 		while (curr_pool != pools_to_reset.end()) {
+ 			HashMap<VkDescriptorPool, uint32_t>::Iterator curr_pair = curr_pool->value.begin();
+ 			while (curr_pair != curr_pool->value.end()) {
+-				vkResetDescriptorPool(vk_device, curr_pair->key, 0);
+-				curr_pair->value = 0;
++				VkResult res = vkResetDescriptorPool(vk_device, curr_pair->key, 0);
++				if (res == VK_SUCCESS) {
++					curr_pair->value = 0;
++					unavailable_descriptor_set_pools.erase(curr_pair->key);
++				} else {
++					// A failed reset must not make this pool available again.
++					unavailable_descriptor_set_pools.insert(curr_pair->key);
++					ERR_PRINT("Cannot reset descriptor pool, error " + itos(res) + ".");
++				}
+ 				++curr_pair;
+ 			}
+ 			++curr_pool;

@@ -11,7 +11,8 @@ cd "$root/godot"
 [[ $(git rev-parse HEAD) == f62fdbde15035c5576dad93e586201f4d41ef0cb ]] || {
     echo 'Expected Godot 4.5.1-stable' >&2; exit 1; }
 patches=(godot.patch canvas.patch frame-stages.patch uid.patch material-scan.patch noise-jobs.patch particle-batches.patch tree-trace.patch deferred-release.patch
-         particle-variants.patch shader-trace.patch shader-learning.patch)
+         particle-variants.patch shader-trace.patch shader-learning.patch
+         ../godot-patches/0001-vulkan-descriptor-pool-retry.patch)
 case ${STS2_NATIVE_MODE:-template} in
     dual|coreclr)
         patches+=(coreclr.patch)

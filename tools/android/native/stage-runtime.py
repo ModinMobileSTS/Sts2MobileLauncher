@@ -128,7 +128,8 @@ def stage(out, mode):
     engine = out / ('dual-godot' if has_coreclr else 'godot')
     patches = ['godot.patch', 'canvas.patch', 'frame-stages.patch', 'uid.patch', 'material-scan.patch',
                'noise-jobs.patch', 'particle-batches.patch', 'tree-trace.patch', 'deferred-release.patch',
-               'particle-variants.patch', 'shader-trace.patch', 'shader-learning.patch']
+               'particle-variants.patch', 'shader-trace.patch', 'shader-learning.patch',
+               '../godot-patches/0001-vulkan-descriptor-pool-retry.patch']
     if has_coreclr:
         patches.append('coreclr.patch')
     check_build(engine, {ENGINE}, [*patches, 'apply-series.sh', 'build-godot.sh', 'PatchGodotSwap.java'])
