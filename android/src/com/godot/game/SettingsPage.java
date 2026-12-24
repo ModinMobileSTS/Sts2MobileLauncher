@@ -621,14 +621,12 @@ public final class SettingsPage {
 
 	private void buildInputSettings(LinearLayout root, JSONObject settings) {
 		boolean peripheral = ExtraSettingsRepository.isPeripheralInput(settings);
-		MaterialSwitch mode = addSwitchRow(root, R.drawable.ic_gamepad_24, R.string.peripheral_input_switch,
-			R.string.peripheral_input_hint, peripheral);
 		View presets = buildInputPresetCard(settings);
 		LinearLayout touchOptions = ExtraSettingsUi.vertical(context);
 		addResponsiveCards(root, presets, buildInputDetailsCard(settings, touchOptions));
 		setTouchOptionsEnabled(presets, !peripheral);
 		setTouchOptionsEnabled(touchOptions, !peripheral);
-		bindSwitch(mode, checked -> {
+		addSwitchRow(root, R.drawable.ic_gamepad_24, R.string.peripheral_input_switch, R.string.peripheral_input_hint, peripheral, checked -> {
 			repository.saveSetting(json -> json.put(ExtraSettingsRepository.KEY_INPUT_MODE,
 				checked ? ExtraSettingsRepository.INPUT_MODE_PERIPHERAL : ExtraSettingsRepository.INPUT_MODE_AUTO));
 			setTouchOptionsEnabled(presets, !checked);
