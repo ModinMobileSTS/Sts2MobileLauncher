@@ -1,7 +1,7 @@
 # AGENTS.md
 
 面向编码代理与维护者的**全局总纲与文档路由**（本文件常驻注入，必须保持精简）。
-最后同步：2026-12-23。
+最后同步：2026-12-24。
 
 > **反膨胀硬规则（必守）**：本文件只保留全局红线、架构概览、高频命令与路由表，**严禁**把单个功能的实现细节、UI 像素参数、长段防回退说明或逐项回归清单直接追加到本文件（目标体积保持在 **15 KB 以内**，避免被代理上下文截断）。新增或变更模块级工程不变量、版本备忘与回归入口时，请写入下方路由表对应的 `doc/agent/*.md`；用户可见说明同步到 `README.md` / `doc/`；每次修改流水写入不提交的 `.agent/agent-docs/changelog/`。
 
@@ -10,7 +10,7 @@
 - **工程边界**：本仓库是 **Slay the Spire 2 Android 重构移植/启动器工程**，不是完整游戏源码仓库。**严禁提交**用户游戏 zip、解压后的完整 payload、original/reference DLL、大型 Godot/Mono runtime、keystore、兼容包 Ed25519 私钥、账号 token、商业游戏资源或 `.env` / `local.properties` / `.agent/`。
 - **Gradle 根在 `android/`**：不是传统 Android Studio `app/` 结构；容器系统 Java 可能只是 JRE，执行 Gradle 请用 `tools/android/gradle-with-s2-env.sh`，打包请用 `tools/package/*.sh`，不要裸跑 Gradle。
 - **寻找原版代码与本地参考输入**：统一从根目录 `.env` 与 `local.properties` 读取（模板见 `.env.example` / `local.properties.example`，由 `tools/env/load-local-config.sh` 加载）。
-- **`port-mod/` 是 git submodule**（<https://github.com/ModinMobileSTS/sts2-android-compat>，默认跟踪 `main`）：不要把它当父仓库普通目录混合提交；先在 `port-mod` 内提交，再更新父仓库指针。发行 APK 默认 `release` 模式验签后原样内置固定 tag 的官方 schema 2 full family ZIP（`tools/android/bundled-compat-release.json`，当前 `v0.8.1`）；本地开发/验证未发布改动显式使用 `COMPAT_PACK_BUILD_MODE=matrix`；`legacy` 多分支模式仅用于回退诊断。
+- **`port-mod/` 是 git submodule**（<https://github.com/ModinMobileSTS/sts2-android-compat>，默认跟踪 `main`）：不要把它当父仓库普通目录混合提交；先在 `port-mod` 内提交，再更新父仓库指针。正式发行 APK 使用 `release` 模式验签后原样内置固定 tag 的官方 schema 2 full family ZIP（`tools/android/bundled-compat-release.json`，当前 `v0.8.1`），不得用本地 `matrix` 包替代签名发行包；`legacy` 多分支模式仅用于回退诊断。
 - **`offline-bootstrap/` 是严格独立边界**：不读取 `port-mod/targets`、不接受 `ReferenceFlavor`、不静态引用 `sts2.dll`、不含 `STS2_TARGET_*` 分支；输出 `sts2-android-offline-bootstrap.zip`，仅在没有任何 full compat 包按 SHA/version 命中时作为最低优先级 fallback，未知 API 语义 fail closed。
 - **文档同步与本地 Changelog**：
   - 用户可见/长期说明更新 `README.md` 与 `doc/`；
@@ -22,7 +22,7 @@
 ### 编码代理开发节奏
 
 1. **开工先协调**：默认同一工作区可能有多个代理。先查看父仓库和 `port-mod/` 的 HEAD、暂存区及工作区改动，再与并行代理约定各自负责的文件或代码段。遇到重叠先协商由一人整合；发现文件有新改动时，基于最新内容继续，禁止覆盖、回滚或收起他人的改动。
-2. **按改动验证**：运行相关检查；代码或资源改动默认再运行 `tools/package/build_importer_apk.sh`（纯文档改动或用户明确要求跳过构建时除外）。共用同一工作区时，先协调好顺序，串行执行 runtime 同步、Gradle 测试和 APK 打包。**仅在用户明确要求时才用模拟器验证**，不自动启动或连接已有模拟器。
+2. **按改动验证**：运行相关检查；代码或资源改动默认再打包 APK（纯文档改动或用户明确要求跳过构建时除外）。**除非用户另有要求，每次打包只交付导入版 `./dist/sts2-re-importer.apk`**。按下方命令从 `port-mod/` 当前工作区最新源码编译完整兼容包（`matrix`），同时内置 CoreCLR 和 Mono 双运行时（`dual`）。缺少构建输入时不得退回旧兼容包或单运行时。共用同一工作区时，先协调好顺序，串行执行 runtime 同步、Gradle 测试和 APK 打包。**仅在用户明确要求时才用模拟器验证**，不自动启动或连接已有模拟器。
 3. **完成即本地提交**：每次修改（含纯文档）验证通过后，除非用户明确要求不提交，直接 commit，不等再次确认。提交前核对差异，按文件或变更块只选本次任务的内容，不夹带他人已暂存或未暂存的工作；涉及 `port-mod/` 时先提交子模块，再核对并提交父仓库指针。回复列出提交短哈希和验证结果，未经用户要求不 push。
 
 ## 1. 四层架构速览
@@ -73,12 +73,16 @@ s2_re/
 # 首次初始化本地配置
 cp .env.example .env && cp local.properties.example local.properties
 
-# 构建导入版 / 直装版 APK（默认 release 模式内置官方签名包）
-tools/package/build_importer_apk.sh
-tools/package/build_direct_apk.sh "/path/to/SlayTheSpire2.zip"
+# 默认构建：最新本地兼容包 + 双运行时。在仓库根目录执行；其他工作区按实际位置替换
+# STS2_NATIVE_ROOT（需含 out/dual-godot 和 out/mono，首次准备见 doc/build/building-and-packaging.md#coreclr）。
+STS2_NATIVE_ROOT="$PWD/.agent/dual" COMPAT_PACK_BUILD_MODE=matrix STS2_NATIVE_MODE=dual \
+  IMPORTER_DIST_APK=./dist/sts2-re-importer.apk tools/package/build_importer_apk.sh
 
-# 调试本地未发布的 port-mod 改动（显式 matrix 模式）
-COMPAT_PACK_BUILD_MODE=matrix tools/package/build_importer_apk.sh
+# 仅在用户指定直装版时使用（正式发行另按发布流程）
+STS2_NATIVE_ROOT="$PWD/.agent/dual" COMPAT_PACK_BUILD_MODE=matrix STS2_NATIVE_MODE=dual \
+  tools/package/build_direct_apk.sh "/path/to/SlayTheSpire2.zip"
+
+# 单独构建并暂存最新本地兼容包
 COMPAT_PACK_BUILD_MODE=matrix tools/android/stage-bundled-compat-packs.sh
 
 # Java 编译检查 & Android 单元测试
