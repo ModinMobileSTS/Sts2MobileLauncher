@@ -19,6 +19,20 @@ int main() {
                       U"res://images/ui/b.png", U"res://images/vfx/gradient.png"}) {
         assert(!reduce_texture(path, 2048, 2048));
     }
+    // The same material can be neutral in hand and tinted on hover. Uniform
+    // block padding is not color data; a nearly neutral value is still live.
+    float tint[4] = {1, 1, 1, -1};
+    const auto *rgb = reinterpret_cast<const uint8_t *>(tint);
+    assert(identity_tint(rgb, sizeof(tint)) && !identity_tint(rgb, 12));
+    for (int i = 0; i < 3; ++i) {
+        tint[i] = std::nextafter(1.f, 0.f);
+        assert(!identity_tint(rgb, sizeof(tint)));
+        tint[i] = 0;
+        assert(!identity_tint(rgb, sizeof(tint)));
+        tint[i] = 1;
+        assert(identity_tint(rgb, sizeof(tint)));
+    }
+
     // The first scalar of the same live std140 block is rewritten during a
     // wipe. Neither a stale zero nor a rounded near-zero may hide the next draw.
     uint8_t block[16] = {0};

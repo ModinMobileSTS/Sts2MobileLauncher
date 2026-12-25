@@ -1,0 +1,254 @@
+diff --git a/drivers/gles3/shader_gles3.cpp b/drivers/gles3/shader_gles3.cpp
+--- a/drivers/gles3/shader_gles3.cpp
++++ b/drivers/gles3/shader_gles3.cpp
+@@ -351,6 +351,9 @@
+ 
+ void ShaderGLES3::_get_uniform_locations(Version::Specialization &spec, Version *p_version) {
+ 	glUseProgram(spec.id);
++#ifdef ANDROID_ENABLED
++	spec.canvas_state_valid = false;
++#endif
+ 
+ 	spec.uniform_location.resize(uniform_count);
+ 	for (int i = 0; i < uniform_count; i++) {
+diff --git a/drivers/gles3/shader_gles3.h b/drivers/gles3/shader_gles3.h
+--- a/drivers/gles3/shader_gles3.h
++++ b/drivers/gles3/shader_gles3.h
+@@ -101,6 +101,13 @@
+ 			GLuint frag_id;
+ 			LocalVector<GLint> uniform_location;
+ 			LocalVector<GLint> texture_uniform_locations;
++#ifdef ANDROID_ENABLED
++			// Program state survives switches, but not relinking. These two
++			// canvas uniforms are written exclusively by the batch renderer.
++			uint32_t canvas_flags = 0;
++			uint32_t canvas_specular = 0;
++			bool canvas_state_valid = false;
++#endif
+ 			bool build_queued = false;
+ 			bool ok = false;
+ 			Specialization() {
+@@ -248,6 +255,23 @@
+ public:
+ 	RID version_create();
+ #ifdef ANDROID_ENABLED
++	_FORCE_INLINE_ void set_canvas_state(int p_flags_index, uint32_t p_flags, int p_specular_index, uint32_t p_specular) {
++		// Called only immediately after a successful bind or for the same
++		// consecutive program. Never look up a specialization by a stale GL id.
++		Version::Specialization &program = *current_shader;
++		if (!program.canvas_state_valid || program.canvas_flags != p_flags) {
++			GLint loc = program.uniform_location[p_flags_index];
++			if (loc >= 0) glUniform1ui(loc, p_flags);
++			program.canvas_flags = p_flags;
++		}
++		if (!program.canvas_state_valid || program.canvas_specular != p_specular) {
++			GLint loc = program.uniform_location[p_specular_index];
++			if (loc >= 0) glUniform1ui(loc, p_specular);
++			program.canvas_specular = p_specular;
++		}
++		program.canvas_state_valid = true;
++	}
++
+ 	void version_set_sts2_path(RID p_version, const String &p_path) {
+ 		if (Version *version = version_owner.get_or_null(p_version)) {
+ 			version->sts2_path = p_path;
+diff --git a/drivers/gles3/storage/material_storage.cpp b/drivers/gles3/storage/material_storage.cpp
+--- a/drivers/gles3/storage/material_storage.cpp
++++ b/drivers/gles3/storage/material_storage.cpp
+@@ -2613,6 +2613,7 @@
+ 			code == STS2_PLAIN_CANVAS "blend_add,unshaded;\n" || code == STS2_PLAIN_CANVAS "blend_sub,unshaded;\n";
+ #undef STS2_PLAIN_CANVAS
+ 	sts2_character_transition = false;
++	sts2_hsv = false;
+ #endif
+ 
+ 	uses_screen_texture = false;
+@@ -2692,6 +2693,11 @@
+ 	texture_uniforms = gen_code.texture_uniforms;
+ 
+ #ifdef ANDROID_ENABLED
++	// Only the known three-scalar shader. Check the compiled source, not
++	// the path: mods can override the resource or rewrite its uniforms.
++	sts2_hsv = ubo_size == 16 && ubo_offsets.size() == 3 && ubo_offsets[0] == 0 && ubo_offsets[1] == 4 &&
++			ubo_offsets[2] == 8 && texture_uniforms.is_empty() && code.contains("RGB_to_YIQ") &&
++			code.replace("\r\n", "\n").sha256_text() == "59de0512634e8a5abdb58d0de387b35429bcd0199c0ffe9a4ace334b1b0778cf";
+ 	// RenderingServer.shader_get_code() after preprocessing, not Shader.code
+ 	// as seen by FrameMask. A path or a uniform name alone isn't proof.
+ 	sts2_character_transition = ubo_offsets.size() == 1 && ubo_offsets[0] == 0 && texture_uniforms.size() == 1 &&
+@@ -2701,6 +2707,10 @@
+ }
+ 
+ #ifdef ANDROID_ENABLED
++bool CanvasMaterialData::sts2_identity_tint() const {
++	return shader_data->sts2_hsv && Sts2PowerSaving::identity_tint(ubo_data.ptr(), ubo_data.size());
++}
++
+ bool CanvasMaterialData::sts2_transition_clear() const {
+ 	if (texture_cache.size() != 1 || !Sts2PowerSaving::clear_transition(ubo_data.ptr(), ubo_data.size())) {
+ 		return false;
+@@ -2799,8 +2809,10 @@
+ }
+ 
+ void CanvasMaterialData::bind_uniforms() {
+-	// Bind Material Uniforms
+-	glBindBufferBase(GL_UNIFORM_BUFFER, RasterizerCanvasGLES3::MATERIAL_UNIFORM_LOCATION, uniform_buffer);
++	// No material block in this program: no need to unbind the previous one.
++	if (uniform_buffer) {
++		glBindBufferBase(GL_UNIFORM_BUFFER, RasterizerCanvasGLES3::MATERIAL_UNIFORM_LOCATION, uniform_buffer);
++	}
+ 
+ 	bind_uniforms_generic(texture_cache, shader_data->texture_uniforms, 1, filter_from_uniform_canvas, repeat_from_uniform_canvas); // Start at GL_TEXTURE1 because texture slot 0 is used by the base texture
+ }
+diff --git a/drivers/gles3/storage/material_storage.h b/drivers/gles3/storage/material_storage.h
+--- a/drivers/gles3/storage/material_storage.h
++++ b/drivers/gles3/storage/material_storage.h
+@@ -163,6 +163,7 @@
+ 	bool sts2_plain_alpha = false;
+ #ifdef ANDROID_ENABLED
+ 	bool sts2_character_transition = false;
++	bool sts2_hsv = false;
+ #endif
+ 	bool uses_screen_texture;
+ 	bool uses_screen_texture_mipmaps;
+@@ -188,6 +189,7 @@
+ 	CanvasShaderData *shader_data = nullptr;
+ #ifdef ANDROID_ENABLED
+ 	bool sts2_transition_clear() const;
++	bool sts2_identity_tint() const;
+ #endif
+ 
+ 	virtual void set_render_priority(int p_priority) {}
+diff --git a/drivers/gles3/rasterizer_canvas_gles3.cpp b/drivers/gles3/rasterizer_canvas_gles3.cpp
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -370,6 +370,7 @@
+ 		// geometry for such passes and for multisample or XR targets.
+ 		state.clip_alpha = Sts2PowerSaving::textures.load(std::memory_order_relaxed) &&
+ 				!p_snap_2d_vertices_to_pixel && y_scale > 0 && texture_storage->render_target_get_msaa(p_to_render_target) == RS::VIEWPORT_MSAA_DISABLED;
++		state.plain_canvas = state.clip_alpha && !p_light_list && !p_directional_light_list && p_modulate == Color(1, 1, 1, 1);
+ #endif
+ 
+ 		state_buffer.directional_light_count = directional_light_count;
+@@ -696,13 +697,25 @@
+ 			}
+ 		}
+ 
++		GLES3::CanvasMaterialData *material_data = nullptr;
++		if (material.is_valid() && material != state.canvas_instance_batches[state.current_batch_index].material) {
++			material_data = static_cast<GLES3::CanvasMaterialData *>(material_storage->material_get_data(material, RS::SHADER_CANVAS_ITEM));
++#ifdef ANDROID_ENABLED
++			if (state.plain_canvas && !p_to_backbuffer && !ci->use_canvas_group && !ci->canvas_group && material_data &&
++					material_data->shader_data->valid && material_data->sts2_identity_tint() && ci->commands && !ci->commands->next &&
++					(ci->commands->type == Item::Command::TYPE_NINEPATCH || (ci->commands->type == Item::Command::TYPE_RECT &&
++					!(static_cast<const Item::CommandRect *>(ci->commands)->flags & (CANVAS_RECT_MSDF | CANVAS_RECT_LCD))))) {
++				// Identity is live UBO state, never a property of the RID. Keep
++				// paint order and let the normal texture and UV checks batch it.
++				static unsigned hits = 0;
++				if (hits < 120 && ++hits == 120) print_line("Canvas GLES: 120 neutral tint draws");
++				material = RID();
++				material_data = nullptr;
++			}
++#endif
++		}
+ 		if (material != state.canvas_instance_batches[state.current_batch_index].material) {
+ 			_new_batch(batch_broken);
+-
+-			GLES3::CanvasMaterialData *material_data = nullptr;
+-			if (material.is_valid()) {
+-				material_data = static_cast<GLES3::CanvasMaterialData *>(material_storage->material_get_data(material, RS::SHADER_CANVAS_ITEM));
+-			}
+ 			shader_data_cache = nullptr;
+ 			if (material_data) {
+ 				if (material_data->shader_data->version.is_valid() && material_data->shader_data->valid) {
+@@ -844,12 +857,17 @@
+ 			}
+ 			last_shader_version = shader_version;
+ 		}
++#ifdef ANDROID_ENABLED
++		material_storage->shaders.canvas_shader.set_canvas_state(CanvasShaderGLES3::BATCH_FLAGS, batch.flags,
++				CanvasShaderGLES3::SPECULAR_SHININESS_IN, batch.specular_shininess);
++#else
+ 		if (shader_changed || batch.flags != last_batch->flags) {
+ 			material_storage->shaders.canvas_shader.version_set_uniform(CanvasShaderGLES3::BATCH_FLAGS, batch.flags, shader_version, variant, specialization);
+ 		}
+ 		if (shader_changed || batch.specular_shininess != last_batch->specular_shininess) {
+ 			material_storage->shaders.canvas_shader.version_set_uniform(CanvasShaderGLES3::SPECULAR_SHININESS_IN, batch.specular_shininess, shader_version, variant, specialization);
+ 		}
++#endif
+ #ifdef ANDROID_ENABLED
+ 		if (batch.bar_fill) {
+ 			auto &shader = material_storage->shaders.canvas_shader;
+diff --git a/drivers/gles3/rasterizer_canvas_gles3.h b/drivers/gles3/rasterizer_canvas_gles3.h
+--- a/drivers/gles3/rasterizer_canvas_gles3.h
++++ b/drivers/gles3/rasterizer_canvas_gles3.h
+@@ -372,6 +372,7 @@
+ 		RS::CanvasItemTextureRepeat default_repeat = RS::CANVAS_ITEM_TEXTURE_REPEAT_DEFAULT;
+ #ifdef ANDROID_ENABLED
+ 		bool clip_alpha = false;
++		bool plain_canvas = false;
+ #endif
+ 	} state;
+ 
+diff --git a/scene/main/canvas_item.cpp b/scene/main/canvas_item.cpp
+--- a/scene/main/canvas_item.cpp
++++ b/scene/main/canvas_item.cpp
+@@ -1182,6 +1182,14 @@
+ 
+ void CanvasItem::set_material(const Ref<Material> &p_material) {
+ 	ERR_THREAD_GUARD;
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++	// Spine assigns the same material on every pose. Preserve the setter
++	// for scripts and observers of property_list_changed, even on repeats.
++	if (material == p_material && Sts2PowerSaving::textures.load(std::memory_order_relaxed) &&
++			get_class_name() == SNAME("SpineMesh2D") && !get_script_instance() && !has_connections(SNAME("property_list_changed"))) {
++		return;
++	}
++#endif
+ 	material = p_material;
+ 	RID rid;
+ 	if (material.is_valid()) {
+diff --git a/servers/rendering/renderer_canvas_render.cpp b/servers/rendering/renderer_canvas_render.cpp
+--- a/servers/rendering/renderer_canvas_render.cpp
++++ b/servers/rendering/renderer_canvas_render.cpp
+@@ -30,6 +30,9 @@
+ 
+ #include "renderer_canvas_render.h"
+ #include "servers/rendering/rendering_server_globals.h"
++#ifdef ANDROID_ENABLED
++#include "platform/android/sts2_power_saving.h"
++#endif
+ 
+ RendererCanvasRender *RendererCanvasRender::singleton = nullptr;
+ 
+@@ -127,7 +130,14 @@
+ 		c = c->next;
+ 	}
+ 
++	// A retained Spine draw keeps its RID while both CPU positions and GPU
++	// palette bounds move. Re-read the live mesh AABB on the next cull, even
++	// off-screen. Explicit custom_rect still takes precedence at entry.
++#ifdef ANDROID_ENABLED
++	rect_dirty = commands->type == Item::Command::TYPE_MESH && !commands->next && Sts2PowerSaving::textures.load(std::memory_order_relaxed);
++#else
+ 	rect_dirty = false;
++#endif
+ 	return rect;
+ }
+ 
+diff --git a/platform/android/sts2_power_saving.h b/platform/android/sts2_power_saving.h
+--- a/platform/android/sts2_power_saving.h
++++ b/platform/android/sts2_power_saving.h
+@@ -24,6 +24,13 @@
+ 			path.find(U"gradient") == path.npos && path.find(U"atlas") == path.npos && path.find(U"lookup") == path.npos;
+ }
+ 
++// Read the three live scalars, not the trailing std140 padding.
++inline bool identity_tint(const uint8_t *block, size_t bytes) {
++	if (bytes != 16) return false;
++	constexpr float neutral[3] = { 1.f, 1.f, 1.f };
++	return std::memcmp(block, neutral, sizeof(neutral)) == 0;
++}
++
+ // Only for the audited single-float character transition. Read the live
+ // std140 block, not a previous frame's fade state or the UI's input flag.
+ inline bool clear_transition(const uint8_t *block, size_t bytes) {

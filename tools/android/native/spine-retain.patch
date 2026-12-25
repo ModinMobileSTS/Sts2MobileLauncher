@@ -1,0 +1,191 @@
+diff --git a/spine_godot/SpineSprite.cpp b/spine_godot/SpineSprite.cpp
+--- a/spine_godot/SpineSprite.cpp
++++ b/spine_godot/SpineSprite.cpp
+@@ -204,6 +204,24 @@
+ 	return !has_connections(SpineSpriteStatics::instance().draw_signal) && get_script().get_type() == Variant::NIL;
+ }
+ 
++// Only reuse a command that has been drawn, not merely queued. A different
++// mesh, atlas page, GPU tint or CPU topology requires recording a new one.
++void SpineMesh2D::refresh_draw() {
++	if (!drawn_mesh.is_valid()) return;
++	if (renderer_object && standard_material && drawn_texture == renderer_object->canvas_texture->get_rid()) {
++		if (gpu_slot.active) {
++			const auto &skin = *gpu_slot.binding;
++			// The live bone palette and bounds have already been updated.
++			if (drawn_mesh == skin.mesh->get_rid() && drawn_tint == skin.tint) return;
++		} else if (drawn_mesh == mesh && !indices_changed && vertices.size() == num_vertices) {
++			upload_pose();
++			return;
++		}
++	}
++	drawn_mesh = RID();
++	queue_redraw();
++}
++
+ void SpineMesh2D::_notification(int what) {
+ 	switch (what) {
+ 		case NOTIFICATION_READY: {
+@@ -214,11 +232,12 @@
+ #if VERSION_MAJOR > 3
+ 			// Only sleep after a draw actually cleared the previous attachment.
+ 			// Stay in the process list to notice new listeners while still empty.
+-			if (idle_empty && private_slot()) {
+-				static thread_local bool logged = false;
++			if ((idle_empty || drawn_mesh.is_valid()) && private_slot()) {
++				static thread_local bool logged_empty = false, logged_live = false;
++				bool &logged = idle_empty ? logged_empty : logged_live;
+ 				if (!logged) {
+ 					logged = true;
+-					UtilityFunctions::print("Spine: skipped empty slot redraw");
++					UtilityFunctions::print(idle_empty ? "Spine: skipped empty slot redraw" : "Spine: retained live slot command");
+ 				}
+ 				break;
+ 			}
+@@ -227,18 +246,31 @@
+ 			update();
+ #endif
+ 			break;
+-		case NOTIFICATION_DRAW:
++		case NOTIFICATION_VISIBILITY_CHANGED:
++		case NOTIFICATION_EXIT_TREE:
++			drawn_mesh = RID();
++			idle_empty = false;
++			break;
++		case NOTIFICATION_DRAW: {
+ 			clear_triangles(this);
+-			idle_empty = !renderer_object && Sts2Skinning::shader.is_valid() && private_slot();
+-			if (renderer_object && gpu_slot.active) {
++			drawn_mesh = RID();
++			const bool reuse = Sts2Skinning::shader.is_valid() && private_slot();
++			idle_empty = !renderer_object && reuse;
++			if (!renderer_object) break;
++			if (gpu_slot.active) {
+ 				auto &skin = *gpu_slot.binding;
+ 				RS::get_singleton()->canvas_item_add_mesh(get_canvas_item(), skin.mesh->get_rid(), Transform2D(),
+ 					skin.tint, renderer_object->canvas_texture->get_rid());
+-				break;
+-			}
+-			if (renderer_object)
++			} else {
+ 				add_triangles(this, vertices, uvs, colors, indices, renderer_object);
++			}
++			if (reuse && standard_material && !get_use_parent_material()) {
++				drawn_texture = renderer_object->canvas_texture->get_rid();
++				drawn_mesh = gpu_slot.active ? gpu_slot.binding->mesh->get_rid() : mesh;
++				if (gpu_slot.active) drawn_tint = gpu_slot.binding->tint;
++			}
+ 			break;
++		}
+ 		default:
+ 			break;
+ 	}
+@@ -281,34 +313,34 @@
+ 		// the engine's initial surface conversion rounded differently.
+ 		attributes_changed = true;
+ 	} else {
+-		const Vector2 *xy = vertices.ptr();
+-		uint8_t *dst = vertex_buffer.ptrw() + surface_offsets[RS::ARRAY_VERTEX];
+-		AABB aabb_new(Vector3(xy[0].x, xy[0].y, 0), Vector3());
+-		for (int i = 0; i < num_vertices; ++i) {
+-			aabb_new.expand_to(Vector3(xy[i].x, xy[i].y, 0));
+-			memcpy(dst + i * vertex_stride, xy + i, 2 * sizeof(float));
+-		}
+-		RS::get_singleton()->mesh_surface_update_vertex_region(mesh, 0, 0, vertex_buffer);
+-		if (attributes_changed) {
+-			const Color tint = colors.ptr()[0];
+-			const uint8_t color[4] = {
+-					uint8_t(CLAMP(tint.r * 255.0, 0.0, 255.0)),
+-					uint8_t(CLAMP(tint.g * 255.0, 0.0, 255.0)),
+-					uint8_t(CLAMP(tint.b * 255.0, 0.0, 255.0)),
+-					uint8_t(CLAMP(tint.a * 255.0, 0.0, 255.0))};
+-			const Vector2 *uv = uvs.ptr();
+-			uint8_t *attr = attribute_buffer.ptrw();
+-			for (int i = 0; i < num_vertices; ++i, attr += attribute_stride) {
+-				memcpy(attr + surface_offsets[RS::ARRAY_COLOR], color, 4);
+-				memcpy(attr + surface_offsets[RS::ARRAY_TEX_UV], uv + i, 2 * sizeof(float));
+-			}
+-			RS::get_singleton()->mesh_surface_update_attribute_region(mesh, 0, 0, attribute_buffer);
+-			attributes_changed = false;
+-		}
+-		RS::get_singleton()->mesh_set_custom_aabb(mesh, aabb_new);
+-	}
+-
+-	RenderingServer::get_singleton()->canvas_item_add_mesh(this->get_canvas_item(), mesh, Transform2D(), Color(1, 1, 1, 1), renderer_object->canvas_texture->get_rid());
++		upload_pose();
++	}
++	RenderingServer::get_singleton()->canvas_item_add_mesh(get_canvas_item(), mesh, Transform2D(), Color(1, 1, 1, 1), renderer_object->canvas_texture->get_rid());
++}
++
++void SpineMesh2D::upload_pose() {
++	const Vector2 *xy = vertices.ptr();
++	uint8_t *dst = vertex_buffer.ptrw() + surface_offsets[RS::ARRAY_VERTEX];
++	AABB aabb_new(Vector3(xy[0].x, xy[0].y, 0), Vector3());
++	for (int i = 0; i < num_vertices; ++i) {
++		aabb_new.expand_to(Vector3(xy[i].x, xy[i].y, 0));
++		memcpy(dst + i * vertex_stride, xy + i, 2 * sizeof(float));
++	}
++	RS::get_singleton()->mesh_surface_update_vertex_region(mesh, 0, 0, vertex_buffer);
++	if (attributes_changed) {
++		const Color tint = colors.ptr()[0];
++		const uint8_t color[4] = {uint8_t(CLAMP(tint.r * 255.0, 0.0, 255.0)), uint8_t(CLAMP(tint.g * 255.0, 0.0, 255.0)),
++								  uint8_t(CLAMP(tint.b * 255.0, 0.0, 255.0)), uint8_t(CLAMP(tint.a * 255.0, 0.0, 255.0))};
++		const Vector2 *uv = uvs.ptr();
++		uint8_t *attr = attribute_buffer.ptrw();
++		for (int i = 0; i < num_vertices; ++i, attr += attribute_stride) {
++			memcpy(attr + surface_offsets[RS::ARRAY_COLOR], color, 4);
++			memcpy(attr + surface_offsets[RS::ARRAY_TEX_UV], uv + i, 2 * sizeof(float));
++		}
++		RS::get_singleton()->mesh_surface_update_attribute_region(mesh, 0, 0, attribute_buffer);
++		attributes_changed = false;
++	}
++	RS::get_singleton()->mesh_set_custom_aabb(mesh, aabb_new);
+ }
+ #else
+ void SpineMesh2D::update_mesh(const Vector<Point2> &vertices,
+@@ -938,6 +970,7 @@
+ 				skin.tint = Color(tint.r * color.r, tint.g * color.g, tint.b * color.b, tint.a * color.a);
+ 				mesh_instance->activate((SpineRendererObject *) ((spine::AtlasRegion *) mesh->getRegion())->page->texture);
+ 				mesh_instance->set_light_mask(get_light_mask());
++				mesh_instance->standard_material = true;
+ 				mesh_instance->set_material(skin.material);
+ 				skeleton_clipper->clipEnd(*slot);
+ 				continue;
+@@ -1062,6 +1095,7 @@
+ 			}
+ 
+ 			// Set the custom material, or the default material
++			mesh_instance->standard_material = custom_material.is_null() && !mesh_instance->get_use_parent_material();
+ 			if (custom_material.is_valid()) mesh_instance->set_material(custom_material);
+ 			else
+ 				mesh_instance->set_material(statics.default_materials[slot->getData().getBlendMode()]);
+@@ -1069,6 +1103,11 @@
+ 		skeleton_clipper->clipEnd(*slot);
+ 	}
+ 	skeleton_clipper->clipEnd();
++	// Also cover early exits (hidden bone, empty slot, fully clipped mesh)
++	// and manual poses applied after the child's internal-process callback.
++	if (reuse) {
++		for (int i = 0, n = (int)mesh_instances.size(); i < n; ++i) mesh_instances[i]->refresh_draw();
++	}
+ }
+ 
+ #ifdef SPINE_GODOT_EXTENSION
+diff --git a/spine_godot/SpineSprite.h b/spine_godot/SpineSprite.h
+--- a/spine_godot/SpineSprite.h
++++ b/spine_godot/SpineSprite.h
+@@ -76,8 +76,14 @@
+ 	bool indices_changed;
+ 	bool attributes_changed = true;
+ 	bool idle_empty = false;
++	bool standard_material = false;
++	RID drawn_mesh;
++	RID drawn_texture;
++	Color drawn_tint;
+ 
+ 	bool private_slot() const;
++	void refresh_draw();
++	void upload_pose();
+ 
+ 	void activate(SpineRendererObject *page) {
+ 		renderer_object = page;

@@ -135,7 +135,8 @@ def stage(out, mode):
     patches.extend(['text-fallback.patch', 'mod-pack-scope.patch', 'canvas-primitive.patch', 'material-remap.patch', 'power-saving.patch',
                     'spine-atlas.patch', 'spine-mesh.patch', 'spine-stream-cache.patch', 'card-direct.patch',
                     'alpha-geometry.patch', 'particle-draw.patch', 'canvas-static.patch', 'canvas-replay.patch',
-                    'clear-transition.patch', 'astc-bounds.patch', 'canvas-coverage.patch', 'frame-work.patch'])
+                    'clear-transition.patch', 'astc-bounds.patch', 'canvas-coverage.patch', 'frame-work.patch',
+                    'canvas-idle.patch'])
     check_build(engine, {ENGINE}, [*patches, 'apply-series.sh', 'build-godot.sh', 'PatchGodotSwap.java'])
     root = out.parent
     notices = {
@@ -148,7 +149,7 @@ def stage(out, mode):
         if {f.name for f in spine.glob('*.so')} != {SPINE}:
             raise ValueError('Rebuild the dual Spine extension with tools/android/native/build-spine.sh')
         check_manifest(spine / 'recipe.sha256', HERE, ['build-spine.sh', 'spine-profile.json', 'spine-skinning.patch',
-                                                     'spine-pose.patch', 'spine-empty.patch', 'spine-skinning.h'])
+                                                     'spine-pose.patch', 'spine-empty.patch', 'spine-retain.patch', 'spine-skinning.h'])
         check_manifest(spine / 'SHA256SUMS', spine, [SPINE, 'Spine-Runtimes.txt', 'godot-cpp.txt'])
         notices.update({name: spine / name for name in ('Spine-Runtimes.txt', 'godot-cpp.txt')})
     if has_coreclr:

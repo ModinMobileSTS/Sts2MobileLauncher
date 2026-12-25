@@ -26,7 +26,7 @@ mkdir -p "$work/src/godot-cpp" "$work/src/spine_godot/spine-cpp" "$out" "$root/s
 git -C "$root/spine-runtimes" archive "$spine:spine-godot" SConstruct methods.py spine_godot spine_godot_extension.gdextension | tar -xC "$work/src"
 git -C "$root/spine-runtimes" archive "$spine:spine-cpp/spine-cpp" src include | tar -xC "$work/src/spine_godot/spine-cpp"
 git -C "$root/godot-cpp" archive "$cpp" | tar -xC "$work/src/godot-cpp"
-for change in spine-skinning.patch spine-pose.patch spine-empty.patch; do
+for change in spine-skinning.patch spine-pose.patch spine-empty.patch spine-retain.patch; do
     (cd "$work/src" && patch --batch -p1 --fuzz=0 < "$here/$change")
 done
 cp "$here/spine-skinning.h" "$work/src/spine_godot/"
@@ -49,4 +49,4 @@ fi
 git -C "$root/spine-runtimes" show "$spine:LICENSE" > "$out/Spine-Runtimes.txt"
 git -C "$root/godot-cpp" show "$cpp:LICENSE.md" > "$out/godot-cpp.txt"
 (cd "$out" && sha256sum "$lib" Spine-Runtimes.txt godot-cpp.txt > SHA256SUMS)
-(cd "$here" && sha256sum build-spine.sh spine-profile.json spine-skinning.patch spine-pose.patch spine-empty.patch spine-skinning.h > "$out/recipe.sha256")
+(cd "$here" && sha256sum build-spine.sh spine-profile.json spine-skinning.patch spine-pose.patch spine-empty.patch spine-retain.patch spine-skinning.h > "$out/recipe.sha256")
