@@ -19,6 +19,20 @@ int main() {
                       U"res://images/ui/b.png", U"res://images/vfx/gradient.png"}) {
         assert(!reduce_texture(path, 2048, 2048));
     }
+    // The first scalar of the same live std140 block is rewritten during a
+    // wipe. Neither a stale zero nor a rounded near-zero may hide the next draw.
+    uint8_t block[16] = {0};
+    block[15] = 0xff;
+    assert(clear_transition(block, sizeof(block)));
+    for (float threshold : {0.00001f, 0.5f, 1.0f, -1.0f, NAN}) {
+        std::memcpy(block, &threshold, sizeof(threshold));
+        assert(!clear_transition(block, sizeof(block)));
+    }
+    std::memset(block, 0, sizeof(float));
+    assert(clear_transition(block, sizeof(block)));
+    assert(!clear_transition(block, 4));
+    assert(!clear_transition(nullptr, 0));
+
     // Each four high-refresh samples should smoothly span a single simulation tick.
     // Check the tick boundary too: neither stutter nor an extra advance at 120 Hz.
     for (double speed : {0.0, 0.5, 1.0, 2.0}) {

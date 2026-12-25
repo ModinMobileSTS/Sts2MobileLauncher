@@ -164,6 +164,63 @@ void exercise() {
     }
     draw(solid, false, output);
     assert(std::all_of(output.begin(), output.end(), [](const Pixel &p) { return p[1] == 255 && p[3] == 255; }));
+    // LDR ASTC void-extent blocks. Nonzero RGB under a clear alpha is legal.
+    // A non-constant, HDR or bounded-extent block must never be inferred clear.
+    using Block = std::array<uint8_t, 16>;
+    const Block transparent = {0xfc, 0xfd, 255, 255, 255, 255, 255, 255, 0, 0, 255, 255, 0, 0, 0, 0};
+    bool hardware_astc = false;
+    GLint n = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &n);
+    for (GLint i = 0; i < n; ++i) {
+        const char *ext = reinterpret_cast<const char *>(glGetStringi(GL_EXTENSIONS, i));
+        hardware_astc |= std::strcmp(ext, "GL_KHR_texture_compression_astc_ldr") == 0;
+    }
+    for (int block : {4, 8}) {
+        int cells = side / block;
+        std::vector<Block> encoded(cells * cells, transparent);
+        auto scan = [&] {
+            return Sts2Alpha::measure_astc(encoded.front().data(), encoded.size() * 16, side, side, block);
+        };
+        assert(scan().active() && scan().right == 0);
+        assert(!Sts2Alpha::measure_astc(encoded.front().data(), encoded.size() * 16 - 1, side, side, block).active());
+        for (int byte : {0, 1, 3, 14, 15}) {
+            encoded.back()[byte] ^= byte == 1 ? 2 : 1;
+            const auto edge = scan();
+            assert(edge.active() && edge.bottom == 1 && edge.right == 1 && edge.left > 0.9);
+            encoded.back() = transparent;
+        }
+        const auto partial = Sts2Alpha::measure_astc(encoded.front().data(), encoded.size() * 16, side - 1, side + 2, block);
+        assert(!partial.active()); // requires a further row, not a rounded-down image
+        encoded.resize(cells * (cells + 1), transparent);
+        encoded.back()[14] = 1;
+        const auto tail = Sts2Alpha::measure_astc(encoded.front().data(), encoded.size() * 16, side - 1, side + 2, block);
+        assert(tail.active() && tail.top > 0.98 && tail.bottom == 1 && tail.right == 1);
+        encoded.resize(cells * cells);
+        std::fill(page.begin(), page.end(), Pixel{0, 255, 0, 0});
+        for (int y = 64; y < 160; ++y) {
+            for (int x = 80; x < 144; ++x) {
+                Block &b = encoded[y / block * cells + x / block];
+                b[14] = b[15] = 128;
+                page[y * side + x][3] = 128;
+            }
+        }
+        const auto compressed = scan();
+        assert(compressed.active() && compressed.left == 78.f / side && compressed.bottom == 162.f / side);
+        if (hardware_astc) {
+            const GLenum format = block == 4 ? 0x93b0 : 0x93b7; // GL_COMPRESSED_RGBA_ASTC_{4x4,8x8}_KHR
+            glCompressedTexImage2D(GL_TEXTURE_2D, 0, format, side, side, 0, encoded.size() * 16, encoded.data());
+        } else {
+            upload(); // Compare the same coverage against decoded texels on GLES without ASTC.
+        }
+        glUniform2f(half_texel, texel[0] / 2, texel[1] / 2);
+        Batch cut = full;
+        for (auto &q : cut) compressed.clip(q.src, q.dst, texel);
+        draw(full, false, reference);
+        draw(cut, false, output);
+        assert(reference == output && output[210 * width + 220][1] > 0);
+        assert(area(cut) * 3 < area(full));
+    }
+    std::printf("PASS: ASTC 4x4 and 8x8 transparent block bounds (%s).\n", hardware_astc ? "native ASTC sampling" : "decoded test texels");
     glDeleteBuffers(1, &instances);
     glDeleteTextures(1, &texture);
     glDeleteProgram(program);

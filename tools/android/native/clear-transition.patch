@@ -1,0 +1,146 @@
+diff --git a/platform/android/sts2_power_saving.h b/platform/android/sts2_power_saving.h
+--- a/platform/android/sts2_power_saving.h
++++ b/platform/android/sts2_power_saving.h
+@@ -2,6 +2,7 @@
+ 
+ #include <atomic>
+ #include <cstdint>
++#include <cstring>
+ #include <string_view>
+ 
+ namespace Sts2PowerSaving {
+@@ -23,6 +24,17 @@
+ 			path.find(U"gradient") == path.npos && path.find(U"atlas") == path.npos && path.find(U"lookup") == path.npos;
+ }
+ 
++// Only for the audited single-float character transition. Read the live
++// std140 block, not a previous frame's fade state or the UI's input flag.
++inline bool clear_transition(const uint8_t *block, size_t bytes) {
++	if (bytes != 16) {
++		return false;
++	}
++	float threshold;
++	std::memcpy(&threshold, block, sizeof(threshold));
++	return threshold == 0.0f;
++}
++
+ // A normal CPU particle tick ends at position += velocity * dt. Reconstruct the
+ // previous point from that same velocity; don't interpolate across respawns.
+ inline double position_offset(int fps, double remainder, double speed_scale) {
+diff --git a/drivers/gles3/storage/material_storage.h b/drivers/gles3/storage/material_storage.h
+--- a/drivers/gles3/storage/material_storage.h
++++ b/drivers/gles3/storage/material_storage.h
+@@ -161,6 +161,9 @@
+ 	BlendMode blend_mode;
+ 
+ 	bool sts2_plain_alpha = false;
++#ifdef ANDROID_ENABLED
++	bool sts2_character_transition = false;
++#endif
+ 	bool uses_screen_texture;
+ 	bool uses_screen_texture_mipmaps;
+ 	bool uses_sdf;
+@@ -183,6 +186,9 @@
+ 
+ struct CanvasMaterialData : public MaterialData {
+ 	CanvasShaderData *shader_data = nullptr;
++#ifdef ANDROID_ENABLED
++	bool sts2_transition_clear() const;
++#endif
+ 
+ 	virtual void set_render_priority(int p_priority) {}
+ 	virtual void set_next_pass(RID p_pass) {}
+diff --git a/drivers/gles3/storage/material_storage.cpp b/drivers/gles3/storage/material_storage.cpp
+--- a/drivers/gles3/storage/material_storage.cpp
++++ b/drivers/gles3/storage/material_storage.cpp
+@@ -32,6 +32,9 @@
+ 
+ #include "core/config/project_settings.h"
+ #include "core/version.h"
++#ifdef ANDROID_ENABLED
++#include "platform/android/sts2_power_saving.h"
++#endif
+ 
+ #include "config.h"
+ #include "material_storage.h"
+@@ -2609,6 +2612,7 @@
+ 			code == STS2_PLAIN_CANVAS "blend_sub;\n" || code == STS2_PLAIN_CANVAS "blend_mix,unshaded;\n" ||
+ 			code == STS2_PLAIN_CANVAS "blend_add,unshaded;\n" || code == STS2_PLAIN_CANVAS "blend_sub,unshaded;\n";
+ #undef STS2_PLAIN_CANVAS
++	sts2_character_transition = false;
+ #endif
+ 
+ 	uses_screen_texture = false;
+@@ -2687,8 +2691,48 @@
+ 	ubo_offsets = gen_code.uniform_offsets;
+ 	texture_uniforms = gen_code.texture_uniforms;
+ 
++#ifdef ANDROID_ENABLED
++	// RenderingServer.shader_get_code() after preprocessing, not Shader.code
++	// as seen by FrameMask. A path or a uniform name alone isn't proof.
++	sts2_character_transition = ubo_offsets.size() == 1 && ubo_offsets[0] == 0 && texture_uniforms.size() == 1 &&
++			code.contains("transitionTex") && code.replace("\r\n", "\n").sha256_text() == "f08e2555ce65abcc3a1dd3a32ce30981146271a47b85f4e17902148178ea8120";
++#endif
+ 	valid = true;
+ }
++
++#ifdef ANDROID_ENABLED
++bool CanvasMaterialData::sts2_transition_clear() const {
++	if (texture_cache.size() != 1 || !Sts2PowerSaving::clear_transition(ubo_data.ptr(), ubo_data.size())) {
++		return false;
++	}
++	// At zero the edge lies outside [0,1]. A floating-point texture could
++	// exceed it. Resolve live proxies, and never suppress render-target use.
++	const Texture *tex = TextureStorage::get_singleton()->get_texture(texture_cache[0]);
++	if (!tex || !tex->active || tex->target != GL_TEXTURE_2D || tex->is_render_target || tex->render_target ||
++			tex->is_from_native_handle || tex->redraw_if_visible) {
++		return false;
++	}
++	switch (tex->format) {
++		case Image::FORMAT_L8:
++		case Image::FORMAT_LA8:
++		case Image::FORMAT_R8:
++		case Image::FORMAT_RG8:
++		case Image::FORMAT_RGB8:
++		case Image::FORMAT_RGBA8:
++		case Image::FORMAT_DXT1:
++		case Image::FORMAT_DXT3:
++		case Image::FORMAT_DXT5:
++		case Image::FORMAT_BPTC_RGBA:
++		case Image::FORMAT_ETC2_RGB8:
++		case Image::FORMAT_ETC2_RGBA8:
++		case Image::FORMAT_ASTC_4x4:
++		case Image::FORMAT_ASTC_8x8:
++			return true;
++		default:
++			return false;
++	}
++}
++#endif
+ 
+ bool CanvasShaderData::is_animated() const {
+ 	return false;
+diff --git a/drivers/gles3/rasterizer_canvas_gles3.cpp b/drivers/gles3/rasterizer_canvas_gles3.cpp
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -772,6 +772,20 @@
+ 		RID shader_version = data.canvas_shader_default_version;
+ 
+ 		if (material_data && material_data->shader_data->version.is_valid() && material_data->shader_data->valid) {
++#ifdef ANDROID_ENABLED
++			// Skip just the transparent ColorRect batch. Children (including
++			// actual room fades) retain their own batches, order and clips.
++			if (state.reduce_spine && material_data->shader_data->sts2_character_transition && !p_to_backbuffer &&
++					batch.command_type == Item::Command::TYPE_RECT && batch.tex.is_null() &&
++					batch.blend_mode == GLES3::CanvasShaderData::BLEND_MODE_MIX &&
++					(batch.specialization & CanvasShaderGLES3::DISABLE_LIGHTING) && material_data->sts2_transition_clear()) {
++				static unsigned skipped = 0;
++				if (skipped < 120 && ++skipped == 120) {
++					print_line("Canvas GLES: skipped 120 transparent character transition batches");
++				}
++				continue;
++			}
++#endif
+ 			// Samplers may alias a canvas texture and change its filter/repeat.
+ 			// Only elide a repeated material binding when it is UBO-only.
+ 			if (!material_data->shader_data->texture_uniforms.is_empty()) {

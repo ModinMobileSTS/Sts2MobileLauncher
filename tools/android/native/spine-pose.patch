@@ -1,0 +1,193 @@
+diff --git a/spine_godot/SpineSprite.h b/spine_godot/SpineSprite.h
+--- a/spine_godot/SpineSprite.h
++++ b/spine_godot/SpineSprite.h
+@@ -74,6 +74,7 @@
+ 
+ 	Sts2Skinning::Slot gpu_slot;
+ 	bool indices_changed;
++	bool attributes_changed = true;
+ 
+ #if VERSION_MAJOR > 3
+ 	RID mesh;
+@@ -173,6 +174,7 @@
+ 	Ref<Material> multiply_material;
+ 	Ref<Material> screen_material;
+ 	spine::SkeletonClipping *skeleton_clipper;
++	spine::Vector<float> pose_vertices;
+ 	bool modified_bones;
+ 
+ 	static void _bind_methods();
+diff --git a/spine_godot/SpineSprite.cpp b/spine_godot/SpineSprite.cpp
+--- a/spine_godot/SpineSprite.cpp
++++ b/spine_godot/SpineSprite.cpp
+@@ -261,32 +261,34 @@
+ 		num_vertices = vertices.size();
+ 		num_indices = indices.size();
+ 		indices_changed = false;
++		// First refresh uses the extension's dynamic RGBA8 packing, even if
++		// the engine's initial surface conversion rounded differently.
++		attributes_changed = true;
+ 	} else {
+-		AABB aabb_new;
+-		uint8_t color[4] = {
+-				uint8_t(CLAMP(colors[0].r * 255.0, 0.0, 255.0)),
+-				uint8_t(CLAMP(colors[0].g * 255.0, 0.0, 255.0)),
+-				uint8_t(CLAMP(colors[0].b * 255.0, 0.0, 255.0)),
+-				uint8_t(CLAMP(colors[0].a * 255.0, 0.0, 255.0))};
+-
+-		uint8_t *vertex_write_buffer = vertex_buffer.ptrw();
+-		uint8_t *attribute_write_buffer = attribute_buffer.ptrw();
+-		for (int i = 0; i < vertices.size(); i++) {
+-			Vector2 vertex(vertices[i]);
+-			if (i == 0) {
+-				aabb_new.position = Vector3(vertex.x, vertex.y, 0);
+-				aabb_new.size = Vector3();
+-			} else {
+-				aabb_new.expand_to(Vector3(vertex.x, vertex.y, 0));
+-			}
+-
+-			float uv[2] = {(float) uvs[i].x, (float) uvs[i].y};
+-			memcpy(&vertex_write_buffer[i * vertex_stride + surface_offsets[RS::ARRAY_VERTEX]], &vertex, sizeof(float) * 2);
+-			memcpy(&attribute_write_buffer[i * attribute_stride + surface_offsets[RS::ARRAY_COLOR]], color, 4);
+-			memcpy(&attribute_write_buffer[i * attribute_stride + surface_offsets[RS::ARRAY_TEX_UV]], uv, 8);
++		const Vector2 *xy = vertices.ptr();
++		uint8_t *dst = vertex_buffer.ptrw() + surface_offsets[RS::ARRAY_VERTEX];
++		AABB aabb_new(Vector3(xy[0].x, xy[0].y, 0), Vector3());
++		for (int i = 0; i < num_vertices; ++i) {
++			aabb_new.expand_to(Vector3(xy[i].x, xy[i].y, 0));
++			memcpy(dst + i * vertex_stride, xy + i, 2 * sizeof(float));
+ 		}
+ 		RS::get_singleton()->mesh_surface_update_vertex_region(mesh, 0, 0, vertex_buffer);
+-		RS::get_singleton()->mesh_surface_update_attribute_region(mesh, 0, 0, attribute_buffer);
++		if (attributes_changed) {
++			const Color tint = colors.ptr()[0];
++			const uint8_t color[4] = {
++					uint8_t(CLAMP(tint.r * 255.0, 0.0, 255.0)),
++					uint8_t(CLAMP(tint.g * 255.0, 0.0, 255.0)),
++					uint8_t(CLAMP(tint.b * 255.0, 0.0, 255.0)),
++					uint8_t(CLAMP(tint.a * 255.0, 0.0, 255.0))};
++			const Vector2 *uv = uvs.ptr();
++			uint8_t *attr = attribute_buffer.ptrw();
++			for (int i = 0; i < num_vertices; ++i, attr += attribute_stride) {
++				memcpy(attr + surface_offsets[RS::ARRAY_COLOR], color, 4);
++				memcpy(attr + surface_offsets[RS::ARRAY_TEX_UV], uv + i, 2 * sizeof(float));
++			}
++			RS::get_singleton()->mesh_surface_update_attribute_region(mesh, 0, 0, attribute_buffer);
++			attributes_changed = false;
++		}
+ 		RS::get_singleton()->mesh_set_custom_aabb(mesh, aabb_new);
+ 	}
+ 
+@@ -636,24 +638,35 @@
+ 		slot_nodes[i].setSize(0, nullptr);
+ 	}
+ 
++	// Most children are the private meshes, in order even with interleaved
++	// slot nodes. Check identity, not indices alone: mods may reorder children.
++	bool has_slots = false;
++	int mesh = 0;
++	for (int i = 0, n = get_child_count(); i < n; i++) {
++		auto child = get_child(i);
++		if (mesh < mesh_instances.size() && child == mesh_instances[mesh]) {
++			mesh_instances[mesh++]->set_draw_behind_parent(true);
++			continue;
++		}
++		auto item = cast_to<Node2D>(child);
++		if (!item) continue;
++		item->set_draw_behind_parent(true);
++		auto slot_node = Object::cast_to<SpineSlotNode>(item);
++		if (!slot_node) continue;
++		const int slot = slot_node->get_slot_index();
++		if (slot < 0 || slot >= (int) slot_nodes.size()) continue;
++		slot_nodes[slot].add(slot_node);
++		has_slots = true;
++	}
++	if (!has_slots) return;
++
++	// Keep the draw-order snapshot across move_child callbacks.
+ 	auto draw_order = skeleton->get_spine_object()->getDrawOrder();
+-	for (int i = 0; i < get_child_count(); i++) {
+-		auto child = cast_to<Node2D>(get_child(i));
+-		if (!child) continue;
+-		// Needed so that debug drawables are rendered in front of attachments and other nodes under the sprite.
+-		child->set_draw_behind_parent(true);
+-		auto slot_node = Object::cast_to<SpineSlotNode>(get_child(i));
+-		if (!slot_node) continue;
+-		if (slot_node->get_slot_index() == -1 || slot_node->get_slot_index() >= (int) draw_order.size()) {
+-			continue;
+-		}
+-		slot_nodes[slot_node->get_slot_index()].add(slot_node);
+-	}
+-
+ 	for (int i = 0; i < (int) draw_order.size(); i++) {
+ 		int slot_index = draw_order[i]->getData().getIndex();
++		spine::Vector<SpineSlotNode *> &nodes = slot_nodes[slot_index];
++		if (!nodes.size()) continue;
+ 		int mesh_index = mesh_instances[i]->get_index();
+-		spine::Vector<SpineSlotNode *> &nodes = slot_nodes[slot_index];
+ 		for (int j = 0; j < (int) nodes.size(); j++) {
+ 			auto node = nodes[j];
+ 			move_child(node, mesh_index + 1);
+@@ -854,7 +867,8 @@
+ }
+ 
+ void SpineSprite::update_meshes(Ref<SpineSkeleton> skeleton_ref) {
+-	auto statics = SpineSpriteStatics::instance();
++	auto &statics = SpineSpriteStatics::instance();
++	const bool reuse = Sts2Skinning::shader.is_valid();
+ 	spine::Skeleton *skeleton = skeleton_ref->get_spine_object();
+ 	for (int i = 0, n = (int) skeleton->getSlots().size(); i < n; ++i) {
+ 		spine::Slot *slot = skeleton->getDrawOrder()[i];
+@@ -876,7 +890,7 @@
+ 		spine::Color slot_color = slot->getColor();
+ 		spine::Color tint(skeleton_color.r * slot_color.r, skeleton_color.g * slot_color.g, skeleton_color.b * slot_color.b, skeleton_color.a * slot_color.a);
+ 		SpineRendererObject *renderer_object;
+-		spine::Vector<float> *vertices = &statics.scratch_vertices;
++		spine::Vector<float> *vertices = &pose_vertices;
+ 		spine::Vector<float> *uvs;
+ 		spine::Vector<unsigned short> *indices;
+ 
+@@ -946,14 +960,24 @@
+ 
+ 		if (indices->size() > 0) {
+ 			mesh_instance->set_light_mask(get_light_mask());
+-			size_t num_vertices = vertices->size() / 2;
+-			mesh_instance->vertices.resize((int) num_vertices);
+-			memcpy(mesh_instance->vertices.ptrw(), vertices->buffer(), num_vertices * 2 * sizeof(float));
+-			mesh_instance->uvs.resize((int) num_vertices);
+-			memcpy(mesh_instance->uvs.ptrw(), uvs->buffer(), num_vertices * 2 * sizeof(float));
+-			mesh_instance->colors.resize((int) num_vertices);
+-			for (int j = 0; j < (int) num_vertices; j++) {
+-				mesh_instance->colors.set(j, Color(tint.r, tint.g, tint.b, tint.a));
++			static_assert(sizeof(Vector2) == 2 * sizeof(float));
++			const int num_vertices = (int) (vertices->size() / 2);
++			const size_t bytes = num_vertices * sizeof(Vector2);
++			const bool resized = mesh_instance->vertices.size() != num_vertices;
++			if (resized) {
++				mesh_instance->vertices.resize(num_vertices);
++				mesh_instance->uvs.resize(num_vertices);
++				mesh_instance->colors.resize(num_vertices);
++			}
++			memcpy(mesh_instance->vertices.ptrw(), vertices->buffer(), bytes);
++			// Compare live data, not attachment IDs: clipping and sequences can
++			// change UVs at equal size. Dirty survives multiple poses before draw.
++			const Color color(tint.r, tint.g, tint.b, tint.a);
++			if (!reuse || resized || mesh_instance->colors.ptr()[0] != color ||
++					memcmp(mesh_instance->uvs.ptr(), uvs->buffer(), bytes) != 0) {
++				memcpy(mesh_instance->uvs.ptrw(), uvs->buffer(), bytes);
++				std::fill_n(mesh_instance->colors.ptrw(), num_vertices, color);
++				mesh_instance->attributes_changed = true;
+ 			}
+ 
+ 			auto indices_changed = false;
+@@ -972,9 +996,7 @@
+ 
+ 			if (indices_changed) {
+ 				mesh_instance->indices.resize((int) indices->size());
+-				for (int j = 0; j < (int) indices->size(); ++j) {
+-					mesh_instance->indices.set(j, indices->buffer()[j]);
+-				}
++				std::copy_n(indices->buffer(), indices->size(), mesh_instance->indices.ptrw());
+ 				mesh_instance->indices_changed = true;
+ 			}
+ 

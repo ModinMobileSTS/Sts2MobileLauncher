@@ -1,0 +1,143 @@
+diff --git a/drivers/gles3/storage/sts2_alpha_geometry.h b/drivers/gles3/storage/sts2_alpha_geometry.h
+--- a/drivers/gles3/storage/sts2_alpha_geometry.h
++++ b/drivers/gles3/storage/sts2_alpha_geometry.h
+@@ -3,6 +3,7 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdint>
++#include <cstring>
+ 
+ namespace Sts2Alpha {
+ // Normalized bounds of the uploaded level, not the logical (possibly overridden)
+@@ -56,57 +57,74 @@
+ 	}
+ };
+ 
+-inline Bounds measure(const uint8_t *rgba, int64_t bytes, int width, int height) {
+-	if (width < 128 || height < 128 || width > 4096 || height > 4096 ||
+-			width * height < 256 * 256 || bytes < width * height * 4) {
++// Scan only the margins, in either texels or complete compressed blocks.
++// A partial last block occupies only the remaining texels in the image.
++template <int stride, typename Occupied>
++inline Bounds measure_grid(const uint8_t *data, int64_t bytes, int width, int height, int side, Occupied occupied) {
++	if (width < 128 || height < 128 || width > 4096 || height > 4096 || width * height < 256 * 256) {
++		return {};
++	}
++	const int columns = (width + side - 1) / side, rows = (height + side - 1) / side;
++	if (bytes < rows * columns * stride) {
+ 		return {};
+ 	}
+ 	const auto empty_row = [=](int y) {
+-		const uint8_t *row = rgba + y * width * 4;
+-		for (int x = 0; x < width; ++x) {
+-			if (row[x * 4 + 3]) {
++		const uint8_t *row = data + y * columns * stride;
++		for (int x = 0; x < columns; ++x) {
++			if (occupied(row + x * stride)) {
+ 				return false;
+ 			}
+ 		}
+ 		return true;
+ 	};
+-	int top = 0, bottom = height;
+-	while (top < height && empty_row(top)) {
++	int top = 0, bottom = rows;
++	while (top < rows && empty_row(top)) {
+ 		++top;
+ 	}
+-	if (top == height) {
++	if (top == rows) {
+ 		return { 0, 0, 0, 0 };
+ 	}
+ 	while (bottom > top + 1 && empty_row(bottom - 1)) {
+ 		--bottom;
+ 	}
+ 
+-	// Only scan outside the horizontal span already known to be occupied.
+-	// A full-bleed image usually terminates on the first row.
+-	int left = width, right = 0;
+-	for (int y = top; y < bottom && (left || right < width); ++y) {
+-		const uint8_t *row = rgba + y * width * 4;
++	int left = columns, right = 0;
++	for (int y = top; y < bottom && (left || right < columns); ++y) {
++		const uint8_t *row = data + y * columns * stride;
+ 		for (int x = 0; x < left; ++x) {
+-			if (row[x * 4 + 3]) {
++			if (occupied(row + x * stride)) {
+ 				left = x;
+ 				break;
+ 			}
+ 		}
+-		for (int x = width; x > right; --x) {
+-			if (row[(x - 1) * 4 + 3]) {
++		for (int x = columns; x > right; --x) {
++			if (occupied(row + (x - 1) * stride)) {
+ 				right = x;
+ 				break;
+ 			}
+ 		}
+ 	}
+ 	// Retain the bilinear footprint, half-texel atlas clamp and rounding room.
+-	left = std::max(0, left - 2);
+-	top = std::max(0, top - 2);
+-	right = std::min(width, right + 2);
+-	bottom = std::min(height, bottom + 2);
++	left = std::max(0, left * side - 2);
++	top = std::max(0, top * side - 2);
++	right = std::min(width, right * side + 2);
++	bottom = std::min(height, bottom * side + 2);
+ 	if ((right - left) * (bottom - top) * 8 > width * height * 7) {
+ 		return {}; // Not enough transparent margin to justify per-draw work.
+ 	}
+ 	return { float(left) / width, float(top) / height, float(right) / width, float(bottom) / height };
+ }
++
++inline Bounds measure(const uint8_t *rgba, int64_t bytes, int width, int height) {
++	return measure_grid<4>(rgba, bytes, width, height, 1, [](const uint8_t *pixel) { return pixel[3] != 0; });
++}
++
++inline Bounds measure_astc(const uint8_t *data, int64_t bytes, int width, int height, int side) {
++	return measure_grid<16>(data, bytes, width, height, side, [](const uint8_t *block) {
++		// Only an LDR void-extent constant with all extent bits set and
++		// exactly zero UNORM16 alpha is certainly transparent. RGB is free.
++		constexpr uint8_t constant[] = { 0xfc, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
++		return block[14] || block[15] || std::memcmp(block, constant, sizeof(constant)) != 0;
++	});
++}
+ } // namespace Sts2Alpha
+diff --git a/drivers/gles3/storage/texture_storage.cpp b/drivers/gles3/storage/texture_storage.cpp
+--- a/drivers/gles3/storage/texture_storage.cpp
++++ b/drivers/gles3/storage/texture_storage.cpp
+@@ -1644,10 +1644,13 @@
+ 	if (texture->target == GL_TEXTURE_2D) {
+ 		if (texture->stored_cube_sides) {
+ 			texture->sts2_alpha = {};
+-		} else if (Sts2PowerSaving::textures.load(std::memory_order_relaxed) && !compressed &&
+-				real_format == Image::FORMAT_RGBA8 && !texture->is_proxy && !texture->is_from_native_handle &&
++		} else if (Sts2PowerSaving::textures.load(std::memory_order_relaxed) && !texture->is_proxy && !texture->is_from_native_handle &&
+ 				w == texture->alloc_width && h == texture->alloc_height) {
+-			texture->sts2_alpha = Sts2Alpha::measure(read.ptr(), read.size(), w, h);
++			if (!compressed && real_format == Image::FORMAT_RGBA8) {
++				texture->sts2_alpha = Sts2Alpha::measure(read.ptr(), read.size(), w, h);
++			} else if (compressed && (real_format == Image::FORMAT_ASTC_4x4 || real_format == Image::FORMAT_ASTC_8x8)) {
++				texture->sts2_alpha = Sts2Alpha::measure_astc(read.ptr(), read.size(), w, h, real_format == Image::FORMAT_ASTC_4x4 ? 4 : 8);
++			}
+ 		}
+ 	}
+ #endif
+diff --git a/drivers/gles3/rasterizer_canvas_gles3.cpp b/drivers/gles3/rasterizer_canvas_gles3.cpp
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -1224,6 +1224,12 @@
+ 							(batch.filter == RS::CANVAS_ITEM_TEXTURE_FILTER_LINEAR || batch.filter == RS::CANVAS_ITEM_TEXTURE_FILTER_NEAREST)) {
+ 						InstanceData &instance = state.instance_data_array[r_index];
+ 						texture->sts2_alpha.clip(instance.src_rect, instance.dst_rect, instance.color_texture_pixel_size);
++						static bool logged_large_trim = false;
++						if (!logged_large_trim && texture->compressed && dst_rect.get_area() > 1000000 &&
++								instance.dst_rect[2] * instance.dst_rect[3] < dst_rect.get_area() * 0.75f) {
++							logged_large_trim = true;
++							print_line("Canvas GLES: first large ASTC trim ", dst_rect.size, " -> ", Vector2(instance.dst_rect[2], instance.dst_rect[3]));
++						}
+ 					}
+ 				}
+ #endif
