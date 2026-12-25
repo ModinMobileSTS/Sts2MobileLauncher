@@ -135,7 +135,7 @@ def stage(out, mode):
     patches.extend(['text-fallback.patch', 'mod-pack-scope.patch', 'canvas-primitive.patch', 'material-remap.patch', 'power-saving.patch',
                     'spine-atlas.patch', 'spine-mesh.patch', 'spine-stream-cache.patch', 'card-direct.patch',
                     'alpha-geometry.patch', 'particle-draw.patch', 'canvas-static.patch', 'canvas-replay.patch',
-                    'clear-transition.patch', 'astc-bounds.patch'])
+                    'clear-transition.patch', 'astc-bounds.patch', 'canvas-coverage.patch'])
     check_build(engine, {ENGINE}, [*patches, 'apply-series.sh', 'build-godot.sh', 'PatchGodotSwap.java'])
     root = out.parent
     notices = {

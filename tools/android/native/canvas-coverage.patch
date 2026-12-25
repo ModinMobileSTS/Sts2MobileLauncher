@@ -1,0 +1,271 @@
+diff --git a/drivers/gles3/storage/sts2_alpha_geometry.h b/drivers/gles3/storage/sts2_alpha_geometry.h
+--- a/drivers/gles3/storage/sts2_alpha_geometry.h
++++ b/drivers/gles3/storage/sts2_alpha_geometry.h
+@@ -4,6 +4,7 @@
+ #include <cmath>
+ #include <cstdint>
+ #include <cstring>
++#include <vector>
+ 
+ namespace Sts2Alpha {
+ // Normalized bounds of the uploaded level, not the logical (possibly overridden)
+@@ -57,10 +58,99 @@
+ 	}
+ };
+ 
++// Texture-owned, so a write, proxy or native handle invalidates both levels
++// of coverage together. Ordinary images need no additional heap storage.
++struct Coverage : Bounds {
++	std::vector<Bounds> bands;
++
++	bool active() const { return Bounds::active() || !bands.empty(); }
++
++	// All pieces retain the original rectangle and UV clamp. Only their
++	// unit-square corners vary, so neighbours compute the exact same X.
++	template <typename Instance>
++	uint32_t expand(Instance *out, uint32_t room, bool linear) const {
++		// At exact nearest-neighbour ties a different triangle interpolation
++		// can select the adjacent texel. Keep the original geometry there.
++		const float *src = out->src_rect;
++		if (!linear || bands.empty() || bands.size() > room || src[0] != 0 || src[1] != 0 ||
++				std::abs(src[2]) != 1 || std::abs(src[3]) != 1) {
++			return 0;
++		}
++		for (size_t i = 0; i < bands.size(); ++i) {
++			if (i) {
++				out[i] = out[0];
++			}
++			const Bounds &band = bands[i];
++			out[i].msdf[0] = band.left;
++			out[i].msdf[1] = band.top;
++			out[i].msdf[2] = band.right;
++			out[i].msdf[3] = band.bottom;
++		}
++		return bands.size();
++	}
++};
++
++// Audit once while the upload bytes are resident. Each column keeps at most
++// two spans, removing its longest interior gap as well as the outer margins.
++// Scan an extra two texels on both sides: bilinear filtering can sample an
++// adjacent column. Round out to whole blocks, including partial final blocks.
++template <int stride, typename Occupied>
++inline void measure_bands(Coverage &result, const uint8_t *data, int width, int height, int side, Occupied occupied) {
++	constexpr int count = 32;
++	Bounds pieces[count * 2];
++	int used = 0;
++	float area = 0;
++	const int columns = (width + side - 1) / side, rows = (height + side - 1) / side;
++	for (int i = 0; i < count; ++i) {
++		const int left = width * i / count, right = width * (i + 1) / count;
++		const int begin = std::max(0, left - 2) / side;
++		const int end = std::min(columns, (right + 2 + side - 1) / side);
++		int first = rows, last = 0, gap_top = 0, gap_bottom = 0;
++		for (int y = 0; y < rows; ++y) {
++			const uint8_t *row = data + y * columns * stride;
++			for (int x = begin; x < end; ++x) {
++				if (occupied(row + x * stride)) {
++					if (last && y - last > gap_bottom - gap_top) {
++						gap_top = last;
++						gap_bottom = y;
++					}
++					first = std::min(first, y);
++					last = y + 1;
++					break;
++				}
++			}
++		}
++		if (!last) {
++			continue;
++		}
++		auto append = [&](int from, int to) {
++			const int top = std::max(0, from * side - 2), bottom = std::min(height, to * side + 2);
++			area += (right - left) * (bottom - top);
++			// Collapse adjacent identical spans, e.g. a flat floor or sky.
++			const Bounds b = { float(left) / width, float(top) / height, float(right) / width, float(bottom) / height };
++			if (used && pieces[used - 1].right == b.left && pieces[used - 1].top == b.top && pieces[used - 1].bottom == b.bottom) {
++				pieces[used - 1].right = b.right;
++			} else {
++				pieces[used++] = b;
++			}
++		};
++		if ((gap_bottom - gap_top) * side >= 32) {
++			append(first, gap_top);
++			append(gap_bottom, last);
++		} else {
++			append(first, last);
++		}
++	}
++	const float old_area = result.active() ? (result.right - result.left) * (result.bottom - result.top) : 1.f;
++	if (used && area * 8 <= old_area * width * height * 7) {
++		result.bands.assign(pieces, pieces + used);
++	}
++}
++
+ // Scan only the margins, in either texels or complete compressed blocks.
+ // A partial last block occupies only the remaining texels in the image.
+ template <int stride, typename Occupied>
+-inline Bounds measure_grid(const uint8_t *data, int64_t bytes, int width, int height, int side, Occupied occupied) {
++inline Coverage measure_grid(const uint8_t *data, int64_t bytes, int width, int height, int side, Occupied occupied) {
+ 	if (width < 128 || height < 128 || width > 4096 || height > 4096 || width * height < 256 * 256) {
+ 		return {};
+ 	}
+@@ -82,7 +172,7 @@
+ 		++top;
+ 	}
+ 	if (top == rows) {
+-		return { 0, 0, 0, 0 };
++		return { { 0, 0, 0, 0 }, {} };
+ 	}
+ 	while (bottom > top + 1 && empty_row(bottom - 1)) {
+ 		--bottom;
+@@ -109,17 +199,21 @@
+ 	top = std::max(0, top * side - 2);
+ 	right = std::min(width, right * side + 2);
+ 	bottom = std::min(height, bottom * side + 2);
+-	if ((right - left) * (bottom - top) * 8 > width * height * 7) {
+-		return {}; // Not enough transparent margin to justify per-draw work.
+-	}
+-	return { float(left) / width, float(top) / height, float(right) / width, float(bottom) / height };
+-}
+-
+-inline Bounds measure(const uint8_t *rgba, int64_t bytes, int width, int height) {
++	Coverage result;
++	if ((right - left) * (bottom - top) * 8 <= width * height * 7) {
++		static_cast<Bounds &>(result) = { float(left) / width, float(top) / height, float(right) / width, float(bottom) / height };
++	}
++	if (width >= height && width * height >= 1024 * 1024) {
++		measure_bands<stride>(result, data, width, height, side, occupied);
++	}
++	return result;
++}
++
++inline Coverage measure(const uint8_t *rgba, int64_t bytes, int width, int height) {
+ 	return measure_grid<4>(rgba, bytes, width, height, 1, [](const uint8_t *pixel) { return pixel[3] != 0; });
+ }
+ 
+-inline Bounds measure_astc(const uint8_t *data, int64_t bytes, int width, int height, int side) {
++inline Coverage measure_astc(const uint8_t *data, int64_t bytes, int width, int height, int side) {
+ 	return measure_grid<16>(data, bytes, width, height, side, [](const uint8_t *block) {
+ 		// Only an LDR void-extent constant with all extent bits set and
+ 		// exactly zero UNORM16 alpha is certainly transparent. RGB is free.
+diff --git a/drivers/gles3/storage/texture_storage.h b/drivers/gles3/storage/texture_storage.h
+--- a/drivers/gles3/storage/texture_storage.h
++++ b/drivers/gles3/storage/texture_storage.h
+@@ -166,7 +166,7 @@
+ 	int alloc_width = 0;
+ 	int alloc_height = 0;
+ #ifdef ANDROID_ENABLED
+-	Sts2Alpha::Bounds sts2_alpha;
++	Sts2Alpha::Coverage sts2_alpha;
+ #endif
+ 	Image::Format format = Image::FORMAT_R8;
+ 	Image::Format real_format = Image::FORMAT_R8;
+diff --git a/drivers/gles3/shaders/canvas.glsl b/drivers/gles3/shaders/canvas.glsl
+--- a/drivers/gles3/shaders/canvas.glsl
++++ b/drivers/gles3/shaders/canvas.glsl
+@@ -11,6 +11,7 @@
+ USE_PRIMITIVE = false
+ USE_ATTRIBUTES = false
+ USE_INSTANCING = false
++STS2_PLAIN_RECT = false
+ 
+ #[vertex]
+ 
+@@ -199,6 +200,13 @@
+ 	// Indexed quad corners 0..3 are (0,0), (0,1), (1,1), (1,0).
+ 	int corner_x = gl_VertexID >> 1;
+ 	vec2 vertex_base = vec2(corner_x, (gl_VertexID ^ corner_x) & 1);
++#if defined(DISABLE_LIGHTING) && !defined(USE_NINEPATCH)
++	// The fourth MSDF lane is zero on regular, LCD and text rectangles.
++	// Use the same endpoints for both sides even in mixed shader batches.
++	if (attrib_D.w > 0.0) {
++		vertex_base = mix(attrib_D.xy, attrib_D.zw, vertex_base);
++	}
++#endif
+ 
+ 	vec2 uv = read_draw_data_src_rect.xy + abs(read_draw_data_src_rect.zw) * ((read_draw_data_flags & INSTANCE_FLAGS_TRANSPOSE_RECT) != uint(0) ? vertex_base.yx : vertex_base.xy);
+ 	vec4 color = read_draw_data_modulation;
+@@ -551,6 +559,10 @@
+ }
+ 
+ void main() {
++#ifdef STS2_PLAIN_RECT
++	// Only unlit, unshaded-by-material quads without UV clamps, MSDF or LCD.
++	frag_color = (color_interp * texture(color_texture, uv_interp)) * canvas_modulation;
++#else
+ 	vec4 color = color_interp;
+ 	vec2 uv = uv_interp;
+ 	vec2 vertex = vertex_interp;
+@@ -858,4 +870,5 @@
+ #endif
+ 
+ 	frag_color = color;
+-}
++#endif
++}
+diff --git a/drivers/gles3/rasterizer_canvas_gles3.cpp b/drivers/gles3/rasterizer_canvas_gles3.cpp
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -972,7 +972,7 @@
+ 
+ void RasterizerCanvasGLES3::_record_item_commands(const Item *p_item, RID p_render_target, const Transform2D &p_canvas_transform_inverse, Item *&current_clip, GLES3::CanvasShaderData::BlendMode p_blend_mode, Light *p_lights, uint32_t &r_index, bool &r_batch_broken, bool &r_sdf_used, const Point2 &p_repeat_offset) {
+ 	RenderingServer::CanvasItemTextureFilter texture_filter = p_item->texture_filter == RS::CANVAS_ITEM_TEXTURE_FILTER_DEFAULT ? state.default_filter : p_item->texture_filter;
+-	const uint64_t specialization_command_mask = ~(CanvasShaderGLES3::USE_NINEPATCH | CanvasShaderGLES3::USE_PRIMITIVE | CanvasShaderGLES3::USE_ATTRIBUTES | CanvasShaderGLES3::USE_INSTANCING);
++	const uint64_t specialization_command_mask = ~(CanvasShaderGLES3::USE_NINEPATCH | CanvasShaderGLES3::USE_PRIMITIVE | CanvasShaderGLES3::USE_ATTRIBUTES | CanvasShaderGLES3::USE_INSTANCING | CanvasShaderGLES3::STS2_PLAIN_RECT);
+ 
+ 	if (texture_filter != state.canvas_instance_batches[state.current_batch_index].filter) {
+ 		_new_batch(r_batch_broken);
+@@ -1123,6 +1123,8 @@
+ 						const uint32_t room = data.max_instances_per_buffer - state.last_item_index - r_index;
+ 						const uint32_t restored = cache.restore(ticket, replay_key, row, room);
+ 						if (restored) {
++							// Replayed glyphs can include MSDF and UV-clamped atlas entries.
++							batch.specialization &= ~CanvasShaderGLES3::STS2_PLAIN_RECT;
+ 							batch.instance_count += restored;
+ 							r_index += restored;
+ 							r_batch_broken = false;
+@@ -1225,8 +1227,16 @@
+ 				state.instance_data_array[r_index].dst_rect[3] = dst_rect.size.height;
+ 
+ #ifdef ANDROID_ENABLED
++				Batch &batch = state.canvas_instance_batches[state.current_batch_index];
++				// A whole batch must agree: a later glyph, LCD command or clipped
++				// region downgrades preceding quads without breaking draw order.
++				if ((rect->flags & (CANVAS_RECT_MSDF | CANVAS_RECT_LCD | CANVAS_RECT_CLIP_UV)) ||
++						!lights_disabled || batch.material.is_valid() || !state.reduce_spine) {
++					batch.specialization &= ~CanvasShaderGLES3::STS2_PLAIN_RECT;
++				} else if (!batch.instance_count) {
++					batch.specialization |= CanvasShaderGLES3::STS2_PLAIN_RECT;
++				}
+ 				if (state.clip_alpha && lights_disabled && !(rect->flags & ~(CANVAS_RECT_REGION | CANVAS_RECT_CLIP_UV | CANVAS_RECT_FLIP_H | CANVAS_RECT_FLIP_V))) {
+-					const Batch &batch = state.canvas_instance_batches[state.current_batch_index];
+ 					const GLES3::Texture *texture = batch.direct_texture;
+ 					// Direct textures have no CanvasTexture sampler overrides. A logical
+ 					// pixel must be no wider than a physical one for the UV clamp guard.
+@@ -1237,6 +1247,25 @@
+ 							batch.repeat == RS::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED &&
+ 							(batch.filter == RS::CANVAS_ITEM_TEXTURE_FILTER_LINEAR || batch.filter == RS::CANVAS_ITEM_TEXTURE_FILTER_NEAREST)) {
+ 						InstanceData &instance = state.instance_data_array[r_index];
++						// Axis-aligned bands share a vertical edge, never a rotated
++						// T-junction. Reserve the entire run or leave rollover to the
++						// original single rectangle. _add_to_batch commits the last row.
++						if (!texture->sts2_alpha.bands.empty() && dst_rect.get_area() >= 512 * 512 &&
++								draw_transform[0].y == 0 && draw_transform[1].x == 0 &&
++								p_canvas_transform_inverse[0].y == 0 && p_canvas_transform_inverse[1].x == 0) {
++							const uint32_t room = data.max_instances_per_buffer - state.last_item_index - r_index;
++							const uint32_t n = texture->sts2_alpha.expand(&instance, room, batch.filter == RS::CANVAS_ITEM_TEXTURE_FILTER_LINEAR);
++							if (n) {
++								static unsigned draws = 0;
++								if (draws < 120 && ++draws == 120) {
++									print_line("Canvas GLES: 120 sparse rectangles, current bands=", n);
++								}
++								batch.instance_count += n - 1;
++								r_index += n - 1;
++								_add_to_batch(r_index, r_batch_broken);
++								break;
++							}
++						}
+ 						texture->sts2_alpha.clip(instance.src_rect, instance.dst_rect, instance.color_texture_pixel_size);
+ 						static bool logged_large_trim = false;
+ 						if (!logged_large_trim && texture->compressed && dst_rect.get_area() > 1000000 &&

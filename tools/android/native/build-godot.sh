@@ -22,7 +22,7 @@ case ${STS2_NATIVE_MODE:-template} in
 esac
 patches+=(text-fallback.patch mod-pack-scope.patch canvas-primitive.patch material-remap.patch power-saving.patch
           spine-atlas.patch spine-mesh.patch spine-stream-cache.patch card-direct.patch alpha-geometry.patch
-          particle-draw.patch canvas-static.patch canvas-replay.patch clear-transition.patch astc-bounds.patch)
+          particle-draw.patch canvas-static.patch canvas-replay.patch clear-transition.patch astc-bounds.patch canvas-coverage.patch)
 bash "$here/apply-series.sh" "${patches[@]/#/$here/}"
 archive="$root/godot-swappy.zip"
 if [[ ! -f $archive ]]; then
