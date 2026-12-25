@@ -128,6 +128,41 @@ public class PerformanceAnalyzerActivityTest {
 		assertEquals(text, FileBrowserSupport.readTextFile(source));
 	}
 
+	@Test @Config(qualifiers = "zh-rCN-w360dp-h720dp-mdpi")
+	public void inferredCurrentUnitsMatchOnDeviceAndNearestFrameSample() throws Exception {
+		String record = """
+			{"event":"session_start","schema":1}
+			{"event":"system","elapsed_ns":0,"plugged":0,"battery_status":3,"battery_mv":4000,"battery_current_ua":750}
+			{"event":"frames","samples":[[980000000,50000000,1,1,0]]}
+			{"event":"system","elapsed_ns":1000000000,"plugged":0,"battery_status":3,"battery_mv":4000,"battery_current_ua":1250}
+			""";
+		View root = open(RuntimeEnvironment.getApplication().getFilesDir(), record);
+		await(root, "帧详情").performClick();
+		Dialog dialog = ShadowDialog.getLatestDialog();
+		View sheet = dialog.getWindow().getDecorView();
+		await(sheet, "1250 mA");
+		await(sheet, "5 W");
+		dialog.dismiss();
+		((TabLayout) find(root, TabLayout.class)).getTabAt(2).select();
+		await(root, "750 – 1250 mA");
+		await(root, "mA · 正值放电");
+		assertNotNull(findExact(root, "4 W"));
+		assertNull(find(root, "请断开电源"));
+		assertEquals(record, FileBrowserSupport.readTextFile(source));
+	}
+
+	@Test public void pluggedRecordingExplainsWhyBatteryPowerIsNotDevicePower() throws Exception {
+		View root = open(RuntimeEnvironment.getApplication().getFilesDir(), """
+			{"event":"session_start","schema":2}
+			{"event":"system","elapsed_ns":0,"plugged":4,"battery_status":3,"battery_mv":4000,"battery_current_ua":1000000}
+			{"event":"system","elapsed_ns":1000000000,"plugged":4,"battery_status":3,"battery_mv":4000,"battery_current_ua":1000000}
+			""");
+		await(root, "No frame samples");
+		((TabLayout) find(root, TabLayout.class)).getTabAt(2).select();
+		await(root, host.get().getString(R.string.perf_power_external));
+		assertNull(findExact(root, "4 W"));
+	}
+
 	@Test public void refusesFilesOutsideThePrivateBrowserRoot() throws Exception {
 		View root = open(RuntimeEnvironment.getApplication().getCacheDir(), RECORD);
 		await(root, host.get().getString(R.string.perf_failed));

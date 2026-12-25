@@ -218,6 +218,57 @@ public class PerformanceReportTest {
 		assertEquals(3.0 / 14, power.fpsPerW, 1e-9);
 	}
 
+	@Test public void dischargeUnitsAndPolarityAreInferredWithoutDeviceMetadata() throws Exception {
+		for (int raw : new int[]{-1000000, 1000000, -1000, 1000}) {
+			String text = discharge(0, raw) + discharge(1, raw * 2) + discharge(2, raw);
+			for (int voltage : new int[]{4000, 4000000}) {
+				PerformanceReport report = PerformanceReport.read(recording(HEADER + text.replace("\"battery_mv\":4000", "\"battery_mv\":" + voltage)));
+				PerformanceReport.Power power = report.power;
+				assertEquals(6, power.meanW, 1e-9);
+				assertEquals(12 / 3.6, power.energyMwh, 1e-9);
+				assertEquals(8, power.peakW, 1e-9);
+				assertEquals(Math.signum(raw) * 2000, power.battery.currentMa(report.systems.get(1)), 1e-9);
+				assertEquals(4, PerformanceBattery.volts(report.systems.get(1)), 1e-9);
+			}
+		}
+	}
+
+	@Test public void conflictingUnitsOrSignsNeverGetRescaledIndividuallyOrBridged() throws Exception {
+		for (int outlier : new int[]{-1000, 1000000, Integer.MAX_VALUE}) {
+			PerformanceReport report = PerformanceReport.read(recording(HEADER + discharge(0, 1000) + discharge(1, 1000)
+				+ discharge(2, outlier) + discharge(3, 1000) + discharge(4, 1000)));
+			assertEquals(4, report.power.samples);
+			assertEquals(2_000_000_000L, report.power.coveredNs);
+			assertEquals(8.0 / 3.6, report.power.energyMwh, 1e-9);
+			assertTrue(Double.isNaN(report.power.battery.currentMa(report.systems.get(2))));
+		}
+		for (String readings : new String[]{discharge(0, 900), discharge(0, 1) + discharge(1, 1),
+				discharge(0, -900000) + discharge(1, 900000), discharge(0, 900) + discharge(1, 900000)}) {
+			PerformanceReport.Power power = PerformanceReport.read(recording(HEADER + readings)).power;
+			assertEquals(PerformanceBattery.Issue.UNCERTAIN, power.battery.issue);
+			assertEquals(0, power.samples);
+			assertTrue(Double.isNaN(power.meanW));
+		}
+	}
+
+	@Test public void chargingSamplesCannotVoteForDischargeUnitsOrDirection() throws Exception {
+		String plugged = discharge(0, -1000000) + discharge(1, -1000000) + discharge(2, -1000000);
+		plugged = plugged.replace("\"plugged\":0", "\"plugged\":2");
+		String charging = discharge(3, -1000000).replace("\"battery_status\":3", "\"battery_status\":2");
+		PerformanceReport report = PerformanceReport.read(recording(HEADER + plugged + charging
+			+ discharge(4, 750) + discharge(5, 1250)));
+		PerformanceReport.Power power = report.power;
+		assertTrue(Double.isNaN(power.battery.currentMa(report.systems.get(0))));
+		assertEquals(2, power.samples);
+		assertEquals(1_000_000_000L, power.coveredNs);
+		assertEquals(4, power.meanW, 1e-9);
+		assertEquals(PerformanceBattery.Issue.EXTERNAL, PerformanceReport.read(recording(HEADER + plugged)).power.battery.issue);
+		assertEquals(PerformanceBattery.Issue.STATUS, PerformanceReport.read(recording(HEADER + charging)).power.battery.issue);
+		assertEquals(PerformanceBattery.Issue.CURRENT, PerformanceReport.read(recording(HEADER + discharge(0, 0))).power.battery.issue);
+		assertEquals(PerformanceBattery.Issue.VOLTAGE, PerformanceReport.read(recording(HEADER + discharge(0, 750)
+			.replace("\"battery_mv\":4000", "\"battery_mv\":-1"))).power.battery.issue);
+	}
+
 	@Test public void powerPercentilesIncludeValidReadingsWithoutRequiringFrameSamples() throws Exception {
 		StringBuilder text = new StringBuilder(HEADER);
 		for (int i = 1; i <= 20; i++) text.append(discharge(i, -250_000 * i));

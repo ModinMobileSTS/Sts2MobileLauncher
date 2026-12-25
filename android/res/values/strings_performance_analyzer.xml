@@ -88,7 +88,14 @@
     <string name="perf_power_efficiency">FPS per watt</string>
     <string name="perf_power_trend">Power over time</string>
     <string name="perf_power_note">Includes the screen, system and other apps. Only continuous discharge periods count. Efficiency uses recorded swap/step returns, not displayed frames.</string>
-    <string name="perf_power_unavailable">Power unavailable. Record while unplugged on a device that reports discharge current and voltage.</string>
+    <string name="perf_power_interpretation">Raw current (inferred)</string>
+    <string name="perf_power_positive">%1$s · positive on discharge</string>
+    <string name="perf_power_negative">%1$s · negative on discharge</string>
+    <string name="perf_power_external">All samples are on external power. Record while unplugged to estimate device power.</string>
+    <string name="perf_power_unavailable">No sample confirms both battery discharge and the absence of external power.</string>
+    <string name="perf_power_no_current">No valid battery current during discharge. Power cannot be estimated.</string>
+    <string name="perf_power_no_voltage">Discharge current was recorded without a valid battery voltage.</string>
+    <string name="perf_power_uncertain">Not enough consistent readings to identify the current unit and discharge direction. Try a longer recording.</string>
     <string name="perf_power_isolated">No continuous discharge samples. Average power and energy are unavailable.</string>
     <string name="perf_no_system">No system samples.</string>
     <string name="perf_raw">Recording header</string>

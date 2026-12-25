@@ -88,7 +88,14 @@
     <string name="perf_power_efficiency">每瓦帧率</string>
     <string name="perf_power_trend">功耗趋势</string>
     <string name="perf_power_note">包含屏幕、系统和其他应用的耗电。仅累计连续放电时段，能效按这些时段内记录的 swap/step 返回次数计算，不代表实际呈现帧数。</string>
-    <string name="perf_power_unavailable">功耗不可用。请断开外部供电后录制，设备需提供放电电流和电压。</string>
+    <string name="perf_power_interpretation">原始电流（推断）</string>
+    <string name="perf_power_positive">%1$s · 正值放电</string>
+    <string name="perf_power_negative">%1$s · 负值放电</string>
+    <string name="perf_power_external">所有采样都显示外部供电。请断开电源后录制。</string>
+    <string name="perf_power_unavailable">没有采样能同时确认未接电和电池正在放电，无法估算功耗。</string>
+    <string name="perf_power_no_current">放电时没有有效的电池电流读数，无法估算功耗。</string>
+    <string name="perf_power_no_voltage">已记录放电电流，但缺少对应的有效电压，无法估算功耗。</string>
+    <string name="perf_power_uncertain">一致的读数不足，无法判断电流单位和放电方向。可尝试延长录制时间。</string>
     <string name="perf_power_isolated">没有连续的放电采样，无法估算平均功耗和累计耗能。</string>
     <string name="perf_no_system">没有系统样本。</string>
     <string name="perf_raw">原始记录头</string>

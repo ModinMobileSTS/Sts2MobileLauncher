@@ -102,8 +102,8 @@ final class PerformanceDetails {
 		DISPLAY("display_hz", R.string.perf_refresh, 1, "Hz", COMP_WAIT),
 		TEMP("battery_temp_deci_c", R.string.perf_temp, 10, "°C", SEV_HEAVY),
 		THERMAL("thermal_status", R.string.perf_thermal, 1, "", SEV_STUTTER),
-		CURRENT("battery_current_ua", R.string.perf_current, 1000, "mA", SEV_MILD),
-		VOLTAGE("battery_mv", R.string.perf_voltage, 1000, "V", SEV_SMOOTH);
+		CURRENT(null, R.string.perf_current, 1, "mA", SEV_MILD),
+		VOLTAGE(null, R.string.perf_voltage, 1, "V", SEV_SMOOTH);
 
 		final String key, unit;
 		final int title, divisor, accentColor;
@@ -115,9 +115,11 @@ final class PerformanceDetails {
 			this.accentColor = accentColor;
 		}
 
-		double value(JSONObject system) {
+		double value(JSONObject system, PerformanceBattery battery) {
+			if (this == CURRENT) return battery.currentMa(system);
+			if (this == VOLTAGE) return PerformanceBattery.volts(system);
 			double raw = system.optDouble(key, Double.NaN);
-			return raw == -1 && this != CURRENT ? Double.NaN : raw / divisor;
+			return raw == -1 ? Double.NaN : raw / divisor;
 		}
 	}
 
@@ -143,7 +145,7 @@ final class PerformanceDetails {
 					String d = system.optString("gles_driver", null);
 					if (d != null && !d.isEmpty()) driver = d;
 				}
-				double value = g.value(system);
+				double value = g.value(system, report.power.battery);
 				if (!Double.isFinite(value)) continue;
 				low = Math.min(low, value);
 				high = Math.max(high, value);
@@ -740,9 +742,21 @@ final class PerformanceDetails {
 		TextView coverage = p.coveredNs == 0 ? null : pill(context.getString(R.string.perf_power_coverage,
 			shortNumber(100.0 * p.coveredNs / p.spanNs)), COMP_CPU, SEV_SMOOTH_BG, false);
 		LinearLayout section = card(body, "bolt", R.string.perf_power, coverage);
+		if (p.battery.issue != null) {
+			powerNote(section, switch (p.battery.issue) {
+				case EXTERNAL -> R.string.perf_power_external;
+				case STATUS -> R.string.perf_power_unavailable;
+				case CURRENT -> R.string.perf_power_no_current;
+				case VOLTAGE -> R.string.perf_power_no_voltage;
+				case UNCERTAIN -> R.string.perf_power_uncertain;
+			});
+			return;
+		}
+		row(section, R.string.perf_power_interpretation, context.getString(p.battery.positiveDischarge()
+			? R.string.perf_power_positive : R.string.perf_power_negative, p.battery.milliamps() ? "mA" : "µA"));
 		if (p.coveredNs == 0) {
-			if (p.samples > 0) row(section, R.string.perf_power_peak, number(p.peakW) + " W");
-			powerNote(section, p.samples == 0 ? R.string.perf_power_unavailable : R.string.perf_power_isolated);
+			row(section, R.string.perf_power_peak, number(p.peakW) + " W");
+			powerNote(section, R.string.perf_power_isolated);
 			return;
 		}
 		row(section, R.string.perf_power_time, span(p.coveredNs) + " / " + span(p.spanNs));
@@ -779,7 +793,7 @@ final class PerformanceDetails {
 	private List<View> buildGaugeTiles(JSONObject sample) {
 		List<View> tiles = new ArrayList<>();
 		if (sample != null) {
-			double watts = PerformanceReport.Power.watts(sample);
+			double watts = report.power.battery.watts(sample);
 			if (Double.isFinite(watts)) tiles.add(metricTile(context.getString(R.string.perf_power),
 				number(watts) + " W", null, COMP_CPU, COMP_CPU));
 		}
@@ -788,7 +802,7 @@ final class PerformanceDetails {
 			double peak;
 			double[] series = null;
 			if (sample != null) {
-				double reading = g.value(sample);
+				double reading = g.value(sample, report.power.battery);
 				if (!Double.isFinite(reading)) continue;
 				String suffix = g.unit.isEmpty() ? "" : " " + g.unit;
 				value = number(reading) + suffix;

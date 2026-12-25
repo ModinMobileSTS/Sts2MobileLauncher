@@ -1,6 +1,5 @@
 package com.godot.game;
 
-import android.os.BatteryManager;
 import android.util.JsonReader;
 import android.util.JsonToken;
 
@@ -52,6 +51,7 @@ final class PerformanceReport {
 	/** Battery-side estimates for this segment, independent of the visible-frame filter. */
 	static final class Power {
 		private static final long MAX_GAP_NS = 3_000_000_000L; // three nominal writer periods
+		final PerformanceBattery battery;
 		final long[] offsetNs;
 		final double[] watts;
 		final long spanNs;
@@ -61,6 +61,7 @@ final class PerformanceReport {
 		double mjPerFrame = Double.NaN, fpsPerW = Double.NaN;
 
 		private Power(PerformanceReport report) throws InterruptedIOException {
+			battery = new PerformanceBattery(report.systems);
 			int size = report.systems.size();
 			offsetNs = new long[size];
 			watts = new double[size];
@@ -68,7 +69,7 @@ final class PerformanceReport {
 			for (int i = 0; i < size; i++) {
 				JSONObject row = report.systems.get(i);
 				offsetNs[i] = row.optLong("elapsed_ns") - report.originNs;
-				watts[i] = watts(row);
+				watts[i] = battery.watts(row);
 				if (Double.isFinite(watts[i])) readings[samples++] = watts[i];
 			}
 			long last = size == 0 ? report.originNs : report.systems.get(size - 1).optLong("elapsed_ns");
@@ -106,14 +107,6 @@ final class PerformanceReport {
 		boolean connected(int i) {
 			long dt = offsetNs[i] - offsetNs[i - 1];
 			return dt > 0 && dt <= MAX_GAP_NS && Double.isFinite(watts[i - 1]) && Double.isFinite(watts[i]);
-		}
-
-		static double watts(JSONObject row) {
-			if (integer(row.opt("plugged")) != 0
-					|| integer(row.opt("battery_status")) != BatteryManager.BATTERY_STATUS_DISCHARGING) return Double.NaN;
-			long ua = integer(row.opt("battery_current_ua")), mv = integer(row.opt("battery_mv"));
-			if (ua <= Integer.MIN_VALUE || ua >= 0 || mv <= 0 || mv > Integer.MAX_VALUE) return Double.NaN;
-			return -ua * mv / 1e9;
 		}
 	}
 

@@ -129,7 +129,7 @@ With the paired engine, background compilation prioritizes learned misses, comba
 
 [Performance recordings](doc/build/adb-automation-debugging.md#performance-recording) keep the same five measurements for normal frames. Schema 2 also records per-frame transition-mask evidence, compressed state runs, active room/screen/action, combat side/turn/action flags, and the previous frame state needed to distinguish black loading/transition time from visible gameplay. With an updated compatibility pack, the recorder also recognizes the character transition left in place after entering a run. Frames longer than 16.67 ms also report the current activity, measured phases, swap and inter-frame waits, and time not covered by probes. The custom engine reports particle preprocessing, shader compilation, texture uploads, scene creation and text shaping; the paired Mono runtime adds render-thread JIT and GC pauses. These are render-thread timings, not GPU completion times.
 
-Open a recording in the analyzer’s **Device** tab to see estimated whole-device power and energy use. The analyzer uses existing battery samples, including those in older recordings. Record unplugged and check the coverage before comparing runs. The estimates include the screen and other apps.
+Open a recording in the analyzer’s **Device** tab to see estimated whole-device power and energy use, including the screen and other apps. The analyzer infers the current unit (µA or mA) and discharge sign from the recording, including older files. Record unplugged and check coverage before comparing runs. If readings are missing or inconsistent, the analyzer explains why it cannot estimate power.
 
 ---
 

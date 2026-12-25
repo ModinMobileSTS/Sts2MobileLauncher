@@ -88,7 +88,14 @@
     <string name="perf_power_efficiency">每瓦影格率</string>
     <string name="perf_power_trend">功耗趨勢</string>
     <string name="perf_power_note">包含螢幕、系統和其他應用程式的耗電。僅累計連續放電時段，能效依這些時段內記錄的 swap/step 傳回次數計算，不代表實際呈現影格數。</string>
-    <string name="perf_power_unavailable">無法估算功耗。請拔除外部電源後錄製，裝置需提供放電電流和電壓。</string>
+    <string name="perf_power_interpretation">原始電流（推測）</string>
+    <string name="perf_power_positive">%1$s · 正值放電</string>
+    <string name="perf_power_negative">%1$s · 負值放電</string>
+    <string name="perf_power_external">所有取樣都顯示外部供電。請拔除電源後錄製。</string>
+    <string name="perf_power_unavailable">沒有取樣能同時確認未接電且電池正在放電，無法估算功耗。</string>
+    <string name="perf_power_no_current">放電時沒有有效的電池電流讀數，無法估算功耗。</string>
+    <string name="perf_power_no_voltage">已記錄放電電流，但缺少對應的有效電壓，無法估算功耗。</string>
+    <string name="perf_power_uncertain">一致的讀數不足，無法判斷電流單位和放電方向。可嘗試延長錄製時間。</string>
     <string name="perf_power_isolated">沒有連續的放電取樣，無法估算平均功耗和累計耗能。</string>
     <string name="perf_no_system">沒有系統樣本。</string>
     <string name="perf_raw">原始記錄標頭</string>
