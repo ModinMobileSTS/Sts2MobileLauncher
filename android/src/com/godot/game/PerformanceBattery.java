@@ -10,8 +10,8 @@ import java.util.List;
 final class PerformanceBattery {
 	enum Issue { EXTERNAL, STATUS, CURRENT, VOLTAGE, UNCERTAIN }
 
-	// A foreground game may draw tenths to tens of watts. These broad, non-overlapping
-	// evidence bands distinguish units 1000x apart; don't clamp an outlier into either one.
+	// A broad plausibility window for foreground games, not a device calibration.
+	// Both unit interpretations can fit near its edges; those readings cannot vote.
 	private static final double MIN_W = 0.05, MAX_W = 60;
 	private static final double MIN_V = 1.5, MAX_V = 24;
 	private static final double MAX_MA = 1000 * MAX_W / MIN_V;
@@ -62,10 +62,12 @@ final class PerformanceBattery {
 	boolean milliamps() { return format != null && Math.abs(format.rawPerDischargeMa) == 1; }
 
 	private static Format candidate(long raw, double volts) {
-		double asMa = Math.abs(raw) * volts / 1000;
-		if (asMa >= MIN_W && asMa <= MAX_W) return raw > 0 ? Format.POSITIVE_MA : Format.NEGATIVE_MA;
-		if (asMa >= MIN_W * 1000 && asMa <= MAX_W * 1000) return raw > 0 ? Format.POSITIVE_UA : Format.NEGATIVE_UA;
-		return null;
+		double wattsIfMa = Math.abs(raw) * volts / 1000;
+		boolean ma = wattsIfMa >= MIN_W && wattsIfMa <= MAX_W;
+		boolean ua = wattsIfMa >= MIN_W * 1000 && wattsIfMa <= MAX_W * 1000;
+		if (ma == ua) return null;
+		if (ma) return raw > 0 ? Format.POSITIVE_MA : Format.NEGATIVE_MA;
+		return raw > 0 ? Format.POSITIVE_UA : Format.NEGATIVE_UA;
 	}
 
 	private static boolean discharging(JSONObject row) {
@@ -93,9 +95,9 @@ final class PerformanceBattery {
 	double currentMa(JSONObject row) {
 		long raw = rawCurrent(row);
 		if (raw == 0) return Double.NaN;
-		// Keep the legacy raw-field display when status/plugged metadata is absent;
-		// it is telemetry only and is never used for power until a format is inferred.
-		if (format == null) return raw / 1000.0;
+		// Without a convention, keep the standard µA gauge only if the raw value
+		// cannot plausibly be mA. Never use this display-only fallback for power.
+		if (format == null && Math.abs(raw) <= MAX_MA) return Double.NaN;
 		double ma = milliamps() ? raw : raw / 1000.0;
 		if (Math.abs(ma) > MAX_MA) return Double.NaN;
 		double volts = volts(row);

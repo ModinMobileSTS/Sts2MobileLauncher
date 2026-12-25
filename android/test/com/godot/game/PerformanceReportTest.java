@@ -251,6 +251,14 @@ public class PerformanceReportTest {
 		}
 	}
 
+	@Test public void ambiguousDischargeScaleCannotTurnMilliwattsIntoWatts() throws Exception {
+		// At 4 V these could mean 50–60 mW or 50–60 W. Repetition cannot resolve the units.
+		PerformanceReport report = PerformanceReport.read(recording(HEADER + discharge(0, 12500)
+			+ discharge(1, 13500) + discharge(2, 15000)));
+		assertEquals(PerformanceBattery.Issue.UNCERTAIN, report.power.battery.issue);
+		assertTrue(Double.isNaN(report.power.meanW));
+		assertTrue(Double.isNaN(report.power.battery.currentMa(report.systems.get(1))));
+	}
 	@Test public void chargingSamplesCannotVoteForDischargeUnitsOrDirection() throws Exception {
 		String plugged = discharge(0, -1000000) + discharge(1, -1000000) + discharge(2, -1000000);
 		plugged = plugged.replace("\"plugged\":0", "\"plugged\":2");
