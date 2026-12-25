@@ -42,6 +42,7 @@ uniform highp sampler2D image;
 uniform int mode, row;
 uniform vec4 tint;
 out vec4 result;
+#define varying
 vec4 COLOR;
 )", Card::rgb10_fragment, R"(
 void main() {
@@ -52,7 +53,9 @@ void main() {
     }
     if (mode <= 2) {
         // A 48-wide portrait region, with padding texels on both sides.
-        COLOR = texelFetch(image, ivec2(1 + (xy.x - 8) / 6, row), 0) * tint;
+        COLOR = tint;
+        vertex();
+        COLOR *= texelFetch(image, ivec2(1 + (xy.x - 8) / 6, row), 0);
         if (mode == 2) { fragment(); }
         result = COLOR;
         return;
@@ -154,7 +157,7 @@ void exercise(GLuint p, GLuint atlas, bool rgb10) {
     assert(ordinary[(18 * size + 8) * 4] > 210);
     if (rgb10) assert(ordinary != render(true, false)); // A naive bypass loses 2-bit alpha.
     auto compare = [&](bool expected, bool changed = false) {
-        const bool direct = Card::enabled(white.data(), false) && draw.direct();
+        const bool direct = Card::enabled(white.data(), false) && draw.direct(rgb10);
         assert(direct == expected);
         const auto stock = render(false), actual = render(direct);
         if (changed) assert(stock != ordinary);
@@ -175,7 +178,14 @@ void exercise(GLuint p, GLuint atlas, bool rgb10) {
     draw.other_visible = false; draw.extra_content = true; compare(false, true);
     draw.extra_content = false; draw.mask = true; compare(false, true);
     draw.mask = false; draw.mipmaps = true; compare(false, true);
-    draw.mipmaps = false; draw.inherited_modulate = fade.data(); compare(false, true);
+    draw.mipmaps = false; draw.inherited_modulate = fade.data(); compare(rgb10, true);
+    constexpr Color shadow{0, 0, 0, .75f}, dim{.73f, .73f, .73f, 1}, boosted{1.25f, 1, 1, .5f};
+    for (auto *inherited : {&shadow, &dim, &tint}) {
+        draw.inherited_modulate = inherited->data();
+        compare(rgb10, true);
+    }
+    draw.mask = true; compare(false, true);
+    draw.mask = false; draw.inherited_modulate = boosted.data(); compare(false, true);
     draw.inherited_modulate = white.data(); draw.group.self_modulate = tint.data(); compare(false, true);
     draw.group = plain; draw.image.modulate = tint.data(); compare(false, true);
     draw.image = plain; draw.texture_modulate = fade.data(); compare(false, true);

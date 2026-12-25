@@ -40,13 +40,13 @@ GLuint shader(GLenum type, const char *source) {
 
 // Run both stock canvas stages in addition to the coverage-only fixture.
 // Use the real per-instance lanes for UVs, modulation and strip endpoints.
-GLuint canvas(const std::string &root, bool plain) {
+GLuint canvas(const std::string &root, const char *definitions = "", bool clip = false) {
     GLuint id = glCreateProgram();
     std::ifstream input(root + "/canvas.glsl");
     assert(input);
     std::string prefix = "#version 300 es\nprecision highp float;\nprecision highp int;\n"
                          "#define DISABLE_LIGHTING\n#define MAX_GLOBAL_SHADER_UNIFORMS 256\n";
-    if (plain) prefix += "#define STS2_PLAIN_RECT\n";
+    prefix += definitions;
     std::string line, code;
     auto attach = [&](GLenum stage) {
         GLuint obj = shader(stage, code.c_str());
@@ -56,6 +56,9 @@ GLuint canvas(const std::string &root, bool plain) {
     while (std::getline(input, line)) {
         if (line == "#[vertex]") { code = prefix; continue; }
         if (line == "#[fragment]") { attach(GL_VERTEX_SHADER); code = prefix; continue; }
+        if (clip && line == "#CODE : FRAGMENT") {
+            code += "color.rgb = texelFetch(color_buffer, ivec2(gl_FragCoord.xy), 0).rgb;\n";
+        }
         if (code.empty() || line == "#GLOBALS" || line == "#MATERIAL_UNIFORMS" || line.find("#CODE :") == 0) continue;
         if (line.find("#include \"") == 0) {
             std::ifstream included(root + "/" + line.substr(10, line.size() - 11));
@@ -73,6 +76,119 @@ GLuint canvas(const std::string &root, bool plain) {
     assert(linked);
     glUniformBlockBinding(id, glGetUniformBlockIndex(id, "CanvasData"), 0);
     return id;
+}
+
+// Compare the stock CLIP_ONLY operation (a screen copy, two fills and a mask)
+// with the one-pass shader. The two fills are offset, partially transparent
+// and change width independently during a hit. No game textures are needed.
+void exercise_bar(const std::string &shaders) {
+    const GLuint plain = canvas(shaders, "#define USE_NINEPATCH\n");
+    const GLuint clip = canvas(shaders, "#define USE_NINEPATCH\n", true);
+    const GLuint combined = canvas(shaders, "#define USE_NINEPATCH\n#define STS2_BAR\n");
+    constexpr int w = 160, h = 40;
+    GLuint fbo[2], tex[4], buf, vao;
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glGenFramebuffers(2, fbo);
+    glGenTextures(4, tex);
+    for (int i = 0; i < 4; ++i) {
+        glBindTexture(GL_TEXTURE_2D, tex[i]);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        if (i < 2) {
+            glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGB10_A2, w, h);
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo[i]);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex[i], 0);
+            assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+        } else {
+            const int tw = i == 2 ? 15 : 12, th = i == 2 ? 16 : 10;
+            Image img;
+            for (int y = 0; y < th; ++y) for (int x = 0; x < tw; ++x) {
+                int edge = std::min({x, tw-1-x, y, th-1-y});
+                img.push_back({255, uint8_t(162 + y * 5), 209, uint8_t(std::min(255, 127 * edge))});
+            }
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, img.data());
+        }
+    }
+    glGenBuffers(1, &buf);
+    float ubo[1024] = {};
+    ubo[0] = ubo[5] = ubo[10] = ubo[15] = ubo[26] = ubo[31] = 1;
+    ubo[16] = 2.f / w;
+    ubo[21] = 2.f / h;
+    ubo[28] = ubo[29] = -1;
+    std::fill_n(ubo + 48, 4, 1.f);
+    glBindBufferBase(GL_UNIFORM_BUFFER, 0, buf);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(ubo), ubo, GL_STATIC_DRAW);
+    glViewport(0, 0, w, h);
+    glEnable(GL_BLEND);
+    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+    glVertexAttrib4f(8, 1, 0, 0, 1);
+    glVertexAttrib4f(13, 0, 0, 1, 1);
+    glVertexAttribI4ui(14, 0, 0, 1 << 8, 0);
+    using V = std::array<float,4>;
+    const V margins{6, 0, 6, 0}, mask{12, 14, 130, 10};
+    auto rect = [&](GLuint program, int image, V box, V color) {
+        glUseProgram(program);
+        glBindTexture(GL_TEXTURE_2D, tex[image]);
+        glVertexAttrib4f(9, 0, 0, image == 2 ? 1.f/15 : 1.f/12, image == 2 ? 1.f/16 : 1.f/10);
+        glVertexAttrib4fv(10, color.data());
+        glVertexAttrib4fv(11, margins.data());
+        glVertexAttrib4fv(12, box.data());
+        glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+    };
+    glUseProgram(clip);
+    glUniform1i(glGetUniformLocation(clip, "color_buffer"), 1);
+    glUseProgram(combined);
+    glUniform1i(glGetUniformLocation(combined, "normal_texture"), 1);
+    auto input = [&](const char *name, V v) { glUniform4fv(glGetUniformLocation(combined, name), 1, v.data()); };
+    for (float amount : {0.125f, 1.f}) for (float current : {12.f, 35.25f, 92.f, 130.f}) {
+        const V back{13, 10, 89.f, 18}, front{12, 10, current, 18};
+        const V orange{1, .5f, 0, amount}, shield{.25f, .45f, .7f, amount};
+        auto render = [&](bool fused) {
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo[0]);
+            glClearColor(.1f, .14f, .08f, 1.f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, tex[fused ? 2 : 1]);
+            glActiveTexture(GL_TEXTURE0);
+            if (!fused) {
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo[1]);
+                glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+                rect(plain, 2, back, orange);
+                rect(plain, 2, front, shield);
+                glBindFramebuffer(GL_FRAMEBUFFER, fbo[0]);
+            } else {
+                glUseProgram(combined);
+                input("bar_back", {1, -4, back[2], back[3]});
+                input("bar_front", {0, -4, front[2], front[3]});
+                input("bar_back_color", orange);
+                input("bar_front_color", shield);
+                input("bar_margins", margins);
+            }
+            rect(fused ? combined : clip, 3, mask, {1, 1, 1, amount});
+            Image pixels(w*h);
+            glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+            assert(glGetError() == GL_NO_ERROR);
+            return pixels;
+        };
+        const auto reference = render(false), result = render(true);
+        if (amount == 1 && current == 35.25f) {
+            assert(reference[18*w+30][2] > 100 && reference[18*w+75][0] > 200);
+            assert(reference[18*w+115] == reference[0] && reference[14*w+30] == reference[0]);
+        }
+        // The original has two extra intermediate RGB10_A2 stores.
+        for (size_t i = 0; i < result.size(); ++i) for (int j = 0; j < 4; ++j)
+            assert(std::abs(int(reference[i][j]) - int(result[i][j])) <= 1);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(2, fbo);
+    glDeleteVertexArrays(1, &vao);
+    glDeleteBuffers(1, &buf);
+    glDeleteTextures(4, tex);
+    for (auto id : {plain, clip, combined}) glDeleteProgram(id);
+    std::puts("PASS: direct bar vs RGB10_A2 mask, layered damage, tint, alpha fade and transparent edges.");
 }
 
 void exercise_bands(const std::string &shaders) {
@@ -101,7 +217,7 @@ void exercise_bands(const std::string &shaders) {
     float covered = 0;
     for (const auto &b : shape.bands) covered += (b.right - b.left) * (b.bottom - b.top);
     assert(covered < .48f);
-    GLuint original = canvas(shaders, false), simple = canvas(shaders, true);
+    GLuint original = canvas(shaders), simple = canvas(shaders, "#define STS2_PLAIN_RECT\n");
     GLuint buf[2], tex;
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
@@ -405,6 +521,7 @@ int main(int argc, char **argv) {
     assert(eglMakeCurrent(display, surface, surface, context));
     exercise();
     exercise_bands(argv[1]);
+    exercise_bar(argv[1]);
     assert(glGetError() == GL_NO_ERROR);
     eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(display, context);

@@ -1,0 +1,87 @@
+diff --git a/spine_godot/SpineSprite.cpp b/spine_godot/SpineSprite.cpp
+--- a/spine_godot/SpineSprite.cpp
++++ b/spine_godot/SpineSprite.cpp
+@@ -101,6 +101,7 @@
+ 	Ref<CanvasItemMaterial> default_materials[4] = {};
+ 	int sprite_count;
+ 	spine::Vector<unsigned short> quad_indices;
++	const StringName draw_signal{ "draw" };
+ 	spine::Vector<float> scratch_vertices;
+ #ifdef SPINE_GODOT_EXTENSION
+ 	PackedVector2Array scratch_points;
+@@ -199,6 +200,10 @@
+ #endif
+ }
+ 
++bool SpineMesh2D::private_slot() const {
++	return !has_connections(SpineSpriteStatics::instance().draw_signal) && get_script().get_type() == Variant::NIL;
++}
++
+ void SpineMesh2D::_notification(int what) {
+ 	switch (what) {
+ 		case NOTIFICATION_READY: {
+@@ -207,6 +212,16 @@
+ 		}
+ 		case NOTIFICATION_INTERNAL_PROCESS:
+ #if VERSION_MAJOR > 3
++			// Only sleep after a draw actually cleared the previous attachment.
++			// Stay in the process list to notice new listeners while still empty.
++			if (idle_empty && private_slot()) {
++				static thread_local bool logged = false;
++				if (!logged) {
++					logged = true;
++					UtilityFunctions::print("Spine: skipped empty slot redraw");
++				}
++				break;
++			}
+ 			queue_redraw();
+ #else
+ 			update();
+@@ -214,6 +229,7 @@
+ 			break;
+ 		case NOTIFICATION_DRAW:
+ 			clear_triangles(this);
++			idle_empty = !renderer_object && Sts2Skinning::shader.is_valid() && private_slot();
+ 			if (renderer_object && gpu_slot.active) {
+ 				auto &skin = *gpu_slot.binding;
+ 				RS::get_singleton()->canvas_item_add_mesh(get_canvas_item(), skin.mesh->get_rid(), Transform2D(),
+@@ -920,7 +936,7 @@
+ 				auto &skin = *mesh_instance->gpu_slot.binding;
+ 				const auto &color = mesh->getColor();
+ 				skin.tint = Color(tint.r * color.r, tint.g * color.g, tint.b * color.b, tint.a * color.a);
+-				mesh_instance->renderer_object = (SpineRendererObject *) ((spine::AtlasRegion *) mesh->getRegion())->page->texture;
++				mesh_instance->activate((SpineRendererObject *) ((spine::AtlasRegion *) mesh->getRegion())->page->texture);
+ 				mesh_instance->set_light_mask(get_light_mask());
+ 				mesh_instance->set_material(skin.material);
+ 				skeleton_clipper->clipEnd(*slot);
+@@ -1000,7 +1016,7 @@
+ 				mesh_instance->indices_changed = true;
+ 			}
+ 
+-			mesh_instance->renderer_object = renderer_object;
++			mesh_instance->activate(renderer_object);
+ 
+ 			spine::BlendMode blend_mode = slot->getData().getBlendMode();
+ 			Ref<Material> custom_material;
+diff --git a/spine_godot/SpineSprite.h b/spine_godot/SpineSprite.h
+--- a/spine_godot/SpineSprite.h
++++ b/spine_godot/SpineSprite.h
+@@ -75,6 +75,18 @@
+ 	Sts2Skinning::Slot gpu_slot;
+ 	bool indices_changed;
+ 	bool attributes_changed = true;
++	bool idle_empty = false;
++
++	bool private_slot() const;
++
++	void activate(SpineRendererObject *page) {
++		renderer_object = page;
++		// A manual pose can be applied after this child already processed.
++		if (idle_empty) {
++			idle_empty = false;
++			queue_redraw();
++		}
++	}
+ 
+ #if VERSION_MAJOR > 3
+ 	RID mesh;

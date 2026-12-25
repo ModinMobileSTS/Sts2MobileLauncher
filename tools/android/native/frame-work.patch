@@ -1,0 +1,442 @@
+diff --git a/platform/android/sts2_card_direct.h b/platform/android/sts2_card_direct.h
+--- a/platform/android/sts2_card_direct.h
++++ b/platform/android/sts2_card_direct.h
+@@ -38,9 +38,22 @@
+ 	Layer group;
+ 	Layer image;
+ 
+-	bool direct() const {
+-		return portrait && first == portrait && (children == 1 || children == 2) && !other_visible && !extra_content &&
+-				!mask && !mipmaps && group.plain() && image.plain() && white(inherited_modulate) && white(texture_modulate);
++	bool direct(bool rgb10) const {
++		if (!portrait || first != portrait || (children != 1 && children != 2) || other_visible || extra_content ||
++				mask || mipmaps || !group.plain() || !image.plain() || !white(texture_modulate)) {
++			return false;
++		}
++		// The group and its only image must see exactly the same inherited
++		// tint. Only the RGB10 material emulates both modulation stages.
++		if (!rgb10) {
++			return white(inherited_modulate);
++		}
++		for (int i = 0; i < 4; ++i) {
++			if (!(inherited_modulate[i] >= 0 && inherited_modulate[i] <= 1)) {
++				return false;
++			}
++		}
++		return true;
+ 	}
+ };
+ 
+@@ -48,6 +61,10 @@
+ // drawing straight alpha would change translucent MOD art. Reproduce storing
+ // premultiplied color, then the default group's unpremultiply, in one sample.
+ inline constexpr char rgb10_fragment[] = R"(
++varying vec4 portrait_tint;
++void vertex() {
++	portrait_tint = COLOR;
++}
+ void fragment() {
+ 	if (COLOR.a < 1.0) {
+ 		highp vec4 c = clamp(COLOR, vec4(0.0), vec4(1.0));
+@@ -59,6 +76,9 @@
+ 		}
+ 		COLOR = c;
+ 	}
++	// In the original two passes, the image is tinted before storing
++	// premultiplied RGB10_A2 and the group is tinted again after sampling.
++	COLOR *= portrait_tint;
+ }
+ )";
+ } // namespace Sts2CardDirect
+diff --git a/servers/rendering/renderer_canvas_cull.cpp b/servers/rendering/renderer_canvas_cull.cpp
+--- a/servers/rendering/renderer_canvas_cull.cpp
++++ b/servers/rendering/renderer_canvas_cull.cpp
+@@ -227,11 +227,18 @@
+ 		group->blur_mipmaps, p_modulate.components, rect->modulate.components,
+ 		_sts2_card_layer(p_group), _sts2_card_layer(image)
+ 	};
+-	if (!draw.direct()) {
++	if (!draw.direct(sts2_rgb10)) {
+ 		return false;
+ 	}
+ 
+ 	if (sts2_rgb10) {
++		if (!Sts2CardDirect::white(p_modulate.components)) {
++			static bool logged = false;
++			if (!logged) {
++				logged = true;
++				print_line("Canvas GLES: direct tinted card portrait");
++			}
++		}
+ 		if (sts2_card_shader.is_null()) {
+ 			RendererMaterialStorage *storage = RSG::material_storage;
+ 			sts2_card_shader = storage->shader_allocate();
+diff --git a/platform/android/sts2_present.h b/platform/android/sts2_present.h
+new file mode 100644
+--- /dev/null
++++ b/platform/android/sts2_present.h
+@@ -0,0 +1,37 @@
++#pragma once
++
++#include "sts2_power_saving.h"
++
++namespace Sts2Present {
++// Only the opaque native-size window, without XR or any color processing.
++// The engine still renders into its original readable texture, which may be
++// sampled earlier in this pass or read by a screenshot on the next frame.
++template <class Target, class Blit>
++inline bool eligible(const Target &rt, const Blit &blit, bool first, int no_msaa) {
++	return first && Sts2PowerSaving::textures.load(std::memory_order_relaxed) &&
++			rt.fbo && rt.view_count == 1 && !rt.direct_to_screen && !rt.is_transparent && !rt.hdr &&
++			!rt.overridden.is_overridden && rt.msaa == no_msaa && rt.color_internal_format == GL_RGB10_A2 &&
++			!blit.lens_distortion.apply && !blit.multi_view.use_layer && blit.dst_rect.position.x == 0 &&
++			blit.dst_rect.position.y == 0 && blit.dst_rect.size == rt.size;
++}
++
++// Destination is the single-sample default window framebuffer. ES 3 allows
++// normalized-to-normalized conversion. Preserve the previous read binding.
++inline bool copy(GLuint source, int width, int height) {
++	GLint samples;
++	glGetIntegerv(GL_SAMPLE_BUFFERS, &samples);
++	if (samples) {
++		return false;
++	}
++	GLint old_read;
++	glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &old_read);
++	if (GLuint(old_read) != source) {
++		glBindFramebuffer(GL_READ_FRAMEBUFFER, source);
++	}
++	glBlitFramebuffer(0, 0, width, height, 0, height, width, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
++	if (GLuint(old_read) != source) {
++		glBindFramebuffer(GL_READ_FRAMEBUFFER, old_read);
++	}
++	return true;
++}
++} // namespace Sts2Present
+diff --git a/drivers/gles3/rasterizer_gles3.cpp b/drivers/gles3/rasterizer_gles3.cpp
+--- a/drivers/gles3/rasterizer_gles3.cpp
++++ b/drivers/gles3/rasterizer_gles3.cpp
+@@ -83,6 +83,9 @@
+ #endif
+ 
+ #include "platform_gl.h"
++#ifdef ANDROID_ENABLED
++#include "platform/android/sts2_present.h"
++#endif
+ 
+ #if defined(MINGW_ENABLED) || defined(_MSC_VER)
+ #define strcpy strcpy_s
+@@ -434,6 +437,19 @@
+ 
+ 	glViewport(int(MIN(p1.x, p2.x)), int(MIN(p1.y, p2.y)), Math::abs(size.x), Math::abs(size.y));
+ 
++#ifdef ANDROID_ENABLED
++	if (GLES3::TextureStorage::system_fbo == 0 && !linear_to_srgb && flip_y &&
++			Sts2Present::eligible(*rt, p_blit, p_first, RS::VIEWPORT_MSAA_DISABLED) &&
++			Sts2Present::copy(rt->fbo, rt->size.x, rt->size.y)) {
++		static bool logged = false;
++		if (!logged) {
++			logged = true;
++			print_line("Canvas GLES: native window blit");
++		}
++		return;
++	}
++#endif
++
+ 	glActiveTexture(GL_TEXTURE0);
+ 	GLenum target = rt->view_count > 1 ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D;
+ 	glBindTexture(target, rt->color);
+diff --git a/drivers/gles3/rasterizer_canvas_gles3.h b/drivers/gles3/rasterizer_canvas_gles3.h
+--- a/drivers/gles3/rasterizer_canvas_gles3.h
++++ b/drivers/gles3/rasterizer_canvas_gles3.h
+@@ -301,6 +301,7 @@
+ 		uint16_t spine_first = 0;
+ 		uint16_t spine_count = 0;
+ 		uint16_t spine_slots = 0;
++		const Item *bar_fill = nullptr;
+ #endif
+ 		uint32_t flags = 0;
+ 		uint32_t specular_shininess = 0;
+@@ -375,6 +376,9 @@
+ 	} state;
+ 
+ 	Item *items[MAX_RENDER_ITEMS];
++#ifdef ANDROID_ENABLED
++	bool _can_draw_bar(const Item *p_first) const;
++#endif
+ 
+ 	RID default_canvas_texture;
+ 	RID default_canvas_group_material;
+diff --git a/drivers/gles3/rasterizer_canvas_gles3.cpp b/drivers/gles3/rasterizer_canvas_gles3.cpp
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -429,6 +429,12 @@
+ 
+ 	Item *ci = p_item_list;
+ 	Item *canvas_group_owner = nullptr;
++#ifdef ANDROID_ENABLED
++	const auto *target = texture_storage->get_render_target(p_to_render_target);
++	const bool direct_bars = state.clip_alpha && !p_light_list && !p_directional_light_list &&
++			p_modulate == Color(1, 1, 1, 1) && !target->direct_to_screen && !target->is_transparent &&
++			!target->hdr && !target->overridden.is_overridden && target->view_count == 1;
++#endif
+ 	bool skip_item = false;
+ 
+ 	state.last_item_index = 0;
+@@ -491,6 +497,16 @@
+ 			}
+ 		}
+ 
++		Item *direct_fill = nullptr;
++#ifdef ANDROID_ENABLED
++		// Treat the two children and their clip as one item, without flushing
++		// the current pass. Keep the first child as a ticket until recording.
++		if (ci->canvas_group_owner && direct_bars && !canvas_group_owner && !backbuffer_copy &&
++				!material_screen_texture_cached && _can_draw_bar(ci)) {
++			direct_fill = ci;
++			ci = ci->canvas_group_owner;
++		}
++#endif
+ 		if (ci->canvas_group_owner != nullptr) {
+ 			if (canvas_group_owner == nullptr) {
+ 				if (update_skeletons) {
+@@ -520,7 +536,7 @@
+ 			ci->canvas_group_owner = nullptr; //must be cleared
+ 		}
+ 
+-		if (canvas_group_owner == nullptr && ci->canvas_group != nullptr && ci->canvas_group->mode != RS::CANVAS_GROUP_MODE_CLIP_AND_DRAW) {
++		if (!direct_fill && canvas_group_owner == nullptr && ci->canvas_group != nullptr && ci->canvas_group->mode != RS::CANVAS_GROUP_MODE_CLIP_AND_DRAW) {
+ 			skip_item = true;
+ 		}
+ 
+@@ -576,11 +592,10 @@
+ 			material_screen_texture_mipmaps_cached = true;
+ 		}
+ 
+-		// just add all items for now
+ 		if (skip_item) {
+ 			skip_item = false;
+ 		} else {
+-			items[item_count++] = ci;
++			items[item_count++] = direct_fill ? direct_fill : ci;
+ 		}
+ 
+ 		if (!ci->next || item_count == MAX_RENDER_ITEMS - 1) {
+@@ -651,6 +666,14 @@
+ 
+ 	for (int i = 0; i < p_item_count; i++) {
+ 		Item *ci = items[i];
++#ifdef ANDROID_ENABLED
++		Item *bar = nullptr;
++		if (ci->canvas_group_owner) {
++			bar = ci;
++			ci = bar->canvas_group_owner;
++			bar->canvas_group_owner = nullptr;
++		}
++#endif
+ 
+ 		if (ci->final_clip_owner != state.canvas_instance_batches[state.current_batch_index].clip) {
+ 			_new_batch(batch_broken);
+@@ -696,6 +719,19 @@
+ 
+ 		GLES3::CanvasShaderData::BlendMode blend_mode = shader_data_cache ? shader_data_cache->blend_mode : GLES3::CanvasShaderData::BLEND_MODE_MIX;
+ 
++#ifdef ANDROID_ENABLED
++		if (bar) {
++			_new_batch(batch_broken);
++			const uint32_t start = state.current_batch_index;
++			_record_item_commands(ci, p_to_render_target, p_canvas_transform_inverse, current_clip, blend_mode, p_lights, index, batch_broken, r_sdf_used, Point2());
++			Batch &mask = state.canvas_instance_batches[start];
++			mask.bar_fill = bar;
++			mask.specialization |= CanvasShaderGLES3::STS2_BAR;
++			// Don't carry the extra sampler or per-bar uniforms to a sibling.
++			_new_batch(batch_broken);
++			continue;
++		}
++#endif
+ 		if (!ci->repeat_size.x && !ci->repeat_size.y) {
+ 			_record_item_commands(ci, p_to_render_target, p_canvas_transform_inverse, current_clip, blend_mode, p_lights, index, batch_broken, r_sdf_used, Point2());
+ 		} else {
+@@ -814,6 +850,24 @@
+ 		if (shader_changed || batch.specular_shininess != last_batch->specular_shininess) {
+ 			material_storage->shaders.canvas_shader.version_set_uniform(CanvasShaderGLES3::SPECULAR_SHININESS_IN, batch.specular_shininess, shader_version, variant, specialization);
+ 		}
++#ifdef ANDROID_ENABLED
++		if (batch.bar_fill) {
++			auto &shader = material_storage->shaders.canvas_shader;
++			const Item *a = batch.bar_fill, *b = a->next, *mask = b->next;
++			const auto *layer = static_cast<const Item::CommandNinePatch *>(a->commands);
++			const auto *other = static_cast<const Item::CommandNinePatch *>(b->commands);
++			const Vector2 scale(mask->final_transform[0].x, mask->final_transform[1].y);
++			auto relative = [&](const Item *p_item, const Item::CommandNinePatch *p_cmd) {
++				Vector2 offset = (p_item->final_transform[2] - mask->final_transform[2]) / scale;
++				return Vector4(offset.x, offset.y, p_cmd->rect.size.x, p_cmd->rect.size.y);
++			};
++			shader.version_set_uniform(CanvasShaderGLES3::BAR_BACK, relative(a, layer), shader_version, variant, specialization);
++			shader.version_set_uniform(CanvasShaderGLES3::BAR_FRONT, relative(b, other), shader_version, variant, specialization);
++			shader.version_set_uniform(CanvasShaderGLES3::BAR_BACK_COLOR, layer->color * a->final_modulate, shader_version, variant, specialization);
++			shader.version_set_uniform(CanvasShaderGLES3::BAR_FRONT_COLOR, other->color * b->final_modulate, shader_version, variant, specialization);
++			shader.version_set_uniform(CanvasShaderGLES3::BAR_MARGINS, layer->margin[0], layer->margin[1], layer->margin[2], layer->margin[3], shader_version, variant, specialization);
++		}
++#endif
+ 		last_batch = &batch;
+ 
+ 		const GLES3::CanvasShaderData::BlendMode blend_mode = batch.blend_mode;
+@@ -914,6 +968,61 @@
+ }
+ 
+ #ifdef ANDROID_ENABLED
++// The ordinary bar is two stretched fills under a nine-patch alpha mask.
++// Check the live render list, not just node names: mods can add another
++// child, material, light or clipping operation without replacing the scene.
++bool RasterizerCanvasGLES3::_can_draw_bar(const Item *p_first) const {
++	const Item *mask = p_first->canvas_group_owner;
++	const Item *front = p_first->next;
++	// The stock foreground fill can itself have clip_children enabled.
++	// It is an ordinary draw inside this group when no nested commands were
++	// submitted: first -> front -> mask, with the sole owner on first.
++	if (!front || front == mask || front->next != mask || front->canvas_group_owner || mask->canvas_group_owner ||
++			!mask->canvas_group || mask->canvas_group->mode != RS::CANVAS_GROUP_MODE_CLIP_ONLY || mask->canvas_group->blur_mipmaps ||
++			p_first->canvas_group) {
++		return false;
++	}
++	const auto &xf = mask->final_transform;
++	if (xf[0].y || xf[1].x || xf[0].x <= 0 || xf[1].y <= 0) {
++		return false;
++	}
++	const Item::CommandNinePatch *back = nullptr;
++	for (const Item *item : { p_first, front, mask }) {
++		const auto filter = item->texture_filter == RS::CANVAS_ITEM_TEXTURE_FILTER_DEFAULT ? state.default_filter : item->texture_filter;
++		const auto repeat = item->texture_repeat == RS::CANVAS_ITEM_TEXTURE_REPEAT_DEFAULT ? state.default_repeat : item->texture_repeat;
++		if (filter != RS::CANVAS_ITEM_TEXTURE_FILTER_LINEAR || repeat != RS::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED ||
++				item->material.is_valid() || item->material_owner || item->copy_back_buffer || item->skeleton.is_valid() ||
++				item->repeat_source_item || item->repeat_size != Point2() || item->final_clip_owner != mask->final_clip_owner ||
++				item->final_transform[0] != xf[0] || item->final_transform[1] != xf[1] ||
++				!item->commands || item->commands->next || item->commands->type != Item::Command::TYPE_NINEPATCH) {
++			return false;
++		}
++		const auto *cmd = static_cast<const Item::CommandNinePatch *>(item->commands);
++		if (!cmd->draw_center || cmd->axis_x || cmd->axis_y || cmd->rect.position != Point2() || !cmd->rect.has_area() ||
++				cmd->rect.size.x < cmd->margin[0] + cmd->margin[2] || cmd->rect.size.y < cmd->margin[1] + cmd->margin[3]) {
++			return false;
++		}
++		const auto *tex = GLES3::TextureStorage::get_singleton()->get_texture(cmd->texture);
++		if (!tex || !tex->active || tex->render_target || tex->is_from_native_handle || tex->is_proxy || tex->target != GL_TEXTURE_2D ||
++				tex->format != Image::FORMAT_RGBA8 || tex->width != tex->alloc_width || tex->height != tex->alloc_height ||
++				(cmd->source != Rect2() && cmd->source != Rect2(0, 0, tex->width, tex->height))) {
++			return false;
++		}
++		if (item == mask) {
++			return tex->path == "res://images/ui/combat/health_bar.png" && tex->width == 12 && tex->height == 10;
++		}
++		if (!back) {
++			if (tex->path != "res://images/ui/combat/health_bar_fill.png" || tex->width != 15 || tex->height != 16) {
++				return false;
++			}
++			back = cmd;
++		} else if (back->texture != cmd->texture || memcmp(back->margin, cmd->margin, sizeof(cmd->margin))) {
++			return false;
++		}
++	}
++	return false;
++}
++
+ bool RasterizerCanvasGLES3::_record_spine_slot(const Item::CommandMesh &p_mesh, const Transform2D &p_transform, const Color &p_color, uint32_t &r_index, bool &r_broken) {
+ 	Batch &current = state.canvas_instance_batches[state.current_batch_index];
+ 	const auto *shader = current.material_data ? current.material_data->shader_data : nullptr;
+@@ -1589,6 +1698,22 @@
+ 	_bind_canvas_texture(batch.tex, batch.filter, batch.repeat, batch.direct_texture);
+ 
+ #ifdef ANDROID_ENABLED
++	if (batch.bar_fill) {
++		const auto *layer = static_cast<const Item::CommandNinePatch *>(batch.bar_fill->commands);
++		auto *tex = GLES3::TextureStorage::get_singleton()->get_texture(layer->texture);
++		// Only this unlit default shader repurposes the normal sampler.
++		glActiveTexture(GL_TEXTURE0 + GLES3::Config::get_singleton()->max_texture_image_units - 6);
++		glBindTexture(GL_TEXTURE_2D, tex->tex_id);
++		tex->gl_set_filter(batch.filter);
++		tex->gl_set_repeat(batch.repeat);
++		state.diffuse_unit_active = false;
++		state.default_maps_bound = false;
++		state.current_tex = RID();
++		static unsigned rendered = 0;
++		if (rendered < 120 && ++rendered == 120) {
++			print_line("Canvas GLES: 120 direct health bars");
++		}
++	}
+ 	if (batch.spine_count) {
+ 		if (r_quad_array != state.spine->array) {
+ 			r_quad_array = state.spine->array;
+@@ -1908,6 +2033,8 @@
+ 	new_batch.instance_count = 0;
+ #ifdef ANDROID_ENABLED
+ 	new_batch.spine_count = 0;
++	new_batch.bar_fill = nullptr;
++	new_batch.specialization &= ~CanvasShaderGLES3::STS2_BAR;
+ #endif
+ 	new_batch.start = state.canvas_instance_batches[state.current_batch_index].start + state.canvas_instance_batches[state.current_batch_index].instance_count;
+ 	new_batch.instance_buffer_index = state.current_instance_buffer_index;
+diff --git a/drivers/gles3/shaders/canvas.glsl b/drivers/gles3/shaders/canvas.glsl
+--- a/drivers/gles3/shaders/canvas.glsl
++++ b/drivers/gles3/shaders/canvas.glsl
+@@ -12,6 +12,7 @@
+ USE_ATTRIBUTES = false
+ USE_INSTANCING = false
+ STS2_PLAIN_RECT = false
++STS2_BAR = false
+ 
+ #[vertex]
+ 
+@@ -332,6 +333,13 @@
+ uniform sampler2D sdf_texture; //texunit:-5
+ uniform sampler2D normal_texture; //texunit:-6
+ uniform sampler2D specular_texture; //texunit:-7
++#ifdef STS2_BAR
++uniform highp vec4 bar_back;
++uniform highp vec4 bar_front;
++uniform highp vec4 bar_back_color;
++uniform highp vec4 bar_front_color;
++uniform highp vec4 bar_margins;
++#endif
+ 
+ uniform sampler2D color_texture; //texunit:0
+ 
+@@ -554,6 +562,19 @@
+ 
+ #endif
+ 
++#ifdef STS2_BAR
++vec4 sample_bar(highp vec4 rect, vec4 tint) {
++	highp vec2 pos = pixel_size_interp - rect.xy;
++	if (any(lessThan(pos, vec2(0.0))) || any(greaterThanEqual(pos, rect.zw))) {
++		return vec4(0.0);
++	}
++	int center = 2;
++	vec2 uv = vec2(map_ninepatch_axis(pos.x, rect.z, 1.0 / 15.0, bar_margins.x, bar_margins.z, 0, center),
++			map_ninepatch_axis(pos.y, rect.w, 1.0 / 16.0, bar_margins.y, bar_margins.w, 0, center));
++	return clamp(textureLod(normal_texture, uv, 0.0) * tint, 0.0, 1.0);
++}
++#endif
++
+ float msdf_median(float r, float g, float b) {
+ 	return max(min(r, g), min(max(r, g), b));
+ }
+@@ -597,6 +618,18 @@
+ #endif
+ 
+ 	vec4 color_sample = texture(color_texture, uv);
++#ifdef STS2_BAR
++	// Compose the two fills, then apply the original mask alpha. Fixed
++	// function blending supplies the background term, including at the
++	// rounded antialiased edges and where damage uncovers the lower fill.
++	vec4 back = sample_bar(bar_back, bar_back_color);
++	vec4 front = sample_bar(bar_front, bar_front_color);
++	float weight = back.a * (1.0 - front.a);
++	float a = front.a + weight;
++	vec3 rgb = (front.rgb * front.a + back.rgb * weight) / max(a, 0.000001);
++	frag_color = vec4(rgb, a * color_sample.a * color.a);
++	return;
++#endif
+ #if !defined(USE_PRIMITIVE) && !defined(USE_ATTRIBUTES) && !defined(USE_NINEPATCH)
+ 	// Only rectangle commands carry MSDF or LCD data.
+ 	if (bool(read_draw_data_flags & INSTANCE_FLAGS_USE_MSDF)) {
