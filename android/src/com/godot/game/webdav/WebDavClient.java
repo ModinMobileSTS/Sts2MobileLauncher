@@ -43,7 +43,13 @@ public final class WebDavClient {
 	private static final MediaType XML = MediaType.get("application/xml; charset=utf-8");
 	private static final int MAX_PROPFIND_DEPTH = 8;
 
-	private final OkHttpClient http;
+	private static final OkHttpClient http = new OkHttpClient.Builder()
+		.connectTimeout(12, TimeUnit.SECONDS)
+		.readTimeout(60, TimeUnit.SECONDS)
+		.writeTimeout(60, TimeUnit.SECONDS)
+		.followSslRedirects(false)
+		.build();
+	private final Set<String> prepared = new HashSet<>();
 	private final HttpUrl rootUrl;
 	private final String authorizationHeader;
 
@@ -57,13 +63,6 @@ public final class WebDavClient {
 		}
 		this.rootUrl = ensureDirectoryUrl(parsed);
 		this.authorizationHeader = config.username.trim().isEmpty() && config.password.isEmpty() ? "" : Credentials.basic(config.username, config.password, StandardCharsets.UTF_8);
-		this.http = new OkHttpClient.Builder()
-			.connectTimeout(20, TimeUnit.SECONDS)
-			.readTimeout(60, TimeUnit.SECONDS)
-			.writeTimeout(60, TimeUnit.SECONDS)
-			.followRedirects(true)
-			.followSslRedirects(true)
-			.build();
 	}
 
 	public String getRootUrl() {
@@ -85,7 +84,11 @@ public final class WebDavClient {
 				current.append('/');
 			}
 			current.append(part);
-			mkcolIfNeeded(current + "/");
+			String parent = current + "/";
+			if (!prepared.contains(parent)) {
+				mkcolIfNeeded(parent);
+				prepared.add(parent);
+			}
 		}
 	}
 
@@ -109,13 +112,13 @@ public final class WebDavClient {
 				return new byte[0];
 			}
 			try (InputStream input = body.byteStream(); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-				copy(input, output);
+				copy(input, output, 8L * 1024 * 1024);
 				return output.toByteArray();
 			}
 		}
 	}
 
-	public void downloadFile(String relativePath, File out) throws Exception {
+	void downloadFile(String relativePath, File out, long limit) throws Exception {
 		Request request = requestBuilder(relativePath).get().build();
 		try (Response response = http.newCall(request).execute()) {
 			requireSuccess(response, "download " + relativePath);
@@ -128,7 +131,7 @@ public final class WebDavClient {
 				throw new IOException("Unable to create directory: " + parent.getAbsolutePath());
 			}
 			try (InputStream input = new BufferedInputStream(body.byteStream()); OutputStream output = new BufferedOutputStream(new FileOutputStream(out))) {
-				copy(input, output);
+				copy(input, output, limit);
 			}
 		}
 	}
@@ -318,15 +321,7 @@ public final class WebDavClient {
 		if (response.isSuccessful() || response.code() == 207) {
 			return;
 		}
-		String body = "";
-		ResponseBody responseBody = response.body();
-		if (responseBody != null) {
-			try {
-				body = responseBody.string();
-			} catch (Exception ignored) {
-			}
-		}
-		throw new IOException("WebDAV " + operation + " failed: HTTP " + response.code() + " " + response.message() + (body.isEmpty() ? "" : " - " + truncate(body, 240)));
+		throw new IOException("WebDAV " + operation + " failed: HTTP " + response.code());
 	}
 
 	private static HttpUrl ensureDirectoryUrl(HttpUrl url) {
@@ -419,15 +414,12 @@ public final class WebDavClient {
 		return value;
 	}
 
-	private static String truncate(String value, int max) {
-		String text = value == null ? "" : value.replace('\r', ' ').replace('\n', ' ').trim();
-		return text.length() <= max ? text : text.substring(0, max) + "…";
-	}
-
-	private static void copy(InputStream input, OutputStream output) throws IOException {
+	private static void copy(InputStream input, OutputStream output, long remaining) throws IOException {
 		byte[] buffer = new byte[8192];
 		int read;
 		while ((read = input.read(buffer)) != -1) {
+			remaining -= read;
+			if (remaining < 0) throw new IOException("WebDAV response exceeds size limit");
 			output.write(buffer, 0, read);
 		}
 	}

@@ -13,6 +13,7 @@ public final class StartupHealthTracker {
 	}
 
 	public static void markGameLaunchStarted(Context context) {
+		CloudSyncQueue.cancelAutomatic(context);
 		SharedPreferences preferences = getPreferences(context);
 		preferences.edit()
 			.putBoolean(KEY_PENDING_LAUNCH, true)

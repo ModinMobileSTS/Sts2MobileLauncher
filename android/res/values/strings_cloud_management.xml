@@ -1,0 +1,29 @@
+<resources>
+    <string name="cloud_dashboard">Compare saves and review pending syncs</string>
+    <string name="cloud_local">On this device</string>
+    <string name="cloud_reading">Reading save details…</string>
+    <string name="cloud_compare">Compare with %1$s</string>
+    <string name="cloud_compare_hint">Choose a service to read its saves without syncing. Compare with both to see all three copies. File counts include supported history files; unverified means no reliable hash was available.</string>
+    <string name="cloud_no_success">No completed sync recorded for this profile and destination.</string>
+    <string name="cloud_same">All %1$d supported files match.</string>
+    <string name="cloud_differences">Only here: %1$d · Only online: %2$d\nDifferent: %3$d · Unverified: %4$d</string>
+    <string name="cloud_list">Refresh list</string>
+    <string name="cloud_pull">Download</string>
+    <string name="cloud_push">Upload</string>
+    <string name="cloud_pending">Pending: %1$s · %2$s</string>
+    <string name="cloud_retry">Retry</string>
+    <string name="cloud_auto_retry">The launcher can retry this clean-exit upload once when online, if your saves are unchanged.</string>
+    <string name="cloud_retry_hint">Check the latest files and retry without forcing an overwrite? Downloads back up local files first. Conflicting changes require a new decision.</string>
+    <string name="cloud_dismiss">Remove from pending</string>
+    <string name="cloud_network_error">Connection lost or server unreachable. Check your network and retry.</string>
+    <string name="cloud_timeout">Connection timed out. Check your network and retry.</string>
+    <string name="cloud_credentials">Access denied. Check the account and permissions.</string>
+    <string name="cloud_conflicts">Choose which saves to keep.</string>
+    <string name="cloud_changed">The profile, destination or saves changed. Compare again before syncing.</string>
+    <string name="cloud_failed">Could not complete the operation.</string>
+    <string name="cloud_reconnecting">Steam Cloud disconnected. Reconnecting…</string>
+    <string name="cloud_no_preview">Could not load all save details. Check both copies before choosing.</string>
+    <string name="cloud_whole_scope">This choice applies to all supported files in this profile, not just the conflicting slots. Files missing from the chosen side are not deleted on the other side.</string>
+    <string name="cloud_results">Save maintenance</string>
+    <string name="cloud_damage_blocked">A save appears damaged: %1$s. Check the save comparison and restore a valid copy before syncing.</string>
+</resources>

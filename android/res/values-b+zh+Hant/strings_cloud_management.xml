@@ -1,0 +1,29 @@
+<resources>
+    <string name="cloud_dashboard">存檔比較與待處理同步</string>
+    <string name="cloud_local">手機本機</string>
+    <string name="cloud_reading">正在讀取存檔詳情…</string>
+    <string name="cloud_compare">比較 %1$s</string>
+    <string name="cloud_compare_hint">點選雲端服務只讀取存檔，不執行同步。分別比較兩個服務即可查看三方進度。檔案統計包含支援的對局歷史；未核實表示缺少可用的檔案摘要。</string>
+    <string name="cloud_no_success">目前設定與此目標暫無成功紀錄。</string>
+    <string name="cloud_same">全部 %1$d 個支援的檔案一致。</string>
+    <string name="cloud_differences">僅本機 %1$d · 僅雲端 %2$d\n內容不同 %3$d · 未核實 %4$d</string>
+    <string name="cloud_list">重新整理清單</string>
+    <string name="cloud_pull">下載</string>
+    <string name="cloud_push">上傳</string>
+    <string name="cloud_pending">待處理：%1$s · %2$s</string>
+    <string name="cloud_retry">重試</string>
+    <string name="cloud_auto_retry">這是正常退出後的上傳。連線後若存檔未變，啟動器可自動重試一次。</string>
+    <string name="cloud_retry_hint">重新檢查最新存檔並重試？下載前先備份本機檔案，不沿用強制覆寫選擇；雙方都有變更時需重新確認。</string>
+    <string name="cloud_dismiss">移出待處理</string>
+    <string name="cloud_network_error">連線中斷或伺服器無法連線。請檢查網路後重試。</string>
+    <string name="cloud_timeout">連線逾時。請檢查網路後重試。</string>
+    <string name="cloud_credentials">存取遭拒。請檢查帳號和存取權限。</string>
+    <string name="cloud_conflicts">請確認要保留的存檔。</string>
+    <string name="cloud_changed">設定、同步目標或存檔已變更，請重新比較再同步。</string>
+    <string name="cloud_failed">操作未完成。</string>
+    <string name="cloud_reconnecting">Steam Cloud 連線中斷，正在重新連線…</string>
+    <string name="cloud_no_preview">未能載入完整的存檔詳情，請核對雙方存檔再選擇。</string>
+    <string name="cloud_whole_scope">此選擇適用於目前設定的全部可同步檔案，並非僅衝突欄位。所選一側缺少的檔案不會從另一側刪除。</string>
+    <string name="cloud_results">存檔維護結果</string>
+    <string name="cloud_damage_blocked">存檔疑似損壞：%1$s。請比較存檔，還原有效副本後再同步。</string>
+</resources>

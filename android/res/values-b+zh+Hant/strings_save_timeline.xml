@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="save_timeline_title">存檔時間軸</string>
+    <string name="save_timeline_subtitle">啟動前與正常結束遊戲後自動建立快照。還原前可與目前的存檔比較。</string>
+    <string name="save_timeline_loading">正在讀取快照…</string>
+    <string name="save_timeline_summary">共 %1$d 個快照 · 已保護 %2$d 個 · 無法讀取 %3$d 個\n最近：%4$s</string>
+    <string name="save_timeline_retention">保留最近 %1$d 個未保護的快照。已收藏或鎖定的快照另外保留，數量不限。取消最後一項保護後，下次建立快照時可能會清除此快照。</string>
+    <string name="save_timeline_favorite">收藏</string>
+    <string name="save_timeline_unfavorite">取消收藏</string>
+    <string name="save_timeline_lock">鎖定</string>
+    <string name="save_timeline_unlock">解除鎖定</string>
+    <string name="save_timeline_locked">已鎖定</string>
+    <string name="save_timeline_unlock_confirm">要取消「%1$s」的這項保護嗎？只有既未鎖定也未收藏的快照才會被清除。</string>
+    <string name="save_timeline_preview">檢查並預覽</string>
+    <string name="save_timeline_checking">正在驗證快照並讀取存檔…</string>
+    <string name="save_timeline_local">目前的存檔</string>
+    <string name="save_timeline_snapshot">快照</string>
+    <string name="save_timeline_game">遊戲版本：%1$s</string>
+    <string name="save_timeline_mods">已啟用的 MOD（%1$d）</string>
+    <string name="save_timeline_mods_unknown">已啟用的 MOD：未記錄</string>
+    <string name="save_timeline_environment">還原將取代整個存檔資料夾（包含已儲存的設定），不會安裝快照記錄的遊戲版本或 MOD。</string>
+    <string name="save_timeline_unreadable">無法讀取 %1$s：%2$s</string>
+    <string name="save_timeline_damaged">此快照包含損壞的存檔，請選擇其他快照還原。</string>
+    <string name="save_timeline_local_damage">目前部分存檔可能已損壞，仍可使用正常的快照還原。</string>
+    <string name="save_timeline_changed">目前的啟動設定、帳號或快照已變更，請重新開啟時間軸並確認預覽。</string>
+</resources>

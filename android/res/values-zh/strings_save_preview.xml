@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="save_preview_explanation">普通存档和 MOD 存档的档位相互独立。即使只启用界面 MOD，游戏也可能切换到 MOD 存档。预览仅检查当前存档和每个档位最近一局历史记录的 JSON 格式，不能保证游戏可正常读档。</string>
+	<string name="save_preview_standard">普通存档</string>
+	<string name="save_preview_modded">MOD 存档</string>
+	<string name="save_preview_slot">%1$s · 档位 %2$d</string>
+	<string name="save_preview_empty_slots">%1$s · 可用来源中无数据的档位：%2$s</string>
+	<string name="save_preview_selected">%1$s · 上次选择</string>
+	<string name="save_preview_unavailable">此来源不可用</string>
+	<string name="save_preview_empty">此档位无存档</string>
+	<string name="save_preview_prefs_only">仅有偏好设置</string>
+	<string name="save_preview_unknown">未记录或无法识别</string>
+	<string name="save_preview_unknown_file">%1$s：无法识别存档格式。</string>
+	<string name="save_preview_unavailable_file">%1$s：文件不可用或超出预览限制（每个文件 8 MiB）。</string>
+	<string name="save_preview_damaged">%1$s：可能已损坏。文件为空、内容不完整或 JSON 格式无效。</string>
+	<string name="save_preview_progress">累计进度</string>
+	<string name="save_preview_single">单人对局</string>
+	<string name="save_preview_multiplayer">联机对局</string>
+	<string name="save_preview_time">游玩 %1$d 小时 %2$d 分钟</string>
+	<string name="save_preview_wins">胜利 %1$d 次</string>
+	<string name="save_preview_losses">失败 %1$d 次</string>
+	<string name="save_preview_climbed">累计攀爬 %1$d 层</string>
+	<string name="save_preview_unlocks">解锁 %1$d 项</string>
+	<string name="save_preview_ironclad">铁甲战士</string>
+	<string name="save_preview_silent">静默猎手</string>
+	<string name="save_preview_defect">故障机器人</string>
+	<string name="save_preview_regent">储君</string>
+	<string name="save_preview_necrobinder">亡灵契约师</string>
+	<string name="save_preview_act">第 %1$d 幕</string>
+	<string name="save_preview_floor">第 %1$d 层</string>
+	<string name="save_preview_ascension">进阶 %1$d</string>
+	<string name="save_preview_modified">修改时间：%1$s</string>
+	<string name="save_preview_history">最近一局历史记录中的游戏版本：%1$s</string>
+	<string name="save_preview_settings">账号 MOD 设置</string>
+	<string name="save_preview_settings_note">读取各来源的 settings.save。这里显示的是勾选的 MOD，并非某局所需的 MOD 清单。</string>
+	<string name="save_preview_mods_on">MOD 总开关已开启</string>
+	<string name="save_preview_mods_off">MOD 总开关已关闭</string>
+	<string name="save_preview_mod_count">已勾选 %1$d 个 MOD，列表共 %2$d 个</string>
+</resources>

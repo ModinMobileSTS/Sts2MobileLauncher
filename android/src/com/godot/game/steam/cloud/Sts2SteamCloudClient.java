@@ -7,8 +7,6 @@ import android.util.Log;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.GeneratedMessage;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -16,11 +14,8 @@ import java.io.InputStream;
 import java.io.RandomAccessFile;
 import java.io.PrintWriter;
 import java.io.StringWriter;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
-import java.net.SocketTimeoutException;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Instant;
@@ -36,10 +31,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
 import java.security.MessageDigest;
 
 import in.dragonbra.javasteam.enums.EResult;
@@ -54,13 +46,11 @@ import in.dragonbra.javasteam.steam.authentication.AuthSessionDetails;
 import in.dragonbra.javasteam.steam.authentication.IAuthenticator;
 import in.dragonbra.javasteam.steam.discovery.FileServerListProvider;
 import in.dragonbra.javasteam.steam.discovery.ServerRecord;
-import in.dragonbra.javasteam.steam.discovery.SmartCMServerList;
 import in.dragonbra.javasteam.steam.handlers.steamcloud.AppFileChangeList;
 import in.dragonbra.javasteam.steam.handlers.steamcloud.AppFileInfo;
 import in.dragonbra.javasteam.steam.handlers.steamcloud.FileDownloadInfo;
 import in.dragonbra.javasteam.steam.handlers.steamcloud.FileUploadBlockDetails;
 import in.dragonbra.javasteam.steam.handlers.steamcloud.FileUploadInfo;
-import in.dragonbra.javasteam.steam.handlers.steamcloud.HttpHeaders;
 import in.dragonbra.javasteam.steam.handlers.steamcloud.SteamCloud;
 import in.dragonbra.javasteam.steam.handlers.steamuser.LogOnDetails;
 import in.dragonbra.javasteam.steam.handlers.steamuser.SteamUser;
@@ -76,24 +66,21 @@ import in.dragonbra.javasteam.types.AsyncJobSingle;
 import in.dragonbra.javasteam.types.SteamID;
 import in.dragonbra.javasteam.util.log.LogListener;
 import in.dragonbra.javasteam.util.log.LogManager;
-import okhttp3.RequestBody;
+import top.apricityx.workshop.steam.protocol.SteamNetworkRoutes;
 import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.Response;
 
 public final class Sts2SteamCloudClient implements AutoCloseable {
     private static final String TAG = "Sts2SteamCloud";
-    private static final long CONNECT_TIMEOUT_MS = 40_000L;
+    private static final OkHttpClient DIRECT_HTTP = com.godot.game.steam.core.SteamNetworkClientFactory.createDefaultClient()
+        .newBuilder().proxy(Proxy.NO_PROXY).fastFallback(true).followRedirects(false).followSslRedirects(false).build();
+    private static final SteamCloudHttp CLOUD_HTTP = new SteamCloudHttp(DIRECT_HTTP);
     private static final long AUTH_START_TIMEOUT_MS = 60_000L;
     private static final long AUTH_POLL_TIMEOUT_MS = 4L * 60L * 1000L;
     private static final long LOGON_TIMEOUT_MS = 45_000L;
     private static final long RPC_TIMEOUT_MS = 90_000L;
-    private static final long DOWNLOAD_TIMEOUT_MS = 60_000L;
+    static final int MAX_CLOUD_FILE_BYTES = 8 * 1024 * 1024;
     private static final long CALLBACK_POLL_TIMEOUT_MS = 250L;
-    private static final int DOWNLOAD_MAX_ATTEMPTS = 4;
-    private static final int FILE_UPLOAD_MAX_ATTEMPTS = 2;
     private static final int CLOUD_ALL_PLATFORMS = 0xFFFF_FFFF;
-    private static final long[] DOWNLOAD_RETRY_DELAYS_MS = new long[] { 2_000L, 5_000L, 10_000L };
     private static final int BEGIN_FILE_UPLOAD_MAX_ATTEMPTS = 5;
     private static final long[] BEGIN_FILE_UPLOAD_RETRY_DELAYS_MS = new long[] { 2_000L, 5_000L, 10_000L };
     private static final long[] BEGIN_FILE_UPLOAD_DUPLICATE_RETRY_DELAYS_MS =
@@ -109,21 +96,18 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
     private static final String LAST_CM_ENDPOINT_FILE_NAME = "last-websocket-cm-endpoint.txt";
     private static final String CM_SERVER_LIST_FILE_NAME = "steam-cm-server-list.bin";
 
-    private final SteamClient steamClient;
-    private final CallbackManager callbackManager;
-    private final SteamUser steamUser;
-    private final SteamCloud steamCloud;
-    private final Cloud cloudService;
-    private final OkHttpClient httpClient;
+    private final SteamConfiguration configuration;
+    private SteamClient steamClient;
+    private SteamUser steamUser;
+    private SteamCloud steamCloud;
+    private Cloud cloudService;
     private final File lastCmEndpointFile;
     private final boolean wattAccelerationEnabled;
     private final EnumSet<ProtocolTypes> protocolTypes = EnumSet.of(ProtocolTypes.WEB_SOCKET);
     private final JavaSteamLogCollector javaSteamLogCollector;
-    private final AtomicBoolean running = new AtomicBoolean(false);
-    private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
-    private final CompletableFuture<Void> connectedFuture = new CompletableFuture<>();
-    private final CompletableFuture<Void> disconnectedFuture = new CompletableFuture<>();
-    private final CompletableFuture<LoggedOnCallback> loggedOnFuture = new CompletableFuture<>();
+    private CompletableFuture<Void> disconnectedFuture;
+    private CompletableFuture<LoggedOnCallback> loggedOnFuture;
+    private volatile boolean closed;
     private volatile String currentStage = "startup";
     private volatile boolean connectedCallbackReceived = false;
     private volatile String loggedOnResultDescription = "<not received>";
@@ -141,20 +125,9 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
     private volatile long cmConnectWaitMs = -1L;
     private final Object diagnosticEventsLock = new Object();
     private final ArrayDeque<String> diagnosticEvents = new ArrayDeque<>();
-    private Thread callbackThread;
-
-    private static final class PreparedServerRecord {
-        private final ServerRecord serverRecord;
-        private final String candidateSourceDescription;
-
-        private PreparedServerRecord(ServerRecord serverRecord, String candidateSourceDescription) {
-            this.serverRecord = serverRecord;
-            this.candidateSourceDescription = candidateSourceDescription;
-        }
-    }
+    private volatile Thread callbackThread;
 
     public Sts2SteamCloudClient(Context context) {
-        applyProxySystemProperties();
 
         File outputDir = new File(new File(context.getFilesDir(), "steam"), OUTPUT_DIR_NAME);
         if (!outputDir.isDirectory()) {
@@ -163,65 +136,16 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
         lastCmEndpointFile = new File(outputDir, LAST_CM_ENDPOINT_FILE_NAME);
 
         wattAccelerationEnabled = false;
-        httpClient = com.godot.game.steam.core.SteamNetworkClientFactory.createDefaultClient();
-        Log.i(TAG, "Steam Cloud direct OkHttp transport enabled.");
-
         File cmServerListFile = new File(outputDir, CM_SERVER_LIST_FILE_NAME);
-        SteamConfiguration steamConfiguration = SteamConfiguration.create(builder -> {
-            builder.withHttpClient(httpClient);
-            builder.withConnectionTimeout(CONNECT_TIMEOUT_MS);
+        configuration = SteamConfiguration.create(builder -> {
+            builder.withHttpClient(DIRECT_HTTP);
+            builder.withConnectionTimeout(SteamCloudCm.HANDSHAKE_MS);
             builder.withProtocolTypes(protocolTypes);
             builder.withServerListProvider(new FileServerListProvider(cmServerListFile));
         });
-
+        steamClient = new SteamClient(configuration);
         javaSteamLogCollector = new JavaSteamLogCollector();
         LogManager.addListener(javaSteamLogCollector);
-        steamClient = new SteamClient(steamConfiguration);
-        callbackManager = new CallbackManager(steamClient);
-        steamUser = requireNonNull(steamClient.getHandler(SteamUser.class), "SteamUser handler");
-        steamCloud = requireNonNull(steamClient.getHandler(SteamCloud.class), "SteamCloud handler");
-        SteamUnifiedMessages unifiedMessages = requireNonNull(
-            steamClient.getHandler(SteamUnifiedMessages.class),
-            "SteamUnifiedMessages handler"
-        );
-        cloudService = unifiedMessages.createService(Cloud.class);
-
-        callbackManager.subscribe(ConnectedCallback.class, callback -> {
-            connectedCallbackReceived = true;
-            recordDiagnosticEvent("connected_callback received stage=" + currentStage);
-            Log.i(TAG, "Connected to Steam.");
-            connectedFuture.complete(null);
-        });
-        callbackManager.subscribe(DisconnectedCallback.class, callback -> {
-            String reason = callback.isUserInitiated() ? "user initiated" : "unexpected";
-            disconnectedDescription = reason;
-            recordDiagnosticEvent("disconnected_callback reason=" + reason + " stage=" + currentStage);
-            Log.i(TAG, "Disconnected from Steam (" + reason + ") during " + currentStage + '.');
-            if (!shuttingDown.get()) {
-                IllegalStateException error = new IllegalStateException(buildDisconnectFailureMessage(reason));
-                disconnectedFuture.completeExceptionally(error);
-                connectedFuture.completeExceptionally(error);
-                loggedOnFuture.completeExceptionally(error);
-            }
-        });
-        callbackManager.subscribe(LoggedOnCallback.class, callback -> {
-            loggedOnResultDescription = String.valueOf(callback.getResult());
-            SteamID steamID = callback.getClientSteamID();
-            currentSteamId64 = steamID == null ? "" : String.valueOf(steamID.convertToUInt64());
-            loggedOnCallbackSteamId64 = currentSteamId64;
-            SteamID clientSteamId = steamClient.getSteamID();
-            steamClientSteamId64 = clientSteamId == null ? "" : String.valueOf(clientSteamId.convertToUInt64());
-            recordDiagnosticEvent(
-                "logged_on_callback result="
-                    + callback.getResult()
-                    + " callbackSteamIdResolved="
-                    + !isBlank(loggedOnCallbackSteamId64)
-                    + " clientSteamIdResolved="
-                    + !isBlank(steamClientSteamId64)
-            );
-            Log.i(TAG, "Steam logon result: " + callback.getResult());
-            loggedOnFuture.complete(callback);
-        });
     }
 
     public void beginOperationDiagnostics(String operation, String accountName, boolean hasGuardData) {
@@ -264,75 +188,77 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
     }
 
     public void start() throws Exception {
+        SteamCloudCm selector = new SteamCloudCm(SteamNetworkRoutes.Companion.getCurrent().getCm());
+        long started = System.nanoTime();
+        List<SteamCloudCm.Candidate> candidates = candidates(selector);
+        cmServerSelectionMs = elapsedMillis(started);
+        long connectStarted = System.nanoTime();
         try {
-            running.set(true);
-            recordDiagnosticEvent("callback_thread starting");
-            callbackThread = new Thread(() -> {
-                while (running.get()) {
-                    try {
-                        callbackManager.runWaitCallbacks(CALLBACK_POLL_TIMEOUT_MS);
-                    } catch (Throwable error) {
-                        if (shuttingDown.get() || !running.get()) {
-                            break;
-                        }
-                        recordDiagnosticEvent("callback_loop_failed " + describeThrowable(error));
-                        Log.e(TAG, "Steam callback loop failed unexpectedly.", error);
-                        connectedFuture.completeExceptionally(error);
-                        loggedOnFuture.completeExceptionally(error);
-                        disconnectedFuture.completeExceptionally(error);
-                        break;
-                    }
+            ServerRecord record = selector.connect(candidates, started, this::connectCandidate);
+            steamUser = requireNonNull(steamClient.getHandler(SteamUser.class), "SteamUser handler");
+            steamCloud = requireNonNull(steamClient.getHandler(SteamCloud.class), "SteamCloud handler");
+            SteamUnifiedMessages unified = requireNonNull(steamClient.getHandler(SteamUnifiedMessages.class), "SteamUnifiedMessages handler");
+            cloudService = unified.createService(Cloud.class);
+            persistResolvedWebSocketEndpoint(record);
+        } finally {
+            cmConnectWaitMs = elapsedMillis(connectStarted);
+        }
+    }
+
+    List<SteamCloudCm.Candidate> candidates(SteamCloudCm selector) throws InterruptedException {
+        return selector.candidates(steamClient.getServers(), readOptionalTextFile(lastCmEndpointFile));
+    }
+
+    private void connectCandidate(ServerRecord record, String source, long timeoutMs) throws IOException, InterruptedException {
+        if (closed) throw new InterruptedException();
+        // A timed-out JavaSteam client can still publish callbacks. Never share its queue or futures
+        // with the next candidate, especially the login result and disconnect signal.
+        if (steamClient == null) steamClient = new SteamClient(configuration);
+        SteamClient attempt = steamClient;
+        CallbackManager callbacks = new CallbackManager(attempt);
+        CompletableFuture<Void> connected = new CompletableFuture<>();
+        CompletableFuture<Void> disconnected = new CompletableFuture<>();
+        CompletableFuture<LoggedOnCallback> loggedOn = new CompletableFuture<>();
+        disconnectedFuture = disconnected;
+        loggedOnFuture = loggedOn;
+        candidateSourceDescription = source;
+        resolvedServerDescription = describeServerRecord(record);
+        connectedCallbackReceived = false;
+        disconnectedDescription = "<not observed>";
+        callbacks.subscribe(ConnectedCallback.class, ignored -> connected.complete(null));
+        callbacks.subscribe(DisconnectedCallback.class, callback -> {
+            String reason = callback.isUserInitiated() ? "user initiated" : "unexpected";
+            if (callbackThread == Thread.currentThread()) disconnectedDescription = reason;
+            disconnected.completeExceptionally(new IOException(buildDisconnectFailureMessage(reason)));
+        });
+        callbacks.subscribe(LoggedOnCallback.class, callback -> {
+            loggedOnResultDescription = String.valueOf(callback.getResult());
+            SteamID id = callback.getClientSteamID();
+            loggedOnCallbackSteamId64 = id == null ? "" : String.valueOf(id.convertToUInt64());
+            loggedOn.complete(callback);
+        });
+        Thread thread = new Thread(() -> {
+            while (callbackThread == Thread.currentThread()) {
+                try {
+                    callbacks.runWaitCallbacks(CALLBACK_POLL_TIMEOUT_MS);
+                } catch (Exception failure) {
+                    disconnected.completeExceptionally(failure);
+                    break;
                 }
-            }, "steam-cloud-client-callbacks");
-            callbackThread.setDaemon(true);
-            callbackThread.start();
-            recordDiagnosticEvent("callback_thread started");
-
-            PreparedServerRecord preparedServerRecord;
-            long serverSelectionStartedAtNs = System.nanoTime();
-            try {
-                recordDiagnosticEvent("cm_server_selection begin");
-                preparedServerRecord = selectWebSocketServerRecord();
-            } finally {
-                cmServerSelectionMs = elapsedMillis(serverSelectionStartedAtNs);
-                recordDiagnosticEvent("cm_server_selection end durationMs=" + cmServerSelectionMs);
             }
-            ServerRecord serverRecord = preparedServerRecord == null ? null : preparedServerRecord.serverRecord;
-            if (serverRecord == null) {
-                throw new IllegalStateException(
-                    "Steam server list returned no websocket CM candidate, and no fallback websocket endpoint was available."
-                );
-            }
-
-            candidateSourceDescription = preparedServerRecord.candidateSourceDescription;
-            resolvedServerDescription = describeServerRecord(serverRecord);
-            recordDiagnosticEvent(
-                "cm_connect begin endpoint="
-                    + resolvedServerDescription
-                    + " source="
-                    + candidateSourceDescription
-            );
-            Log.i(
-                TAG,
-                "Connecting to Steam websocket CM endpoint="
-                    + resolvedServerDescription
-                    + " source="
-                    + candidateSourceDescription
-            );
-            long connectStartedAtNs = System.nanoTime();
-            try {
-                steamClient.connect(serverRecord);
-                waitForStage(connectedFuture, CONNECT_TIMEOUT_MS, "Steam connect");
-            } finally {
-                cmConnectWaitMs = elapsedMillis(connectStartedAtNs);
-                recordDiagnosticEvent("cm_connect wait_finished durationMs=" + cmConnectWaitMs);
-            }
-            persistResolvedWebSocketEndpoint(serverRecord);
-            recordDiagnosticEvent("cm_connect endpoint_persisted");
-        } catch (Exception error) {
-            recordDiagnosticEvent("cm_connect failed " + describeThrowable(error));
-            Log.e(TAG, "Steam connect failed during " + currentStage + '.', error);
-            throw error;
+        }, "steam-cloud-client-callbacks");
+        callbackThread = thread;
+        thread.setDaemon(true);
+        thread.start();
+        try {
+            attempt.connect(record);
+            waitForStage(connected, timeoutMs, "Steam connect");
+            connectedCallbackReceived = true;
+        } catch (InterruptedException interrupted) {
+            throw interrupted;
+        } catch (Exception failure) {
+            disconnect();
+            throw new IOException("Steam CM connection failed", failure);
         }
     }
 
@@ -518,35 +444,7 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
         long expectedRawSize,
         String expectedSha1
     ) throws Exception {
-        for (int attempt = 1; attempt <= DOWNLOAD_MAX_ATTEMPTS; attempt++) {
-            try {
-                return downloadFileOnce(appId, remotePath, outputFile, expectedRawSize, expectedSha1);
-            } catch (Exception error) {
-                if (!isRetryableDownloadException(error) || attempt >= DOWNLOAD_MAX_ATTEMPTS) {
-                    Log.e(TAG, "Steam Cloud file download failed for " + remotePath + '.', error);
-                    throw error;
-                }
-
-                long delayMs = downloadRetryDelayMs(attempt);
-                Log.w(
-                    TAG,
-                    "Steam Cloud download failed transiently for "
-                        + remotePath
-                        + ": "
-                        + sanitizeSingleLine(error.getMessage())
-                        + "; retrying attempt "
-                        + (attempt + 1)
-                        + "/"
-                        + DOWNLOAD_MAX_ATTEMPTS
-                        + " after "
-                        + delayMs
-                        + "ms.",
-                    error
-                );
-                sleepBeforeRetry(delayMs);
-            }
-        }
-        throw new IllegalStateException("Steam Cloud download failed without completing: " + remotePath);
+        return SteamCloudHttp.readWithRetries(() -> downloadFileOnce(appId, remotePath, outputFile, expectedRawSize, expectedSha1));
     }
 
     private DownloadResult downloadFileOnce(
@@ -557,104 +455,31 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
         String expectedSha1
     ) throws Exception {
         long startedAtNs = System.nanoTime();
-        long rpcMs = 0L;
-        long httpMs = 0L;
-        long unzipMs = 0L;
-        long writeMs = 0L;
-        long compressedBytesCount = 0L;
-        long rawBytesCount = 0L;
-        boolean decompressed = false;
-        Log.i(TAG, "Downloading Steam Cloud file: " + remotePath);
         long rpcStartedAtNs = System.nanoTime();
         FileDownloadInfo info = waitForStageWithRetries(
             () -> steamCloud.clientFileDownload(appId, remotePath),
             RPC_TIMEOUT_MS,
             "ClientFileDownload"
         );
-        rpcMs = elapsedMillis(rpcStartedAtNs);
-
+        long rpcMs = elapsedMillis(rpcStartedAtNs);
         if (info.getUrlHost().isEmpty()) {
             throw new IllegalStateException("Steam returned an empty download host for " + remotePath);
         }
-
-        String scheme = info.getUseHttps() ? "https://" : "http://";
-        String url = scheme + info.getUrlHost() + info.getUrlPath();
-        Request.Builder requestBuilder = new Request.Builder().url(url);
-        for (HttpHeaders header : info.getRequestHeaders()) {
-            requestBuilder.addHeader(header.getName(), header.getValue());
-        }
-
-        byte[] compressedBytes;
-        long httpStartedAtNs = System.nanoTime();
-        try {
-            try (Response response = httpClient.newCall(requestBuilder.build()).execute()) {
-                if (!response.isSuccessful()) {
-                    throw new HttpStatusIOException(response.code(), "downloading", remotePath);
-                }
-                if (response.body() == null) {
-                    throw new IOException("Steam returned an empty response body for " + remotePath);
-                }
-                compressedBytes = response.body().bytes();
-            }
-        } catch (IOException error) {
-            if (error instanceof HttpStatusIOException) {
-                throw error;
-            }
-            throw new HttpTransferIOException("HTTP transfer failed when downloading " + remotePath, error);
-        }
-        httpMs = elapsedMillis(httpStartedAtNs);
-        compressedBytesCount = compressedBytes.length;
-
-        byte[] rawBytes = compressedBytes;
-        if (info.getRawFileSize() != info.getFileSize()) {
-            long unzipStartedAtNs = System.nanoTime();
-            rawBytes = maybeUnzip(compressedBytes, remotePath);
-            unzipMs = elapsedMillis(unzipStartedAtNs);
-            decompressed = true;
-        }
-        rawBytesCount = rawBytes.length;
-        validateDownloadedBytes(rawBytes, expectedRawSize, expectedSha1, remotePath);
-
-        File parent = outputFile.getParentFile();
-        ensureDirectoryExists(parent, "output directory");
-        long writeStartedAtNs = System.nanoTime();
-        try (FileOutputStream outputStream = new FileOutputStream(outputFile, false)) {
-            outputStream.write(rawBytes);
-        }
-        writeMs = elapsedMillis(writeStartedAtNs);
-        long totalMs = elapsedMillis(startedAtNs);
-        Log.i(
-            TAG,
-            "Downloaded Steam Cloud file: "
-                + remotePath
-                + " totalMs="
-                + totalMs
-                + " rpcMs="
-                + rpcMs
-                + " httpMs="
-                + httpMs
-                + " unzipMs="
-                + unzipMs
-                + " writeMs="
-                + writeMs
-                + " compressedBytes="
-                + compressedBytesCount
-                + " rawBytes="
-                + rawBytesCount
-                + " output="
-                + outputFile.getAbsolutePath()
+        currentStage = "Steam Cloud HTTP download";
+        SteamCloudHttp.Timing timing = CLOUD_HTTP.download(
+            info, outputFile, expectedRawSize, expectedSha1
         );
         return new DownloadResult(
             remotePath,
             outputFile.getAbsolutePath(),
-            compressedBytesCount,
-            rawBytesCount,
-            decompressed,
+            timing.compressedBytes,
+            timing.rawBytes,
+            timing.decompressed,
             rpcMs,
-            httpMs,
-            unzipMs,
-            writeMs,
-            totalMs
+            timing.httpMs,
+            timing.unzipMs,
+            timing.writeMs,
+            elapsedMillis(startedAtNs)
         );
     }
 
@@ -722,32 +547,6 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
         }
         byte[] sha1Bytes = sha1Bytes(sourceFile);
         String sha1Hex = bytesToHex(sha1Bytes);
-        Exception lastError = null;
-        for (int attempt = 1; attempt <= FILE_UPLOAD_MAX_ATTEMPTS; attempt++) {
-            try {
-                return uploadFileWithClientFileUpload(appId, remotePath, sourceFile, uploadBatchId, sha1Bytes, sha1Hex, attempt);
-            } catch (Exception error) {
-                lastError = error;
-                if (attempt >= FILE_UPLOAD_MAX_ATTEMPTS || !isRetryableSteamCloudException(error)) {
-                    break;
-                }
-                sleepBeforeTransientRetry("ClientBeginFileUpload", error, attempt);
-            }
-        }
-        Log.e(TAG, "Steam Cloud upload failed for " + remotePath + '.', lastError);
-        throw lastError == null ? new IllegalStateException("Steam Cloud upload failed without an exception: " + remotePath) : lastError;
-    }
-
-    private UploadedFile uploadFileWithClientFileUpload(
-        int appId,
-        String remotePath,
-        File sourceFile,
-        long uploadBatchId,
-        byte[] sha1Bytes,
-        String sha1Hex,
-        int attempt
-    ) throws Exception {
-        long fileSizeLong = sourceFile.length();
         int fileSize = (int) fileSizeLong;
         boolean transferStarted = false;
         try {
@@ -761,8 +560,6 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
                     + uploadBatchId
                     + " sha1="
                     + sha1Hex
-                    + " attempt="
-                    + attempt
             );
             recordDiagnosticEvent(
                 "client_begin_file_upload request remotePath="
@@ -773,8 +570,6 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
                     + uploadBatchId
                     + " sha1="
                     + sha1Hex
-                    + " attempt="
-                    + attempt
             );
             SteammessagesCloudSteamclient.CCloud_ClientBeginFileUpload_Request request =
                 SteammessagesCloudSteamclient.CCloud_ClientBeginFileUpload_Request.newBuilder()
@@ -794,11 +589,6 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
                 clientBeginFileUploadWithRetries(request, remotePath);
             FileUploadInfo uploadInfo = new FileUploadInfo(beginResponse.getBody());
             List<FileUploadBlockDetails> blocks = uploadInfo.getBlockRequests();
-            if (beginResponse.getResult() == EResult.DuplicateRequest && (blocks == null || blocks.isEmpty())) {
-                Log.i(TAG, "Steam Cloud upload treated as already pending/identical: " + remotePath);
-                recordDiagnosticEvent("client_begin_file_upload duplicate_without_blocks_noop remotePath=" + remotePath);
-                return new UploadedFile(remotePath, fileSizeLong, sha1Hex);
-            }
             if (uploadInfo.getEncryptFile()) {
                 throw new IllegalStateException("Steam requested encrypted file upload, which is not supported on Android for " + remotePath);
             }
@@ -859,7 +649,6 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
                     input.seek(block.getBlockOffset());
                     input.readFully(requestBodyBytes);
                 }
-                String url = (block.getUseHttps() ? "https://" : "http://") + block.getUrlHost() + block.getUrlPath();
                 recordDiagnosticEvent(
                     "client_file_upload block remotePath="
                         + remotePath
@@ -876,44 +665,21 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
                         + " method="
                         + block.getHttpMethod()
                 );
-                Request.Builder requestBuilder = new Request.Builder().url(url);
-                addRequestHeaders(requestBuilder, block.getRequestHeaders());
-                RequestBody body = RequestBody.create(requestBodyBytes, null);
-                requestBuilder.method(uploadBlockHttpMethodName(block.getHttpMethod()), body);
-                try (Response response = httpClient.newCall(requestBuilder.build()).execute()) {
-                    if (!response.isSuccessful()) {
-                        throw new HttpStatusIOException(response.code(), "uploading", remotePath);
-                    }
-                    recordDiagnosticEvent(
-                        "client_file_upload block_success remotePath="
-                            + remotePath
-                            + " index="
-                            + (index + 1)
-                            + "/"
-                            + blocks.size()
-                            + " httpCode="
-                            + response.code()
-                    );
-                }
+                int code = CLOUD_HTTP.upload(
+                    block.getUseHttps(), block.getUrlHost(), block.getUrlPath(), block.getRequestHeaders(),
+                    uploadBlockHttpMethodName(block.getHttpMethod()), requestBodyBytes
+                );
+                recordDiagnosticEvent(
+                    "client_file_upload block_success remotePath="
+                        + remotePath
+                        + " index="
+                        + (index + 1)
+                        + "/"
+                        + blocks.size()
+                        + " httpCode="
+                        + code
+                );
             }
-        } catch (IOException error) {
-            if (error instanceof HttpStatusIOException) {
-                throw error;
-            }
-            throw new HttpTransferIOException("HTTP transfer failed when uploading " + remotePath, error);
-        }
-    }
-
-    private static void addRequestHeaders(Request.Builder requestBuilder, List<HttpHeaders> headers) {
-        if (headers == null) {
-            return;
-        }
-        for (HttpHeaders header : headers) {
-            String name = header.getName();
-            if ("host".equalsIgnoreCase(name) || "content-length".equalsIgnoreCase(name)) {
-                continue;
-            }
-            requestBuilder.addHeader(name, header.getValue());
         }
     }
 
@@ -957,27 +723,20 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
 
     @Override
     public void close() {
-        shuttingDown.set(true);
-        running.set(false);
-
-        Thread thread = callbackThread;
-        if (thread != null) {
-            thread.interrupt();
-        }
-        try {
-            steamClient.disconnect();
-        } catch (Throwable ignored) {
-            // Best effort.
-        }
+        closed = true;
+        disconnect();
         LogManager.removeListener(javaSteamLogCollector);
-        if (thread != null) {
-            try {
-                thread.join(1000L);
-            } catch (InterruptedException error) {
-                Thread.currentThread().interrupt();
-            }
+    }
+
+    private void disconnect() {
+        Thread thread = callbackThread;
+        callbackThread = null;
+        if (thread != null) thread.interrupt();
+        if (steamClient != null) {
+            try { steamClient.disconnect(); }
+            catch (RuntimeException error) { Log.w(TAG, "Steam disconnect failed.", error); }
+            steamClient = null;
         }
-        applyProxySystemProperties();
     }
 
     public DiagnosticsSnapshot snapshotDiagnostics() {
@@ -1045,127 +804,7 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
         throw new IllegalStateException(stage + " failed without completing.");
     }
 
-    private PreparedServerRecord selectWebSocketServerRecord() throws IOException {
-        List<PreparedServerRecord> candidates = new ArrayList<>();
-
-        ServerRecord serverListRecord = steamClient.getServers().getNextServerCandidate(protocolTypes);
-        if (serverListRecord != null) {
-            candidates.add(new PreparedServerRecord(serverListRecord, "Steam server list"));
-        }
-
-        String cachedAddress = readOptionalTextFile(lastCmEndpointFile);
-        if (!isBlank(cachedAddress)) {
-            candidates.add(
-                new PreparedServerRecord(
-                    parseWebSocketServerRecord(cachedAddress),
-                    "Cached websocket CM fallback"
-                )
-            );
-        }
-
-        String defaultAddress = SmartCMServerList.getDefaultServerWebSocket();
-        if (!isBlank(defaultAddress)) {
-            candidates.add(
-                new PreparedServerRecord(
-                    parseWebSocketServerRecord(defaultAddress),
-                    "JavaSteam default websocket CM"
-                )
-            );
-        }
-
-        IOException lastResolutionError = null;
-        List<String> attemptedKeys = new ArrayList<>();
-        for (PreparedServerRecord candidate : candidates) {
-            String dedupeKey = buildServerRecordKey(candidate.serverRecord);
-            if (attemptedKeys.contains(dedupeKey)) {
-                continue;
-            }
-            attemptedKeys.add(dedupeKey);
-            try {
-                return materializeWebSocketServerRecord(candidate);
-            } catch (IOException error) {
-                lastResolutionError = error;
-                Log.w(
-                    TAG,
-                    "Skipping Steam websocket CM candidate source="
-                        + candidate.candidateSourceDescription
-                        + " because endpoint pre-resolution failed: "
-                        + sanitizeSingleLine(error.getMessage()),
-                    error
-                );
-            }
-        }
-
-        if (lastResolutionError != null) {
-            throw lastResolutionError;
-        }
-        return null;
-    }
-
-    private static ServerRecord parseWebSocketServerRecord(String address) throws IOException {
-        // JavaSteam 1.6.0's string factory mistakes IPv6 segments for the port.
-        try {
-            URI endpoint = URI.create("wss://" + address);
-            if (endpoint.getHost() == null || endpoint.getRawUserInfo() != null
-                || !address.equals(endpoint.getRawAuthority())) {
-                throw new IllegalArgumentException("Expected a CM host and optional port");
-            }
-            int port = endpoint.getPort() == -1 ? 443 : endpoint.getPort();
-            return ServerRecord.createServer(endpoint.getHost(), port, ProtocolTypes.WEB_SOCKET);
-        } catch (IllegalArgumentException error) {
-            throw new IOException("Invalid Steam websocket CM endpoint", error);
-        }
-    }
-
-    private PreparedServerRecord materializeWebSocketServerRecord(PreparedServerRecord candidate) throws IOException {
-        ServerRecord serverRecord = candidate.serverRecord;
-        if (serverRecord == null || serverRecord.getEndpoint() == null) {
-            return candidate;
-        }
-        if (!serverRecord.getProtocolTypes().contains(ProtocolTypes.WEB_SOCKET)) {
-            return candidate;
-        }
-
-        InetSocketAddress endpoint = serverRecord.getEndpoint();
-        String host = sanitizeSingleLine(endpoint.getHostString());
-        int port = endpoint.getPort();
-        if (isBlank(host)) {
-            return candidate;
-        }
-
-        InetAddress resolvedAddress = endpoint.getAddress();
-        if (resolvedAddress != null) {
-            String literalAddress = sanitizeSingleLine(resolvedAddress.getHostAddress());
-            if (!isBlank(literalAddress)) {
-                return new PreparedServerRecord(
-                    ServerRecord.createServer(literalAddress, port, ProtocolTypes.WEB_SOCKET),
-                    candidate.candidateSourceDescription + " (pre-resolved " + host + " -> " + literalAddress + ")"
-                );
-            }
-            return candidate;
-        }
-
-        if (isIpLiteral(host)) {
-            return candidate;
-        }
-
-        InetAddress[] addresses = InetAddress.getAllByName(host);
-        if (addresses == null || addresses.length == 0) {
-            throw new IOException("Failed to resolve Steam websocket CM hostname: " + host);
-        }
-        String preferredAddress = selectPreferredAddress(addresses);
-        if (isBlank(preferredAddress)) {
-            throw new IOException("Resolved Steam websocket CM hostname had no usable address: " + host);
-        }
-
-        Log.i(TAG, "Pre-resolved Steam websocket CM hostname " + host + " -> " + preferredAddress + '.');
-        return new PreparedServerRecord(
-            ServerRecord.createServer(preferredAddress, port, ProtocolTypes.WEB_SOCKET),
-            candidate.candidateSourceDescription + " (pre-resolved " + host + " -> " + preferredAddress + ")"
-        );
-    }
-
-    private void persistResolvedWebSocketEndpoint(ServerRecord serverRecord) {
+    void persistResolvedWebSocketEndpoint(ServerRecord serverRecord) {
         if (serverRecord == null || !serverRecord.getProtocolTypes().contains(ProtocolTypes.WEB_SOCKET)) {
             return;
         }
@@ -1177,7 +816,7 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
         if (endpoint.getAddress() != null && !isBlank(endpoint.getAddress().getHostAddress())) {
             address = endpoint.getAddress().getHostAddress();
         }
-        address = formatHostPort(address, endpoint.getPort());
+        address = SteamCloudCm.formatHostPort(address, endpoint.getPort());
         try {
             writeTextFile(lastCmEndpointFile, address + "\n");
         } catch (IOException ignored) {
@@ -1228,14 +867,7 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
     }
 
     private String buildDisconnectFailureMessage(String reason) {
-        StringBuilder message = new StringBuilder()
-            .append("Steam disconnected (")
-            .append(reason)
-            .append(") during ")
-            .append(currentStage)
-            .append('.');
-        message.append(" JavaSteam 1.6.0 websocket transport has a watchdog for stalled auth flows.");
-        return message.toString();
+        return "Steam disconnected (" + sanitizeSingleLine(reason) + ") during " + currentStage + '.';
     }
 
     @SuppressWarnings("unchecked")
@@ -1394,61 +1026,6 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
         return prefix + separator + filename;
     }
 
-    private static String buildServerRecordKey(ServerRecord serverRecord) {
-        if (serverRecord == null || serverRecord.getEndpoint() == null) {
-            return "<null>";
-        }
-        return sanitizeSingleLine(serverRecord.getEndpoint().getHostString()).toLowerCase(Locale.ROOT)
-            + ':'
-            + serverRecord.getEndpoint().getPort()
-            + '|'
-            + describeProtocolTypes(serverRecord.getProtocolTypes());
-    }
-
-    private static String selectPreferredAddress(InetAddress[] addresses) {
-        if (addresses == null || addresses.length == 0) {
-            return "";
-        }
-        for (InetAddress address : addresses) {
-            String literal = address == null ? "" : sanitizeSingleLine(address.getHostAddress());
-            if (!isBlank(literal) && literal.indexOf(':') < 0) {
-                return literal;
-            }
-        }
-        for (InetAddress address : addresses) {
-            String literal = address == null ? "" : sanitizeSingleLine(address.getHostAddress());
-            if (!isBlank(literal)) {
-                return literal;
-            }
-        }
-        return "";
-    }
-
-    private static String formatHostPort(String host, int port) {
-        String sanitizedHost = sanitizeSingleLine(host);
-        if (sanitizedHost.indexOf(':') >= 0 && !sanitizedHost.startsWith("[") && !sanitizedHost.endsWith("]")) {
-            sanitizedHost = '[' + sanitizedHost + ']';
-        }
-        return sanitizedHost + ':' + port;
-    }
-
-    private static boolean isIpLiteral(String host) {
-        String value = sanitizeSingleLine(host);
-        if (value.isEmpty()) {
-            return false;
-        }
-        if (value.indexOf(':') >= 0) {
-            return true;
-        }
-        for (int index = 0; index < value.length(); index++) {
-            char c = value.charAt(index);
-            if ((c < '0' || c > '9') && c != '.') {
-                return false;
-            }
-        }
-        return true;
-    }
-
     private boolean commitClientFileUpload(
         boolean transferSucceeded,
         int appId,
@@ -1498,16 +1075,7 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
     ) throws Exception {
         ServiceMethodResponse<T> response = null;
         for (int attempt = 1; attempt <= TRANSIENT_RPC_MAX_ATTEMPTS; attempt++) {
-            try {
-                response = waitForServiceJob(jobSupplier.get(), timeoutMs, stage);
-            } catch (Exception error) {
-                if (!isRetryableSteamCloudException(error) || attempt >= TRANSIENT_RPC_MAX_ATTEMPTS) {
-                    throw error;
-                }
-                sleepBeforeTransientRetry(stage, error, attempt);
-                continue;
-            }
-
+            response = waitForServiceJob(jobSupplier.get(), timeoutMs, stage);
             EResult result = response.getResult();
             if (result == EResult.OK) {
                 return response;
@@ -1552,22 +1120,7 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
             if (result == EResult.OK) {
                 return response;
             }
-            if (result == EResult.DuplicateRequest) {
-                if (blockRequestCount > 0) {
-                    recordDiagnosticEvent(
-                        "client_begin_file_upload accepting_duplicate_with_blocks remotePath="
-                            + remotePath
-                            + " blockRequests="
-                            + blockRequestCount
-                    );
-                } else {
-                    recordDiagnosticEvent(
-                        "client_begin_file_upload accepting_duplicate_without_blocks remotePath="
-                            + remotePath
-                    );
-                }
-                return response;
-            }
+            if (result == EResult.DuplicateRequest && blockRequestCount > 0) return response;
             if (!isRetryableBeginFileUploadResult(result) || attempt >= BEGIN_FILE_UPLOAD_MAX_ATTEMPTS) {
                 ensureServiceResult(response, "ClientBeginFileUpload");
             }
@@ -1680,36 +1233,6 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
         return false;
     }
 
-    private static boolean isRetryableDownloadException(Throwable error) {
-        if (Thread.currentThread().isInterrupted()) {
-            return false;
-        }
-        Throwable current = error;
-        while (current != null) {
-            if (current instanceof InterruptedException) {
-                return false;
-            }
-            if (current instanceof HttpStatusIOException) {
-                return isRetryableHttpStatus(((HttpStatusIOException) current).statusCode);
-            }
-            if (current instanceof HttpTransferIOException || current instanceof SocketTimeoutException) {
-                return true;
-            }
-            current = current.getCause();
-        }
-        return false;
-    }
-
-    private static boolean isRetryableHttpStatus(int statusCode) {
-        return statusCode == 408
-            || statusCode == 429
-            || (statusCode >= 500 && statusCode <= 599);
-    }
-
-    private static long downloadRetryDelayMs(int attempt) {
-        return DOWNLOAD_RETRY_DELAYS_MS[Math.min(attempt - 1, DOWNLOAD_RETRY_DELAYS_MS.length - 1)];
-    }
-
     private static boolean isRetryableBeginFileUploadResult(EResult result) {
         return isRetryableSteamCloudResult(result)
             || result == EResult.TooManyPending
@@ -1780,7 +1303,7 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
         return digest.digest();
     }
 
-    private static String bytesToHex(byte[] bytes) {
+    static String bytesToHex(byte[] bytes) {
         if (bytes == null || bytes.length == 0) {
             return "";
         }
@@ -1801,96 +1324,8 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
         return base.trim() + " (Steam Cloud)";
     }
 
-    private static byte[] maybeUnzip(byte[] bytes, String remotePath) throws IOException {
-        if (bytes.length < 4
-            || bytes[0] != 0x50
-            || bytes[1] != 0x4B
-            || bytes[2] != 0x03
-            || bytes[3] != 0x04
-        ) {
-            return bytes;
-        }
-
-        try (ZipInputStream zipStream = new ZipInputStream(new ByteArrayInputStream(bytes))) {
-            ZipEntry entry = zipStream.getNextEntry();
-            if (entry == null) {
-                throw new IOException("Downloaded ZIP for " + remotePath + " had no entries.");
-            }
-            return readAll(zipStream);
-        }
-    }
-
     private static long elapsedMillis(long startedAtNs) {
         return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAtNs);
-    }
-
-    private static byte[] readAll(InputStream inputStream) throws IOException {
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
-        byte[] buffer = new byte[8192];
-        while (true) {
-            int read = inputStream.read(buffer);
-            if (read < 0) {
-                break;
-            }
-            output.write(buffer, 0, read);
-        }
-        return output.toByteArray();
-    }
-
-    private static void validateDownloadedBytes(
-        byte[] rawBytes,
-        long expectedRawSize,
-        String expectedSha1,
-        String remotePath
-    ) throws IOException {
-        if (expectedRawSize >= 0L && rawBytes.length != expectedRawSize) {
-            throw new IOException(
-                "Steam Cloud download size mismatch for "
-                    + remotePath
-                    + ": expectedRawSize="
-                    + expectedRawSize
-                    + " actualRawSize="
-                    + rawBytes.length
-            );
-        }
-        if (isBlank(expectedSha1)) {
-            return;
-        }
-        String actualSha1 = sha1Hex(rawBytes);
-        if (!actualSha1.equalsIgnoreCase(expectedSha1.trim())) {
-            throw new IOException(
-                "Steam Cloud download SHA-1 mismatch for "
-                    + remotePath
-                    + ": expectedSha1="
-                    + expectedSha1.trim()
-                    + " actualSha1="
-                    + actualSha1
-            );
-        }
-    }
-
-    private static String sha1Hex(byte[] bytes) throws IOException {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-1");
-            digest.update(bytes);
-            return bytesToHex(digest.digest());
-        } catch (Exception error) {
-            throw new IOException("Failed to calculate Steam Cloud download SHA-1.", error);
-        }
-    }
-
-    private static void applyProxySystemProperties() {
-        System.setProperty("java.net.useSystemProxies", "true");
-        clearProxySystemProperty("http.proxyHost");
-        clearProxySystemProperty("http.proxyPort");
-        clearProxySystemProperty("https.proxyHost");
-        clearProxySystemProperty("https.proxyPort");
-        clearProxySystemProperty("socksProxyHost");
-        clearProxySystemProperty("socksProxyPort");
-    }
-
-    private static void clearProxySystemProperty(String key) {
-        System.clearProperty(key);
     }
 
     private static String readOptionalTextFile(File file) {
@@ -2305,21 +1740,6 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
 
         public long getTotalMs() {
             return totalMs;
-        }
-    }
-
-    private static final class HttpStatusIOException extends IOException {
-        private final int statusCode;
-
-        private HttpStatusIOException(int statusCode, String operation, String remotePath) {
-            super("HTTP " + statusCode + " when " + operation + " " + remotePath);
-            this.statusCode = statusCode;
-        }
-    }
-
-    private static final class HttpTransferIOException extends IOException {
-        private HttpTransferIOException(String message, IOException cause) {
-            super(message, cause);
         }
     }
 

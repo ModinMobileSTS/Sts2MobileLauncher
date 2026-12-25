@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="save_timeline_title">Snapshot timeline</string>
+    <string name="save_timeline_subtitle">Automatic snapshots before launch and after a clean exit. Compare a snapshot with your current saves before restoring.</string>
+    <string name="save_timeline_loading">Reading snapshots…</string>
+    <string name="save_timeline_summary">%1$d snapshots · %2$d protected · %3$d unreadable\nLatest: %4$s</string>
+    <string name="save_timeline_retention">Keep the latest %1$d unprotected snapshots. Favorites and locked snapshots are kept separately, with no limit. Removing the last protection makes a snapshot eligible for cleanup at the next save.</string>
+    <string name="save_timeline_favorite">Favorite</string>
+    <string name="save_timeline_unfavorite">Remove favorite</string>
+    <string name="save_timeline_lock">Lock</string>
+    <string name="save_timeline_unlock">Unlock</string>
+    <string name="save_timeline_locked">Locked</string>
+    <string name="save_timeline_unlock_confirm">Remove this protection from %1$s? Only snapshots that are neither locked nor marked as favorites can be cleaned up.</string>
+    <string name="save_timeline_preview">Check and preview</string>
+    <string name="save_timeline_checking">Verifying archive and reading saves…</string>
+    <string name="save_timeline_local">Current saves</string>
+    <string name="save_timeline_snapshot">Snapshot</string>
+    <string name="save_timeline_game">Game: %1$s</string>
+    <string name="save_timeline_mods">Enabled MODs (%1$d)</string>
+    <string name="save_timeline_mods_unknown">Enabled MODs: not recorded</string>
+    <string name="save_timeline_environment">Restoring replaces the whole save folder, including saved settings. It does not install the recorded game version or MODs.</string>
+    <string name="save_timeline_unreadable">Cannot read %1$s: %2$s</string>
+    <string name="save_timeline_damaged">This snapshot contains damaged save data. Choose another snapshot to restore.</string>
+    <string name="save_timeline_local_damage">Some current saves appear damaged. You can still restore a healthy snapshot.</string>
+    <string name="save_timeline_changed">The selected profile, account or snapshot has changed. Reopen the timeline and check the preview again.</string>
+</resources>

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="save_preview_explanation">Standard and modded slots are separate. Even a UI mod can switch the game to modded saves. The preview checks JSON in active saves and the latest history entry per slot. It cannot verify that the game can load a save.</string>
+	<string name="save_preview_standard">Standard</string>
+	<string name="save_preview_modded">Modded</string>
+	<string name="save_preview_slot">%1$s · Slot %2$d</string>
+	<string name="save_preview_empty_slots">%1$s · No data in available sources for slots: %2$s</string>
+	<string name="save_preview_selected">%1$s · Last selected</string>
+	<string name="save_preview_unavailable">Source unavailable</string>
+	<string name="save_preview_empty">No save in this slot</string>
+	<string name="save_preview_prefs_only">Preferences only</string>
+	<string name="save_preview_unknown">Not recorded or unrecognized</string>
+	<string name="save_preview_unknown_file">%1$s: Unrecognized save format.</string>
+	<string name="save_preview_unavailable_file">%1$s: Unavailable or exceeds preview limits (8 MiB per file).</string>
+	<string name="save_preview_damaged">%1$s: Possible damage. The file is empty, incomplete or contains invalid JSON.</string>
+	<string name="save_preview_progress">Progress</string>
+	<string name="save_preview_single">Solo run</string>
+	<string name="save_preview_multiplayer">Multiplayer run</string>
+	<string name="save_preview_time">%1$d h %2$d min played</string>
+	<string name="save_preview_wins">Wins: %1$d</string>
+	<string name="save_preview_losses">Losses: %1$d</string>
+	<string name="save_preview_climbed">Floors climbed: %1$d</string>
+	<string name="save_preview_unlocks">Unlocks: %1$d</string>
+	<string name="save_preview_ironclad">Ironclad</string>
+	<string name="save_preview_silent">Silent</string>
+	<string name="save_preview_defect">Defect</string>
+	<string name="save_preview_regent">Regent</string>
+	<string name="save_preview_necrobinder">Necrobinder</string>
+	<string name="save_preview_act">Act %1$d</string>
+	<string name="save_preview_floor">Floor %1$d</string>
+	<string name="save_preview_ascension">Ascension %1$d</string>
+	<string name="save_preview_modified">Modified: %1$s</string>
+	<string name="save_preview_history">Game version in latest run history: %1$s</string>
+	<string name="save_preview_settings">Account mod settings</string>
+	<string name="save_preview_settings_note">From each source’s settings.save. These selections are not a list of mods required by a run.</string>
+	<string name="save_preview_mods_on">Mod loading on</string>
+	<string name="save_preview_mods_off">Mod loading off</string>
+	<string name="save_preview_mod_count">Selected mods: %1$d of %2$d listed</string>
+</resources>

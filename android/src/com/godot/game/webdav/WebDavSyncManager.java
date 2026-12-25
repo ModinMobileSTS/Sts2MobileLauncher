@@ -2,7 +2,8 @@ package com.godot.game.webdav;
 
 import android.content.Context;
 
-import com.godot.game.LaunchProfileManager;
+import com.godot.game.CloudSaveSession;
+import com.godot.game.SavePreview;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -40,14 +41,18 @@ public final class WebDavSyncManager {
 	private static final String REMOTE_MANIFEST_NAME = "manifest.json";
 
 	private final Context context;
-	private final LaunchProfileManager launchProfiles;
+	private final CloudSaveSession session;
 	private final WebDavSettings.Config config;
 	private final WebDavSavePathMapper mapper;
 
 	public WebDavSyncManager(Context context) {
-		this.context = context.getApplicationContext();
-		this.launchProfiles = new LaunchProfileManager(this.context);
-		this.config = WebDavSettings.readConfig(this.context);
+		this(new CloudSaveSession(context, CloudSaveSession.Provider.WEBDAV));
+	}
+
+	public WebDavSyncManager(CloudSaveSession session) {
+		this.session = session;
+		this.context = session.context;
+		this.config = session.webDav;
 		this.mapper = new WebDavSavePathMapper(config.syncSettingsSave);
 	}
 
@@ -105,8 +110,14 @@ public final class WebDavSyncManager {
 		}
 	}
 
-	public String pullAll(ProgressListener listener) throws Exception {
-		return pullAll(false, listener);
+	public CloudSaveSession.Review preview() throws Exception {
+		requireConfigured();
+		WebDavClient client = new WebDavClient(config);
+		return review(client, collectLocalEntries(), listSupportedRemoteEntries(client), false);
+	}
+
+	private CloudSaveSession.Review review(WebDavClient client, List<LocalEntry> local, List<RemoteEntry> remote, boolean resolving) throws Exception {
+		return session.review(local, remote, (entry, out) -> download(client, entry, out, true), resolving);
 	}
 
 	public String pullAll(boolean force, ProgressListener listener) throws Exception {
@@ -117,13 +128,21 @@ public final class WebDavSyncManager {
 			client.ensureDirectory(getRemoteSlotDir());
 			List<RemoteEntry> remoteEntries = ensureRemoteHashes(client, listSupportedRemoteEntries(client), listener, 5, 15);
 			if (remoteEntries.isEmpty()) {
+				if (force) session.checkApproval(collectLocalEntries(), remoteEntries);
 				writeManifest(remoteEntries);
 				writeRemoteManifest(client, remoteEntries);
 				return "WebDAV has no supported STS2 save files.";
 			}
 			List<LocalEntry> localEntriesBeforePull = collectLocalEntries();
 			JSONObject baseline = readJsonQuietly(getBaselineFile());
-			List<RemoteEntry> downloadEntries = planDownloads(remoteEntries, localEntriesBeforePull, baseline, force);
+			session.checkApproval(localEntriesBeforePull, remoteEntries);
+			List<RemoteEntry> downloadEntries;
+			try {
+				downloadEntries = planDownloads(remoteEntries, localEntriesBeforePull, baseline, force);
+			} catch (CloudConflictException conflict) {
+				review(client, localEntriesBeforePull, remoteEntries, true);
+				throw conflict;
+			}
 			writeDiagnostics("pull-plan.tsv", buildPullPlanTsv(remoteEntries, downloadEntries));
 			if (downloadEntries.isEmpty()) {
 				writeManifest(remoteEntries);
@@ -143,17 +162,18 @@ public final class WebDavSyncManager {
 					report(listener, 10 + (int)((i * 70L) / Math.max(1, downloadEntries.size())), "Downloading " + (i + 1) + "/" + downloadEntries.size() + ": " + entry.localRelativePath);
 					File out = mapper.resolveLocalFile(staging, entry.localRelativePath);
 					ensureDirectory(out.getParentFile());
-					client.downloadFile(entry.remotePath, out);
-					String downloadedSha1 = sha1(out);
-					if (!entry.sha1.isEmpty() && !entry.sha1.equalsIgnoreCase(downloadedSha1)) {
-						throw new IOException("WebDAV download SHA-1 mismatch for " + entry.localRelativePath);
-					}
+					download(client, entry, out, false);
+					session.checkSave(entry.localRelativePath, out);
 				}
+				if (session.needsRecheck()) session.checkApproval(collectLocalEntries(), remoteEntries);
+				session.beginWrite();
 				report(listener, 85, "Installing WebDAV files locally…");
 				for (RemoteEntry entry : downloadEntries) {
 					File source = mapper.resolveLocalFile(staging, entry.localRelativePath);
 					File target = mapper.resolveLocalFile(getAccountRootDir(), entry.localRelativePath);
-					copyFile(source, target);
+					ensureDirectory(target.getParentFile());
+					if (!source.renameTo(target)) throw new IOException("Cannot install save: " + entry.localRelativePath);
+					if (entry.timestampMs > 0) target.setLastModified(entry.timestampMs);
 				}
 				List<LocalEntry> localAfterPull = collectLocalEntries();
 				writeManifest(remoteEntries);
@@ -173,16 +193,30 @@ public final class WebDavSyncManager {
 		}
 	}
 
+	private void download(WebDavClient client, RemoteEntry entry, File out, boolean preview) throws Exception {
+		client.downloadFile(entry.remotePath, out, preview ? SavePreview.MAX_BYTES : Long.MAX_VALUE);
+		if ((entry.size >= 0 && out.length() != entry.size) || (!entry.sha1.isEmpty() && !entry.sha1.equalsIgnoreCase(sha1(out)))) {
+			throw new IOException("WebDAV file changed or damaged: " + entry.localRelativePath);
+		}
+	}
+
 	public String pushLocalChanges(boolean force, ProgressListener listener) throws Exception {
 		requireConfigured();
 		report(listener, 3, "Connecting to WebDAV…");
 		try {
-			WebDavClient client = new WebDavClient(config);
-			client.ensureDirectory(getRemoteSlotDir());
-			List<RemoteEntry> remoteEntries = ensureRemoteHashes(client, listSupportedRemoteEntries(client), listener, 5, 15);
 			List<LocalEntry> localEntries = collectLocalEntries();
+			session.rememberUpload(localEntries);
+			WebDavClient client = new WebDavClient(config);
+			List<RemoteEntry> remoteEntries = ensureRemoteHashes(client, listSupportedRemoteEntries(client), listener, 5, 15);
 			JSONObject baseline = readJsonQuietly(getBaselineFile());
-			List<LocalEntry> uploadEntries = planUploads(localEntries, remoteEntries, baseline, force);
+			session.checkApproval(localEntries, remoteEntries);
+			List<LocalEntry> uploadEntries;
+			try {
+				uploadEntries = planUploads(localEntries, remoteEntries, baseline, force);
+			} catch (CloudConflictException conflict) {
+				review(client, localEntries, remoteEntries, true);
+				throw conflict;
+			}
 			validateNoDuplicateUploadPaths(uploadEntries);
 			writeDiagnostics("push-plan.tsv", buildUploadPlanTsv(uploadEntries));
 			if (uploadEntries.isEmpty()) {
@@ -191,6 +225,9 @@ public final class WebDavSyncManager {
 				writeBaseline(localEntries, remoteEntries);
 				return "No local WebDAV changes to upload.";
 			}
+			for (LocalEntry entry : uploadEntries) session.checkSave(entry.localRelativePath, entry.file);
+			if (session.needsRecheck()) session.rememberUpload(collectLocalEntries());
+			session.beginWrite();
 			for (int i = 0; i < uploadEntries.size(); i++) {
 				LocalEntry entry = uploadEntries.get(i);
 				report(listener, 15 + (int)((i * 70L) / Math.max(1, uploadEntries.size())), "Uploading " + (i + 1) + "/" + uploadEntries.size() + ": " + entry.localRelativePath);
@@ -241,7 +278,7 @@ public final class WebDavSyncManager {
 				report(listener, startPercent + (int)((i * (long) spanPercent) / Math.max(1, remoteEntries.size())), "Hashing remote " + (i + 1) + "/" + remoteEntries.size() + ": " + entry.localRelativePath);
 				File out = mapper.resolveLocalFile(staging, entry.localRelativePath);
 				ensureDirectory(out.getParentFile());
-				client.downloadFile(entry.remotePath, out);
+				download(client, entry, out, false);
 				hashed.add(entry.withSha1(sha1(out)));
 			}
 			hashed.sort((a, b) -> a.localRelativePath.compareToIgnoreCase(b.localRelativePath));
@@ -329,6 +366,7 @@ public final class WebDavSyncManager {
 				.put("sha1", entry.sha1));
 		}
 		root.put("entries", array);
+		session.beginWrite();
 		client.writeTextFile(getRemoteManifestPath(), root.toString(2));
 	}
 
@@ -372,7 +410,7 @@ public final class WebDavSyncManager {
 		for (RemoteEntry remote : remoteEntries) {
 			String key = remote.localRelativePath.toLowerCase(Locale.ROOT);
 			LocalEntry local = localByLocal.get(key);
-			if (isSameCloudContent(local, remote)) {
+			if (CloudSaveSession.same(local, remote)) {
 				continue;
 			}
 			JSONObject base = baselineByLocal.get(key);
@@ -409,7 +447,8 @@ public final class WebDavSyncManager {
 			String key = local.localRelativePath.toLowerCase(Locale.ROOT);
 			RemoteEntry remote = remoteByLocal.get(key);
 			JSONObject base = baselineByLocal.get(key);
-			if (isSameCloudContent(local, remote)) {
+			session.checkRetryTarget(base, remote);
+			if (CloudSaveSession.same(local, remote)) {
 				continue;
 			}
 			boolean localChanged = base == null || !local.sha1.equalsIgnoreCase(base.optString("local_sha1", ""));
@@ -444,7 +483,7 @@ public final class WebDavSyncManager {
 		if (local == null || remote == null || remote.remotePath.isEmpty() || remote.remotePath.equals(local.remotePath)) {
 			return local;
 		}
-		return new LocalEntry(local.localRelativePath, remote.remotePath, local.file, local.size, local.lastModifiedMs, local.sha1);
+		return new LocalEntry(local.localRelativePath, remote.remotePath, local.file, local.size, local.timestampMs, local.sha1);
 	}
 
 	private Map<String, JSONObject> baselineByLocal(JSONObject baseline) {
@@ -490,16 +529,6 @@ public final class WebDavSyncManager {
 		return (remotePath == null ? "" : remotePath.trim().replace('\\', '/')).toLowerCase(Locale.ROOT);
 	}
 
-	private static boolean isSameCloudContent(LocalEntry local, RemoteEntry remote) {
-		if (local == null || remote == null || local.sha1.isEmpty() || remote.sha1.isEmpty()) {
-			return false;
-		}
-		if (!local.sha1.equalsIgnoreCase(remote.sha1)) {
-			return false;
-		}
-		return remote.size < 0L || local.size == remote.size;
-	}
-
 	private void writeManifest(List<RemoteEntry> remoteEntries) throws Exception {
 		JSONObject root = new JSONObject();
 		root.put("schema", 1);
@@ -507,6 +536,7 @@ public final class WebDavSyncManager {
 		root.put("profile_id", getProfileId());
 		root.put("remote_slot", getRemoteSlot());
 		root.put("account_root", getAccountRootDir().getAbsolutePath());
+		root.put("binding", session.binding);
 		root.put("fetched_at_ms", System.currentTimeMillis());
 		JSONArray array = new JSONArray();
 		for (RemoteEntry entry : remoteEntries) {
@@ -527,12 +557,13 @@ public final class WebDavSyncManager {
 		root.put("profile_id", getProfileId());
 		root.put("remote_slot", getRemoteSlot());
 		root.put("account_root", getAccountRootDir().getAbsolutePath());
+		root.put("binding", session.binding);
 		root.put("synced_at_ms", System.currentTimeMillis());
 		// Keep the last agreed content for files skipped by this operation, including missing files.
 		Map<String, JSONObject> agreed = baselineByLocal(readJsonQuietly(getBaselineFile()));
 		for (LocalEntry local : localEntries) {
 			RemoteEntry remote = remoteByLocal.get(local.localRelativePath.toLowerCase(Locale.ROOT));
-			if (!isSameCloudContent(local, remote)) {
+			if (!CloudSaveSession.same(local, remote)) {
 				continue;
 			}
 			JSONObject json = local.toJson();
@@ -590,12 +621,11 @@ public final class WebDavSyncManager {
 	}
 
 	private File getAccountRootDir() {
-		return launchProfiles.getSelectedAccountRootDir();
+		return session.accountRoot;
 	}
 
 	private String getProfileId() {
-		LaunchProfileManager.LaunchProfile profile = launchProfiles.getSelectedProfile();
-		return profile == null ? "global" : profile.id;
+		return session.profileId;
 	}
 
 	private String getRemoteSlot() {
@@ -671,7 +701,7 @@ public final class WebDavSyncManager {
 			builder.append(entry.remotePath).append('\t')
 				.append(entry.localRelativePath).append('\t')
 				.append(entry.size).append('\t')
-				.append(entry.lastModifiedMs).append('\t')
+				.append(entry.timestampMs).append('\t')
 				.append(entry.sha1).append('\n');
 		}
 		return builder.toString();
@@ -682,7 +712,7 @@ public final class WebDavSyncManager {
 			if (file == null || !file.isFile()) {
 				return null;
 			}
-			return new JSONObject(readText(file));
+			return session.scoped(new JSONObject(readText(file)));
 		} catch (Exception ignored) {
 			return null;
 		}
@@ -738,13 +768,6 @@ public final class WebDavSyncManager {
 		ensureDirectory(parent);
 		try (OutputStream output = new BufferedOutputStream(new FileOutputStream(file))) {
 			output.write(content.getBytes(StandardCharsets.UTF_8));
-		}
-	}
-
-	private static void copyFile(File source, File target) throws Exception {
-		ensureDirectory(target.getParentFile());
-		try (InputStream input = new BufferedInputStream(new FileInputStream(source)); OutputStream output = new BufferedOutputStream(new FileOutputStream(target))) {
-			copy(input, output);
 		}
 	}
 
@@ -816,25 +839,18 @@ public final class WebDavSyncManager {
 			if (!etag.isEmpty() && !resource.etag.isEmpty()) {
 				return etag.equals(resource.etag);
 			}
-			return updatedAtMs <= 0L || resource.lastModifiedMs <= 0L || updatedAtMs == resource.lastModifiedMs;
+			return updatedAtMs > 0 && updatedAtMs == resource.lastModifiedMs;
 		}
 	}
 
-	private static final class RemoteEntry {
+	private static final class RemoteEntry extends CloudSaveSession.Entry {
 		final String remotePath;
-		final String localRelativePath;
-		final long size;
-		final long timestampMs;
 		final String etag;
-		final String sha1;
 
 		RemoteEntry(String remotePath, String localRelativePath, long size, long timestampMs, String etag, String sha1) {
-			this.remotePath = remotePath == null ? "" : remotePath;
-			this.localRelativePath = localRelativePath == null ? "" : localRelativePath;
-			this.size = size;
-			this.timestampMs = timestampMs;
-			this.etag = etag == null ? "" : etag;
-			this.sha1 = sha1 == null ? "" : sha1;
+			super(localRelativePath, size, timestampMs, sha1);
+			this.remotePath = remotePath;
+			this.etag = etag;
 		}
 
 		RemoteEntry withSha1(String sha1) {
@@ -852,21 +868,14 @@ public final class WebDavSyncManager {
 		}
 	}
 
-	private static final class LocalEntry {
-		final String localRelativePath;
+	private static final class LocalEntry extends CloudSaveSession.Entry {
 		final String remotePath;
 		final File file;
-		final long size;
-		final long lastModifiedMs;
-		final String sha1;
 
 		LocalEntry(String localRelativePath, String remotePath, File file, long size, long lastModifiedMs, String sha1) {
-			this.localRelativePath = localRelativePath == null ? "" : localRelativePath;
-			this.remotePath = remotePath == null ? "" : remotePath;
+			super(localRelativePath, size, lastModifiedMs, sha1);
+			this.remotePath = remotePath;
 			this.file = file;
-			this.size = size;
-			this.lastModifiedMs = lastModifiedMs;
-			this.sha1 = sha1 == null ? "" : sha1;
 		}
 
 		JSONObject toJson() throws Exception {
@@ -874,7 +883,7 @@ public final class WebDavSyncManager {
 				.put("local_relative_path", localRelativePath)
 				.put("remote_path", remotePath)
 				.put("size", size)
-				.put("last_modified_ms", lastModifiedMs)
+				.put("last_modified_ms", timestampMs)
 				.put("local_sha1", sha1);
 		}
 	}

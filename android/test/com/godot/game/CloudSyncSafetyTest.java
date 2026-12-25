@@ -18,7 +18,7 @@ import java.util.List;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(manifest = Config.NONE, sdk = 35)
+@Config(manifest = Config.NONE, sdk = 35, shadows = AndroidLinuxTestShadow.class)
 public class CloudSyncSafetyTest {
 	@Test public void localOnlyProgressSurvivesPullAndRemainsUploadable() throws Exception {
 		for (Cloud cloud : clouds()) {

@@ -1482,7 +1482,7 @@ SteamID64：%2$s
     <string name="steam_auth_notification_cancel">取消</string>
     <string name="steam_error_login_cancelled_or_interrupted">Steam 登录已取消，或在可恢复请求创建前中断。请重新开始登录。</string>
     <string name="steam_error_timeout">Steam 响应超时。请检查网络或加速器后重试。</string>
-    <string name="steam_error_connection_lost">Steam 未能在截止时间前重连已保存的登录请求。请检查网络或加速器后重试。</string>
+    <string name="steam_error_connection_lost">Steam 连接中断。请检查网络后重试当前操作。</string>
     <string name="steam_error_cm_unreachable">无法连接 Steam CM 服务器。请检查 DNS、网络或加速器设置后重试。</string>
     <string name="steam_error_invalid_password">Steam 拒绝了账号名或密码。请检查 Steam 账号名和密码后重试。</string>
     <string name="steam_error_guard_code">Steam Guard 验证码被拒绝或已过期。请使用新的验证码重试。</string>

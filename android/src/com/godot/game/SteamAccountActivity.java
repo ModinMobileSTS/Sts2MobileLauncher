@@ -926,6 +926,7 @@ public class SteamAccountActivity extends AppCompatActivity {
 		statusContent.addView(ExtraSettingsUi.iconTitleRow(this, R.drawable.ic_cloud_sync_24, R.string.steam_cloud_title, R.string.steam_cloud_subtitle, null));
 		cloudStatusBodyView = ExtraSettingsUi.body(this, "");
 		ExtraSettingsUi.addSmallSpacing(statusContent, cloudStatusBodyView);
+		ExtraSettingsUi.addSmallSpacing(statusContent, CloudSaveDialog.button(this));
 		ExtraSettingsUi.addSmallSpacing(statusContent, ExtraSettingsUi.body(this, R.string.cloud_save_namespace_hint));
 		ExtraSettingsUi.addSmallSpacing(statusContent, ExtraSettingsUi.caption(this, getString(R.string.cloud_mod_save_transfer_hint)));
 
@@ -996,14 +997,14 @@ public class SteamAccountActivity extends AppCompatActivity {
 
 		LinearLayout actions = ExtraSettingsUi.vertical(this);
 		LinearLayout row1 = ExtraSettingsUi.horizontal(this);
-		row1.addView(buildCloudActionTile(R.drawable.ic_sync_24, R.string.steam_cloud_refresh, R.string.steam_cloud_action_refresh_hint, v -> runCloudOperation(operation -> operation.refreshManifest(this::setProgress))), gridParams(0));
+		row1.addView(buildCloudActionTile(R.drawable.ic_sync_24, R.string.steam_cloud_refresh, R.string.steam_cloud_action_refresh_hint, v -> sync(CloudSyncQueue.Action.REFRESH, false)), gridParams(0));
 		row1.addView(buildCloudActionTile(R.drawable.ic_download_24, R.string.steam_cloud_pull, R.string.steam_cloud_action_pull_hint, v -> confirmCloudOverwrite()), gridParams(8));
 		actions.addView(row1);
 		LinearLayout row2 = ExtraSettingsUi.horizontal(this);
 		LinearLayout.LayoutParams row2Params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
 		row2Params.topMargin = ExtraSettingsUi.dp(this, 8);
 		actions.addView(row2, row2Params);
-		row2.addView(buildCloudActionTile(R.drawable.ic_upload_file_24, R.string.steam_cloud_push, R.string.steam_cloud_action_push_hint, v -> runCloudOperationWithConflictPrompt(operation -> operation.pushLocalChanges(false, this::setProgress))), gridParams(0));
+		row2.addView(buildCloudActionTile(R.drawable.ic_upload_file_24, R.string.steam_cloud_push, R.string.steam_cloud_action_push_hint, v -> sync(CloudSyncQueue.Action.PUSH, false)), gridParams(0));
 		row2.addView(buildCloudActionTile(R.drawable.ic_upload_file_24, R.string.steam_cloud_force_push, R.string.steam_cloud_action_force_hint, v -> confirmForcePush()), gridParams(8));
 		ExtraSettingsUi.addCardSpacing(root, actions);
 	}
@@ -1796,7 +1797,7 @@ public class SteamAccountActivity extends AppCompatActivity {
 			.setTitle(R.string.steam_cloud_pull_confirm_title)
 			.setMessage(R.string.steam_cloud_pull_confirm_message)
 			.setNegativeButton(android.R.string.cancel, null)
-			.setPositiveButton(android.R.string.ok, (dialog, which) -> runCloudOperationWithConflictPrompt(operation -> operation.pullAll(this::setProgress)))
+			.setPositiveButton(android.R.string.ok, (dialog, which) -> sync(CloudSyncQueue.Action.PULL, false))
 			.show();
 	}
 
@@ -1805,77 +1806,16 @@ public class SteamAccountActivity extends AppCompatActivity {
 			.setTitle(R.string.steam_cloud_force_push_confirm_title)
 			.setMessage(R.string.steam_cloud_force_push_confirm_message)
 			.setNegativeButton(android.R.string.cancel, null)
-			.setPositiveButton(android.R.string.ok, (dialog, which) -> runCloudOperation(operation -> operation.pushLocalChanges(true, this::setProgress)))
+			.setPositiveButton(android.R.string.ok, (dialog, which) -> sync(CloudSyncQueue.Action.PUSH, true))
 			.show();
 	}
 
-	private void runCloudOperation(CloudOperation operation) {
-		runOperation(getString(R.string.steam_status_cloud_busy), () -> operation.run(new Sts2SteamCloudSyncManager(this)));
-	}
-
-	private void runCloudOperationWithConflictPrompt(CloudOperation operation) {
-		if (busy || steamAuthActive) {
-			return;
-		}
-		String busyMessage = getString(R.string.steam_status_cloud_busy);
-		busy = true;
-		showOperationDialog(busyMessage);
-		setProgress(0, busyMessage);
-		new Thread(() -> {
-			try {
-				String result = operation.run(new Sts2SteamCloudSyncManager(this));
-				runOnUiThread(() -> {
-					busy = false;
-					setProgress(100, result);
-					dismissOperationDialog();
-					refreshStatus();
-					showMessage(result);
-				});
-			} catch (Exception exception) {
-				Sts2SteamCloudSyncManager.CloudConflictException conflict = findCloudConflict(exception);
-				runOnUiThread(() -> {
-					busy = false;
-					dismissOperationDialog();
-					refreshStatusOnly();
-					if (conflict != null) {
-						showCloudConflictDialog(conflict);
-					} else {
-						String message = formatOperationError(exception);
-						showMessage(getString(R.string.error_operation_failed) + ": " + message);
-					}
-				});
-			}
-		}, "sts2-steam-cloud-operation").start();
-	}
-
-	private void showCloudConflictDialog(Sts2SteamCloudSyncManager.CloudConflictException conflict) {
-		String message = getString(
-			R.string.steam_cloud_conflict_message,
-			conflict.getConflictCount(),
-			conflict.getConflictSummary(8)
-		);
-		new MaterialAlertDialogBuilder(this)
-			.setTitle(R.string.steam_cloud_conflict_title)
-			.setMessage(message)
-			.setNegativeButton(android.R.string.cancel, null)
-			.setNeutralButton(R.string.steam_cloud_conflict_keep_cloud, (dialog, which) -> runCloudOperation(operation -> operation.pullAll(true, this::setProgress)))
-			.setPositiveButton(R.string.steam_cloud_conflict_keep_local, (dialog, which) -> runCloudOperation(operation -> operation.pushLocalChanges(true, this::setProgress)))
-			.show();
-	}
-
-	private Sts2SteamCloudSyncManager.CloudConflictException findCloudConflict(Throwable exception) {
-		Throwable current = exception;
-		while (current != null) {
-			if (current instanceof Sts2SteamCloudSyncManager.CloudConflictException) {
-				return (Sts2SteamCloudSyncManager.CloudConflictException) current;
-			}
-			Throwable next = current.getCause();
-			if (next == current) {
-				break;
-			}
-			current = next;
-		}
-		return null;
+	private void sync(CloudSyncQueue.Action action, boolean force) {
+		if (busy || steamAuthActive) return;
+		new CloudSaveDialog.Operation(this, CloudSaveSession.Provider.STEAM, value -> busy = value, result -> {
+			refreshStatus();
+			showMessage(result.message);
+		}).run(action, force);
 	}
 
 	private void runOperation(String busyMessage, ThrowingSupplier operation) {
@@ -2216,5 +2156,4 @@ public class SteamAccountActivity extends AppCompatActivity {
 	}
 
 	private interface ThrowingSupplier { String run() throws Exception; }
-	private interface CloudOperation { String run(Sts2SteamCloudSyncManager operation) throws Exception; }
 }

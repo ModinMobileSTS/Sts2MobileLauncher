@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="save_timeline_title">存档时间线</string>
+    <string name="save_timeline_subtitle">启动前和正常退出后自动创建快照。恢复前可与当前存档对比。</string>
+    <string name="save_timeline_loading">正在读取快照…</string>
+    <string name="save_timeline_summary">共 %1$d 个快照 · 已保护 %2$d 个 · 无法读取 %3$d 个\n最近：%4$s</string>
+    <string name="save_timeline_retention">保留最近 %1$d 个未保护的快照。已收藏或锁定的快照单独保留，数量不限。取消最后一项保护后，下次创建快照时可能会清理该快照。</string>
+    <string name="save_timeline_favorite">收藏</string>
+    <string name="save_timeline_unfavorite">取消收藏</string>
+    <string name="save_timeline_lock">锁定</string>
+    <string name="save_timeline_unlock">解锁</string>
+    <string name="save_timeline_locked">已锁定</string>
+    <string name="save_timeline_unlock_confirm">要取消“%1$s”的这项保护吗？只有既未锁定也未收藏的快照才会被清理。</string>
+    <string name="save_timeline_preview">检查并预览</string>
+    <string name="save_timeline_checking">正在校验快照并读取存档…</string>
+    <string name="save_timeline_local">当前存档</string>
+    <string name="save_timeline_snapshot">快照</string>
+    <string name="save_timeline_game">游戏版本：%1$s</string>
+    <string name="save_timeline_mods">已启用的 MOD（%1$d）</string>
+    <string name="save_timeline_mods_unknown">已启用的 MOD：未记录</string>
+    <string name="save_timeline_environment">恢复将替换整个存档目录（包括保存的设置），不会安装快照记录的游戏版本或 MOD。</string>
+    <string name="save_timeline_unreadable">无法读取 %1$s：%2$s</string>
+    <string name="save_timeline_damaged">此快照包含损坏的存档，请选择其他快照恢复。</string>
+    <string name="save_timeline_local_damage">当前部分存档可能已损坏，仍可使用正常快照恢复。</string>
+    <string name="save_timeline_changed">当前启动配置、账号或快照已变更，请重新打开时间线并确认预览。</string>
+</resources>

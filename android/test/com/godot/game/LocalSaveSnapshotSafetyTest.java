@@ -74,8 +74,20 @@ public class LocalSaveSnapshotSafetyTest {
 		assertTrue(offset >= 0);
 		bytes[offset] ^= 1;
 		Files.write(corrupt.toPath(), bytes);
+		LocalSaveSnapshotManager.Snapshot selected = manager.getStatus().snapshots.get(0);
+		assertThrows(IOException.class, () -> manager.preview(selected));
 		assertThrows(IOException.class, () -> manager.restoreSnapshot(corrupt.getName()));
 		assertEquals("current-progress", new String(Files.readAllBytes(save.toPath()), java.nio.charset.StandardCharsets.UTF_8));
+	}
+
+	@Test public void oldSchemaWithoutEnvironmentStillSupportsPreviewAndRecovery() throws Exception {
+		writeArchive("legacy.zip", "progress.save", true);
+		LocalSaveSnapshotManager.Preview preview = manager.preview(manager.listSnapshots().get(0));
+		assertNull(preview.snapshot().enabledMods);
+		assertTrue(preview.snapshot().gameVersion.isEmpty());
+		assertEquals("current-progress", new String(Files.readAllBytes(save.toPath()), StandardCharsets.UTF_8));
+		manager.restorePreview(preview);
+		assertEquals("archived-progress", new String(Files.readAllBytes(save.toPath()), StandardCharsets.UTF_8));
 	}
 
 	@Test public void restoreReplacesWholeTreeAndSafetyBackupContainsOriginalCurrentSaves() throws Exception {

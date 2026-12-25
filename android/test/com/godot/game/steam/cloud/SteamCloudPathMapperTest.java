@@ -18,7 +18,7 @@ import java.util.List;
 import static org.junit.Assert.assertEquals;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(manifest = Config.NONE, sdk = 35)
+@Config(manifest = Config.NONE, sdk = 35, shadows = com.godot.game.AndroidLinuxTestShadow.class)
 public class SteamCloudPathMapperTest {
     private Context context;
     private Sts2SteamCloudPathMapper mapper;

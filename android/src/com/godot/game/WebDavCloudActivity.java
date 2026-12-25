@@ -109,6 +109,7 @@ public class WebDavCloudActivity extends AppCompatActivity {
 		content.addView(ExtraSettingsUi.iconTitleRow(this, R.drawable.ic_save_24, R.string.webdav_cloud_sync_title, R.string.webdav_cloud_sync_subtitle, null));
 		WebDavSyncManager.Status status = new WebDavSyncManager(this).getStatus();
 		ExtraSettingsUi.addSmallSpacing(content, ExtraSettingsUi.body(this, getString(R.string.webdav_cloud_profile_status, status.profileId, status.remoteSlot, status.remoteFileCount, status.hasBaseline ? getString(R.string.yes) : getString(R.string.no))));
+		ExtraSettingsUi.addSmallSpacing(content, CloudSaveDialog.button(this));
 		ExtraSettingsUi.addSmallSpacing(content, ExtraSettingsUi.body(this, R.string.cloud_save_namespace_hint));
 		ExtraSettingsUi.addSmallSpacing(content, ExtraSettingsUi.caption(this, getString(R.string.cloud_mod_save_transfer_hint)));
 		ExtraSettingsUi.addSmallSpacing(content, ExtraSettingsUi.caption(this, status.accountRoot.getAbsolutePath()));
@@ -147,7 +148,7 @@ public class WebDavCloudActivity extends AppCompatActivity {
 		LinearLayout row1 = ExtraSettingsUi.horizontal(this);
 		MaterialButton refresh = ExtraSettingsUi.outlineButton(this, R.string.webdav_cloud_refresh, R.drawable.ic_sync_24);
 		MaterialButton pull = ExtraSettingsUi.tonalButton(this, R.string.webdav_cloud_pull, R.drawable.ic_download_24);
-		refresh.setOnClickListener(v -> runCloudOperation(operation -> operation.refreshManifest(this::setProgress)));
+		refresh.setOnClickListener(v -> sync(CloudSyncQueue.Action.REFRESH, false));
 		pull.setOnClickListener(v -> confirmCloudOverwrite());
 		row1.addView(refresh, weighted(0));
 		row1.addView(pull, weighted(10));
@@ -156,7 +157,7 @@ public class WebDavCloudActivity extends AppCompatActivity {
 		LinearLayout row2 = ExtraSettingsUi.horizontal(this);
 		MaterialButton push = ExtraSettingsUi.outlineButton(this, R.string.webdav_cloud_push, R.drawable.ic_upload_file_24);
 		MaterialButton forcePush = ExtraSettingsUi.outlineButton(this, R.string.webdav_cloud_force_push, R.drawable.ic_upload_file_24);
-		push.setOnClickListener(v -> runCloudOperationWithConflictPrompt(operation -> operation.pushLocalChanges(false, this::setProgress)));
+		push.setOnClickListener(v -> sync(CloudSyncQueue.Action.PUSH, false));
 		forcePush.setOnClickListener(v -> confirmForcePush());
 		row2.addView(push, weighted(0));
 		row2.addView(forcePush, weighted(10));
@@ -211,7 +212,7 @@ public class WebDavCloudActivity extends AppCompatActivity {
 			.setTitle(R.string.webdav_cloud_pull_confirm_title)
 			.setMessage(R.string.webdav_cloud_pull_confirm_message)
 			.setNegativeButton(android.R.string.cancel, null)
-			.setPositiveButton(android.R.string.ok, (dialog, which) -> runCloudOperationWithConflictPrompt(operation -> operation.pullAll(this::setProgress)))
+			.setPositiveButton(android.R.string.ok, (dialog, which) -> sync(CloudSyncQueue.Action.PULL, false))
 			.show();
 	}
 
@@ -220,78 +221,17 @@ public class WebDavCloudActivity extends AppCompatActivity {
 			.setTitle(R.string.webdav_cloud_force_push_confirm_title)
 			.setMessage(R.string.webdav_cloud_force_push_confirm_message)
 			.setNegativeButton(android.R.string.cancel, null)
-			.setPositiveButton(android.R.string.ok, (dialog, which) -> runCloudOperation(operation -> operation.pushLocalChanges(true, this::setProgress)))
+			.setPositiveButton(android.R.string.ok, (dialog, which) -> sync(CloudSyncQueue.Action.PUSH, true))
 			.show();
 	}
 
-	private void runCloudOperation(CloudOperation operation) {
-		runOperation(getString(R.string.webdav_status_cloud_busy), () -> operation.run(new WebDavSyncManager(this)));
-	}
-
-	private void runCloudOperationWithConflictPrompt(CloudOperation operation) {
-		if (busy) {
-			return;
-		}
-		String busyMessage = getString(R.string.webdav_status_cloud_busy);
-		busy = true;
-		showOperationDialog(busyMessage);
-		setProgress(0, busyMessage);
-		new Thread(() -> {
-			try {
-				String result = operation.run(new WebDavSyncManager(this));
-				runOnUiThread(() -> {
-					busy = false;
-					setProgress(100, result);
-					dismissOperationDialog();
-					refreshStatus();
-					showMessage(result);
-				});
-			} catch (Exception exception) {
-				WebDavSyncManager.CloudConflictException conflict = findCloudConflict(exception);
-				runOnUiThread(() -> {
-					busy = false;
-					dismissOperationDialog();
-					progressBar.setVisibility(View.GONE);
-					refreshStatusOnly();
-					if (conflict != null) {
-						showCloudConflictDialog(conflict);
-					} else {
-						progressText.setText(exception.getMessage() == null ? exception.toString() : exception.getMessage());
-						showMessage(getString(R.string.error_operation_failed) + ": " + (exception.getMessage() == null ? exception.toString() : exception.getMessage()));
-					}
-				});
-			}
-		}, "sts2-webdav-cloud-operation").start();
-	}
-
-	private void showCloudConflictDialog(WebDavSyncManager.CloudConflictException conflict) {
-		String message = getString(
-			R.string.webdav_cloud_conflict_message,
-			conflict.getConflictCount(),
-			conflict.getConflictSummary(8)
-		);
-		new MaterialAlertDialogBuilder(this)
-			.setTitle(R.string.webdav_cloud_conflict_title)
-			.setMessage(message)
-			.setNegativeButton(android.R.string.cancel, null)
-			.setNeutralButton(R.string.webdav_cloud_conflict_keep_cloud, (dialog, which) -> runCloudOperation(operation -> operation.pullAll(true, this::setProgress)))
-			.setPositiveButton(R.string.webdav_cloud_conflict_keep_local, (dialog, which) -> runCloudOperation(operation -> operation.pushLocalChanges(true, this::setProgress)))
-			.show();
-	}
-
-	private WebDavSyncManager.CloudConflictException findCloudConflict(Throwable exception) {
-		Throwable current = exception;
-		while (current != null) {
-			if (current instanceof WebDavSyncManager.CloudConflictException) {
-				return (WebDavSyncManager.CloudConflictException) current;
-			}
-			Throwable next = current.getCause();
-			if (next == current) {
-				break;
-			}
-			current = next;
-		}
-		return null;
+	private void sync(CloudSyncQueue.Action action, boolean force) {
+		if (busy) return;
+		new CloudSaveDialog.Operation(this, CloudSaveSession.Provider.WEBDAV, value -> busy = value, result -> {
+			refreshStatus();
+			progressText.setText(result.message);
+			showMessage(result.message);
+		}).run(action, force);
 	}
 
 	private void runOperation(String busyMessage, ThrowingSupplier operation) {
@@ -377,5 +317,4 @@ public class WebDavCloudActivity extends AppCompatActivity {
 	}
 
 	private interface ThrowingSupplier { String run() throws Exception; }
-	private interface CloudOperation { String run(WebDavSyncManager operation) throws Exception; }
 }

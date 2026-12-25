@@ -1484,7 +1484,7 @@ Last error: %4$s</string>
     <string name="steam_auth_notification_cancel">Cancel</string>
     <string name="steam_error_login_cancelled_or_interrupted">Steam login was cancelled or stopped before a resumable request was available. Start the login again.</string>
     <string name="steam_error_timeout">Steam did not respond in time. Check your network or accelerator and try again.</string>
-    <string name="steam_error_connection_lost">Steam could not reconnect the saved login request before its deadline. Check the network or accelerator and try again.</string>
+    <string name="steam_error_connection_lost">Steam disconnected. Check your network and retry the operation.</string>
     <string name="steam_error_cm_unreachable">Could not reach a Steam CM server. Check DNS/network/accelerator settings and try again.</string>
     <string name="steam_error_invalid_password">Steam rejected the account name or password. Check the Steam account name and password, then try again.</string>
     <string name="steam_error_guard_code">Steam Guard rejected or expired the code. Enter a fresh code and try again.</string>

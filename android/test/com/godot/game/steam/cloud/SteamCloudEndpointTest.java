@@ -14,30 +14,26 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
 import java.io.File;
-import java.lang.reflect.Field;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
+import java.io.IOException;
 import java.net.InetAddress;
-import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
+
+import top.apricityx.workshop.steam.protocol.SteamServerPreference;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertThrows;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(manifest = Config.NONE, sdk = 35)
+@Config(manifest = Config.NONE, sdk = 35, shadows = com.godot.game.AndroidLinuxTestShadow.class)
 public class SteamCloudEndpointTest {
     private static final String NAT64_ADDRESS = "64:ff9b::c000:201";
-    private final Map<String, String> proxyProperties = new HashMap<>();
     private String defaultServer;
     private Sts2SteamCloudClient client;
     private FileServerListProvider serverList;
 
     @Before public void setUp() {
-        for (String key : List.of("java.net.useSystemProxies", "http.proxyHost", "http.proxyPort",
-                "https.proxyHost", "https.proxyPort", "socksProxyHost", "socksProxyPort")) {
-            proxyProperties.put(key, System.getProperty(key));
-        }
         defaultServer = SmartCMServerList.getDefaultServerWebSocket();
         // Literal endpoints and a fresh on-disk CM list keep these tests offline.
         SmartCMServerList.setDefaultServerWebSocket("127.0.0.1:443");
@@ -52,13 +48,6 @@ public class SteamCloudEndpointTest {
             client.close();
         }
         SmartCMServerList.setDefaultServerWebSocket(defaultServer);
-        proxyProperties.forEach((key, value) -> {
-            if (value == null) {
-                System.clearProperty(key);
-            } else {
-                System.setProperty(key, value);
-            }
-        });
     }
 
     @Test public void resolvedNat64CandidateRetainsIpv6AddressAndPort() throws Exception {
@@ -87,25 +76,46 @@ public class SteamCloudEndpointTest {
         assertEndpoint(select(), "127.0.0.1", 443);
     }
 
+    @Test public void expiredBudgetAndCancellationNeverDialAnotherEndpoint() throws Exception {
+        SteamCloudCm cm = new SteamCloudCm(new SteamServerPreference());
+        List<SteamCloudCm.Candidate> candidates = List.of(
+            new SteamCloudCm.Candidate(new java.net.InetSocketAddress("192.0.2.1", 443), "first"),
+            new SteamCloudCm.Candidate(new java.net.InetSocketAddress("192.0.2.2", 443), "next"));
+        assertThrows(java.net.SocketTimeoutException.class, () -> cm.connect(candidates,
+            System.nanoTime() - java.util.concurrent.TimeUnit.MINUTES.toNanos(1),
+            (record, source, timeout) -> { throw new AssertionError("budget exhausted"); }));
+        List<String> attempts = new ArrayList<>();
+        assertThrows(InterruptedException.class, () -> cm.connect(candidates, System.nanoTime(), (record, source, timeout) -> {
+            attempts.add(source);
+            throw new InterruptedException();
+        }));
+        assertEquals(List.of("first"), attempts);
+    }
+
+    @Test public void failedCmCandidateFallsThroughToHealthyCandidate() throws Exception {
+        SteamCloudCm cm = new SteamCloudCm(new SteamServerPreference());
+        List<SteamCloudCm.Candidate> candidates = List.of(
+            new SteamCloudCm.Candidate(java.net.InetSocketAddress.createUnresolved("192.0.2.1", 443), "bad"),
+            new SteamCloudCm.Candidate(java.net.InetSocketAddress.createUnresolved("192.0.2.2", 443), "healthy")
+        );
+        List<String> attempts = new ArrayList<>();
+        ServerRecord connected = cm.connect(candidates, System.nanoTime(), (record, source, timeout) -> {
+            attempts.add(source);
+            if ("bad".equals(source)) throw new IOException("candidate unavailable");
+        });
+        assertEquals(List.of("bad", "healthy"), attempts);
+        assertEndpoint(connected, "192.0.2.2", 443);
+    }
+
     private ServerRecord select() throws Exception {
-        Object candidate = invoke("selectWebSocketServerRecord", new Class<?>[0]);
-        Field record = candidate.getClass().getDeclaredField("serverRecord");
-        record.setAccessible(true);
-        return (ServerRecord) record.get(candidate);
+        SteamCloudCm selector = new SteamCloudCm(new SteamServerPreference());
+        return selector.connect(client.candidates(selector), System.nanoTime(), (record, source, timeout) -> {
+            assertTrue(timeout > 0 && timeout <= SteamCloudCm.HANDSHAKE_MS);
+        });
     }
 
-    private void persist(ServerRecord record) throws Exception {
-        invoke("persistResolvedWebSocketEndpoint", new Class<?>[]{ServerRecord.class}, record);
-    }
-
-    private Object invoke(String name, Class<?>[] types, Object... args) throws Exception {
-        Method method = Sts2SteamCloudClient.class.getDeclaredMethod(name, types);
-        method.setAccessible(true);
-        try {
-            return method.invoke(client, args);
-        } catch (InvocationTargetException error) {
-            throw (Exception) error.getCause();
-        }
+    private void persist(ServerRecord record) {
+        client.persistResolvedWebSocketEndpoint(record);
     }
 
     private static void assertEndpoint(ServerRecord record, String address, int port) throws Exception {

@@ -1481,7 +1481,7 @@
     <string name="steam_auth_notification_cancel">取消</string>
     <string name="steam_error_login_cancelled_or_interrupted">Steam 登入已取消，或在可恢復請求建立前中斷。請重新開始登入。</string>
     <string name="steam_error_timeout">Steam 回應超時。請檢查網路或加速器後重試。</string>
-    <string name="steam_error_connection_lost">Steam 未能在截止時間前重連已儲存的登入請求。請檢查網路或加速器後重試。</string>
+    <string name="steam_error_connection_lost">Steam 連線中斷。請檢查網路後重試目前操作。</string>
     <string name="steam_error_cm_unreachable">無法連線 Steam CM 伺服器。請檢查 DNS、網路或加速器設定後重試。</string>
     <string name="steam_error_invalid_password">Steam 拒絕了帳號名或密碼。請檢查 Steam 帳號名和密碼後重試。</string>
     <string name="steam_error_guard_code">Steam Guard 驗證碼被拒絕或已過期。請使用新的驗證碼重試。</string>

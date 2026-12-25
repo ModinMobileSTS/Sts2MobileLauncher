@@ -29,7 +29,7 @@
 <files>/steam/cloud/<profile_id>/                 # Steam Cloud manifest、baseline、备份与诊断
 <files>/webdav/cloud/<slot>/                      # WebDAV manifest、baseline、备份与诊断
 <files>/automation/                               # ADB 自动化调试 token、inbox、runs/result
-<files>/save-snapshots/profiles/<profile_id>/     # 本地存档快照 zip（默认保留最近 5 个）
+<files>/save-snapshots/profiles/<profile_id>/     # 本地存档快照 zip（默认保留最近 5 个未保护快照）
 <files>/compat-packs/<pack_id>/                   # 已安装兼容包（schema 2 在 variants/<target_id>/ 下）
 <files>/launcher/selected_instance.json           # 当前启动配置解析结果
 <files>/launcher/selected_game_version.json       # legacy 兼容诊断记录
@@ -72,11 +72,12 @@
 ## 4. 本地快照、Steam Cloud 与 WebDAV 云存档安全基线
 
 - **Profile Account Root 约束**：本地快照、Steam Cloud 与 `WebDavCloudActivity` 必须使用当前 profile 解析出的 account root（`save_mode=global` 为 `<files>/default/<account>`，`save_mode=isolated` 为 `<files>/instances/<profile_id>/default/<account>`），不得写死全局 `<files>/default/1`。
-- **本地存档快照（`LocalSaveSnapshotManager`）**：启动前创建 `before-launch`，干净退出回设置后创建 `clean-exit`，恢复前创建 `before-restore`，默认保留最近 5 个。快照写 `.part` 后校验发布；恢复前校验中央目录、schema 1 清单、长度与 CRC，再可回滚替换；staging/rollback **不得**放在会被全局账号发现扫描的 `<files>/default/` 下，恢复失败不裁剪旧恢复点。回归：`LocalSaveSnapshotSafetyTest`。
+- **本地存档快照（`LocalSaveSnapshotManager`）**：启动前创建 `before-launch`，干净退出回设置后创建 `clean-exit`，恢复前创建 `before-restore`。时间线的手动收藏和锁定相互独立，任一有效都不计入默认 5 个滚动名额。schema 1 扩展的游戏版本与 MOD 环境不得反推旧档。写 `.part` 后校验发布；预览校验中央目录、清单、长度、CRC 与存档，恢复前复核选择再可回滚替换；staging/rollback 不得放在账号扫描目录内，失败不裁剪旧恢复点。回归：`LocalSaveSnapshotSafetyTest`、`SaveTimelineTest`。
+- **比较与重试**：`SavePreview` 只解析已知存档和每档最近的数字时间戳 `.run`，单文件 8 MiB；`build_id` 是历史版本，账号 `mod_settings` 不是关卡依赖。`CloudSaveSession` 固定配置、账号根、服务和目标；旧基线无归属不可作为共同祖先。只读预览不写远端、不推进基线。强制选择要重新核对双方文件，禁止持久化覆盖授权。`CloudSyncQueue` 只保存不含凭证的作用域摘要、操作、结果与待重试指纹。干净退出两项服务单独处理，仅全自动、无待处理拉取、写入前断线的上传可在前台网络验证后重试一次；重读配置/指纹和远端清单，开始新游戏撤销自动许可，部分写入、手动操作和冲突不自动重放。回归：`SavePreviewTest`、`CloudManagementTest`、`CloudSyncSafetyTest`。
 - **双云同步共同基线规则**：baseline 只能推进已确认内容相同的文件；跳过上传/拉取或部分成功时保留未同步文件的共同祖先；旧 `local_sha1 != remote_sha1` 记录不可信，须按无共同基线要求显式选择；非强制拉取不得覆盖仅本地变化的文件。拉取前分别在 `files/steam/cloud/<profile_id>/backups/` 与 `files/webdav/cloud/<slot>/backups/` 建备份。
 - **白名单与命名空间**：Steam/WebDAV 白名单均含 `profile.save` 与 `modded/profile.save`；普通与 MOD namespace 不合并（纯 UI MOD 也可能切 modded）。WebDAV 远端路径 `<base>/SlayTheSpire2/saves/<slot>/`（`.sts2re/manifest.json` 存 SHA-1），不做远端删除镜像，`settings.save` 仅在显式开启实验开关时同步。
 - **Steam Cloud 路径与上传批处理**：新上传使用裸 RemoteStorage SDK 文件名，**禁止**自动加 `%GameInstall%/`（真实请求返 `NoMatch`）；若远端清单返回该前缀，本地映射大小写不敏感并兼容斜杠，更新保留原始远端名。非空上传计划必须在 `BeginAppUploadBatch.files_to_upload` 声明实际文件名，再逐文件 begin/transfer/commit，不保留空声明别名。回归：`SteamCloudPathMapperTest`、`CloudSyncSafetyTest`（`tools/android/gradle-with-s2-env.sh testMonoReleaseUnitTest`）。
-- **Steam Cloud IPv6/NAT64 红线**：DNS 预解析结果必须经 `ServerRecord.createServer(host, port, WEB_SOCKET)` 分开传地址与端口；**禁止**重用 JavaSteam 1.6.0 的 `createWebSocketServer(String)`（冒号拆分会在 IPv6/NAT64 下把 `ff9b` 当端口）。`last-websocket-cm-endpoint.txt` 保持 `[IPv6]:port` / `IPv4:port` 格式，由 URI authority 解析构造，不改服务器优先级、不强关 IPv6。回归：`SteamCloudEndpointTest`。
+- **Steam Cloud CM 与文件传输**：保留目录候选 → 成功缓存 → 默认端点，在 Steam 候选内复用 `SteamNetworkRoutes` 健康记录。DNS 预解析后经 `ServerRecord.createServer(host, port, WEB_SOCKET)` 分开传地址与端口；禁止用 JavaSteam 1.6.0 `createWebSocketServer(String)` 把 NAT64 `ff9b` 当端口。`last-websocket-cm-endpoint.txt` 保持 `[IPv6]:port` / `IPv4:port`，由 URI authority 解析。只对 Steam 授权文件主机做 DNS 择优、快速回退和受限重定向；禁止把文件链接、头、授权转发到工坊兼容访问或通用 depot 镜像。下载失败仅瞬时读取可重取授权；限长、解压与摘要校验后才发布。CM 断线不等于登录事务失败，上传批次开始后不重放。回归：`SteamCloudEndpointTest`、`SteamCloudHttpTest`、`CloudManagementTest`。
 
 ## 5. Steam 创意工坊、尖塔补给站与 NexusMods
 
