@@ -1,0 +1,186 @@
+diff --git a/drivers/gles3/storage/sts2_spine_stream.h b/drivers/gles3/storage/sts2_spine_stream.h
+--- a/drivers/gles3/storage/sts2_spine_stream.h
++++ b/drivers/gles3/storage/sts2_spine_stream.h
+@@ -1,80 +1,166 @@
+ #pragma once
+ 
+ #include "sts2_spine.h"
++#ifdef ANDROID_ENABLED
++#include "core/string/print_string.h"
++#endif
+ 
+ namespace Sts2Spine {
+-// Short-lived scratch for one canvas pass. All runs share a single vertex
+-// upload and one index upload. Indices have been range-checked on admission.
++// Only the Android power-saving slot path submits here. Every pass replaces
++// xy, but the VAO keeps the packed RGBA8 + UV and rebased u16 streams.
+ struct Stream {
+ 	static constexpr uint32_t MAX_VERTICES = 8192;
+ 	static constexpr uint32_t MAX_INDICES = 24576;
+-	static constexpr uint32_t STRIDE = 20; // float2 xy, RGBA8, float2 uv
++	static constexpr uint32_t STRIDE = 8;
++	static constexpr uint32_t ATTRIBUTE_STRIDE = 12;
+ 	uint8_t vertices[MAX_VERTICES * STRIDE];
++	uint8_t attributes[MAX_VERTICES * ATTRIBUTE_STRIDE];
+ 	uint16_t indices[MAX_INDICES];
++	uint16_t local_indices[MAX_INDICES]; // 48 KiB extra; no retained mesh pointers.
+ 	uint32_t vertex_count = 0;
+ 	uint32_t index_count = 0;
+-	GLuint array = 0, vbo = 0, ibo = 0;
++	GLuint array = 0, vbo = 0, attribute_vbo = 0, ibo = 0;
++	uint64_t rebased_indices = 0;
++#ifdef ANDROID_ENABLED
++	uint32_t logged_passes = 0;
++#endif
++
++	struct Cache {
++		// Appends are ordered. Merge neighbours and cap driver calls even if
++		// many independently tinted slots change in a single pass.
++		static constexpr uint32_t MAX_RANGES = 4;
++		struct Range {
++			uint32_t first, end;
++		} ranges[MAX_RANGES];
++		uint32_t pending = 0;
++		uint32_t valid = 0; // Only this prefix mirrors the last submitted pass.
++		uint32_t capacity = 0;
++		uint64_t hits = 0, skipped_bytes = 0;
++
++		void dirty(uint32_t first, uint32_t end) {
++			if (pending && (pending == MAX_RANGES || ranges[pending - 1].end == first)) {
++				ranges[pending - 1].end = end;
++			} else {
++				ranges[pending++] = { first, end };
++			}
++		}
++
++		void discard_pending() {
++			if (pending) {
++				// A reset without upload abandoned edits to the CPU mirror.
++				valid = ranges[0].first;
++				pending = 0;
++			}
++		}
++
++		void upload(GLenum target, const void *data, uint32_t count, uint32_t stride) {
++			uint32_t skipped = count * stride;
++			if (!pending) {
++				++hits;
++			} else if (count > capacity || (pending == 1 && !ranges[0].first && ranges[0].end == count)) {
++				glBufferData(target, count * stride, data, GL_DYNAMIC_DRAW);
++				capacity = count;
++				skipped = 0;
++			} else {
++				for (uint32_t i = 0; i < pending; ++i) {
++					const uint32_t offset = ranges[i].first * stride;
++					const uint32_t bytes = ranges[i].end * stride - offset;
++					glBufferSubData(target, offset, bytes, static_cast<const uint8_t *>(data) + offset);
++					skipped -= bytes;
++				}
++			}
++			skipped_bytes += skipped;
++			pending = 0;
++			valid = count;
++		}
++	} attribute_cache, index_cache;
+ 
+ 	void reset() {
++		attribute_cache.discard_pending();
++		index_cache.discard_pending();
+ 		vertex_count = index_count = 0;
+ 	}
+ 
+ 	bool append(const uint8_t *xy, const uint8_t *rgba_uv, uint32_t n, const uint8_t *source, uint32_t count) {
+ 		if (n > MAX_VERTICES - vertex_count || count > MAX_INDICES - index_count) {
+ 			return false;
+ 		}
+-		uint8_t *out = vertices + vertex_count * STRIDE;
+-		for (uint32_t i = 0; i < n; ++i) {
+-			memcpy(out + i * STRIDE, xy + i * 8, 8);
+-			memcpy(out + i * STRIDE + 8, rgba_uv + i * 12, 12);
++		memcpy(vertices + vertex_count * STRIDE, xy, n * STRIDE);
++		uint8_t *out = attributes + vertex_count * ATTRIBUTE_STRIDE;
++		if (vertex_count + n > attribute_cache.valid || memcmp(out, rgba_uv, n * ATTRIBUTE_STRIDE) != 0) {
++			memcpy(out, rgba_uv, n * ATTRIBUTE_STRIDE);
++			attribute_cache.dirty(vertex_count, vertex_count + n);
+ 		}
+-		for (uint32_t i = 0; i < count; ++i) {
+-			uint16_t index;
+-			memcpy(&index, source + i * 2, 2);
+-			indices[index_count + i] = uint16_t(index + vertex_count);
++		// The old base (rebased - local) never decreases within a submitted
++		// pass. Matching both ends proves the base for the entire untouched
++		// range, even if it now spans several old slots. Admission checks u16s.
++		const uint32_t end = index_count + count;
++		if (count && (end > index_cache.valid || indices[index_count] != local_indices[index_count] + vertex_count ||
++				indices[end - 1] != local_indices[end - 1] + vertex_count ||
++				memcmp(local_indices + index_count, source, count * sizeof(uint16_t)) != 0)) {
++			memcpy(local_indices + index_count, source, count * sizeof(uint16_t));
++			for (uint32_t i = index_count; i < end; ++i) {
++				indices[i] = uint16_t(local_indices[i] + vertex_count);
++			}
++			index_cache.dirty(index_count, end);
++			rebased_indices += count;
+ 		}
+ 		vertex_count += n;
+ 		index_count += count;
+ 		return true;
+ 	}
+ 
+ 	template <typename Setup>
+ 	void upload(Setup setup_instance) {
+ 		if (!index_count) {
+ 			return;
+ 		}
+ 		if (!array) {
+ 			glGenVertexArrays(1, &array);
+ 			glGenBuffers(1, &vbo);
++			glGenBuffers(1, &attribute_vbo);
+ 			glGenBuffers(1, &ibo);
+ 			glBindVertexArray(array);
+-			glBindBuffer(GL_ARRAY_BUFFER, vbo);
+ 			glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+ 			glEnableVertexAttribArray(0);
+ 			glEnableVertexAttribArray(3);
+ 			glEnableVertexAttribArray(4);
++			glBindBuffer(GL_ARRAY_BUFFER, attribute_vbo);
++			glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, ATTRIBUTE_STRIDE, nullptr);
++			glVertexAttribPointer(4, 2, GL_FLOAT, GL_FALSE, ATTRIBUTE_STRIDE, reinterpret_cast<void *>(4));
++			glBindBuffer(GL_ARRAY_BUFFER, vbo);
+ 			glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, STRIDE, nullptr);
+-			glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, STRIDE, reinterpret_cast<void *>(8));
+-			glVertexAttribPointer(4, 2, GL_FLOAT, GL_FALSE, STRIDE, reinterpret_cast<void *>(12));
+ 			setup_instance();
+ 		} else {
+ 			glBindVertexArray(array);
+ 			glBindBuffer(GL_ARRAY_BUFFER, vbo);
+ 		}
+ 		glBufferData(GL_ARRAY_BUFFER, vertex_count * STRIDE, vertices, GL_STREAM_DRAW);
+-		glBufferData(GL_ELEMENT_ARRAY_BUFFER, index_count * sizeof(uint16_t), indices, GL_STREAM_DRAW);
++		if (attribute_cache.pending) {
++			glBindBuffer(GL_ARRAY_BUFFER, attribute_vbo);
++		}
++		attribute_cache.upload(GL_ARRAY_BUFFER, attributes, vertex_count, ATTRIBUTE_STRIDE);
++		index_cache.upload(GL_ELEMENT_ARRAY_BUFFER, indices, index_count, sizeof(uint16_t));
+ 		glBindVertexArray(0);
+ 		glBindBuffer(GL_ARRAY_BUFFER, 0);
++#ifdef ANDROID_ENABLED
++		if (logged_passes < 120 && ++logged_passes == 120) {
++			print_line("Spine GLES cache: first 120 active passes, attribute_hits=", attribute_cache.hits,
++					", index_hits=", index_cache.hits, ", skipped_attribute_bytes=", attribute_cache.skipped_bytes,
++					", skipped_index_bytes=", index_cache.skipped_bytes, ", rebased_indices=", rebased_indices);
++		}
++#endif
+ 	}
+ 
+ 	void draw(uint32_t first, uint32_t count) const {
+ 		glDrawElementsInstanced(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, reinterpret_cast<const void *>(uintptr_t(first) * sizeof(uint16_t)), 1);
+ 	}
+ 
+ 	~Stream() {
+ 		glDeleteVertexArrays(1, &array);
+ 		glDeleteBuffers(1, &vbo);
++		glDeleteBuffers(1, &attribute_vbo);
+ 		glDeleteBuffers(1, &ibo);
+ 	}
+ };
+ } // namespace Sts2Spine

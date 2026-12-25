@@ -1,0 +1,85 @@
+diff --git a/SConstruct b/SConstruct
+--- a/SConstruct
++++ b/SConstruct
+@@ -70,5 +70,7 @@
+ env.Append(CPPDEFINES=["SPINE_GODOT_EXTENSION"])
+ env.Append(CPPPATH=["spine_godot", "spine_godot/spine-cpp/include"])
++if env["platform"] == "android":
++    env.Append(LINKFLAGS=["-Wl,-z,max-page-size=16384", "-Wl,-z,common-page-size=16384", "-Wl,--no-undefined"])
+ 
+ # Set iOS minimum deployment target
+ if env["platform"] == "ios":
+diff --git a/spine_godot/SpineSprite.h b/spine_godot/SpineSprite.h
+--- a/spine_godot/SpineSprite.h
++++ b/spine_godot/SpineSprite.h
+@@ -37,6 +37,7 @@
+ #include <godot_cpp/templates/vector.hpp>
+ #include <godot_cpp/classes/rendering_server.hpp>
+ #include <godot_cpp/classes/canvas_item_material.hpp>
++#include "spine-skinning.h"
+ #else
+ #include "scene/2d/node_2d.h"
+ #endif
+@@ -72,5 +73,6 @@
+ 	SpineRendererObject *renderer_object;
+ 
++	Sts2Skinning::Slot gpu_slot;
+ 	bool indices_changed;
+ 
+ #if VERSION_MAJOR > 3
+diff --git a/spine_godot/SpineSprite.cpp b/spine_godot/SpineSprite.cpp
+--- a/spine_godot/SpineSprite.cpp
++++ b/spine_godot/SpineSprite.cpp
+@@ -215,5 +215,11 @@
+ 		case NOTIFICATION_DRAW:
+ 			clear_triangles(this);
++			if (renderer_object && gpu_slot.active) {
++				auto &skin = *gpu_slot.binding;
++				RS::get_singleton()->canvas_item_add_mesh(get_canvas_item(), skin.mesh->get_rid(), Transform2D(),
++					skin.tint, renderer_object->canvas_texture->get_rid());
++				break;
++			}
+ 			if (renderer_object)
+ 				add_triangles(this, vertices, uvs, colors, indices, renderer_object);
+ 			break;
+@@ -417,8 +423,10 @@
+ void SpineSprite::clear_statics() {
++	Sts2Skinning::shader.unref();
+ 	SpineSpriteStatics::clear();
+ }
+ 
+ void SpineSprite::_bind_methods() {
++	ClassDB::bind_static_method("SpineSprite", D_METHOD("_sts2_enable_gpu_skinning"), &Sts2Skinning::enable);
+ 	ClassDB::bind_method(D_METHOD("set_skeleton_data_res", "skeleton_data_res"), &SpineSprite::set_skeleton_data_res);
+ 	ClassDB::bind_method(D_METHOD("get_skeleton_data_res"), &SpineSprite::get_skeleton_data_res);
+ 	ClassDB::bind_method(D_METHOD("get_skeleton"), &SpineSprite::get_skeleton);
+@@ -853,6 +861,7 @@
+ 		spine::Attachment *attachment = slot->getAttachment();
+ 		SpineMesh2D *mesh_instance = mesh_instances[i];
+ 		mesh_instance->renderer_object = nullptr;
++		mesh_instance->gpu_slot.active = false;
+ 
+ 		if (!attachment) {
+ 			skeleton_clipper->clipEnd(*slot);
+@@ -888,6 +897,21 @@
+ 		} else if (attachment->getRTTI().isExactly(spine::MeshAttachment::rtti)) {
+ 			auto *mesh = (spine::MeshAttachment *) attachment;
+ 
++			// Preserve slot order, events, deformation, attachment-specific overrides
++			// and clipping. Route only simple weighted geometry before CPU skinning.
++			if (Sts2Skinning::shader.is_valid() && mesh->getBones().size() && !mesh->getSequence() &&
++				!slot->getDeform().size() && !skeleton_clipper->isClipping() && normal_material.is_null() &&
++				slot->getData().getBlendMode() == spine::BlendMode_Normal && !slot_nodes[slot->getData().getIndex()].size() &&
++				!mesh_instance->get_use_parent_material() && mesh_instance->gpu_slot.prepare(*mesh, *skeleton)) {
++				auto &skin = *mesh_instance->gpu_slot.binding;
++				const auto &color = mesh->getColor();
++				skin.tint = Color(tint.r * color.r, tint.g * color.g, tint.b * color.b, tint.a * color.a);
++				mesh_instance->renderer_object = (SpineRendererObject *) ((spine::AtlasRegion *) mesh->getRegion())->page->texture;
++				mesh_instance->set_light_mask(get_light_mask());
++				mesh_instance->set_material(skin.material);
++				skeleton_clipper->clipEnd(*slot);
++				continue;
++			}
+ 			vertices->setSize(mesh->getWorldVerticesLength(), 0);
+ 			mesh->computeWorldVertices(*slot, *vertices);
+ 			renderer_object = (SpineRendererObject *) ((spine::AtlasRegion *) mesh->getRegion())->page->texture;

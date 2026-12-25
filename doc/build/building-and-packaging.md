@@ -202,8 +202,11 @@ c++ -std=c++17 -Wall -Wextra -Werror -pthread -I"$STS2_NATIVE_ROOT/godot" tools/
 c++ -std=c++17 -I"$STS2_NATIVE_ROOT/godot/drivers/gles3/storage" tools/android/native/test-particle-preprocess.cpp -o "$STS2_NATIVE_ROOT/test-particles" && "$STS2_NATIVE_ROOT/test-particles"
 c++ -std=c++17 -I"$STS2_NATIVE_ROOT/godot/platform/android" tools/android/native/test-power-saving.cpp -o "$STS2_NATIVE_ROOT/test-power-saving" && "$STS2_NATIVE_ROOT/test-power-saving"
 c++ -std=c++17 -O2 -pthread -I"$STS2_NATIVE_ROOT/godot/platform/android" tools/android/native/test-spine-atlas.cpp -o "$STS2_NATIVE_ROOT/test-spine-atlas" && "$STS2_NATIVE_ROOT/test-spine-atlas"
-c++ -std=c++17 -O2 -I"$STS2_NATIVE_ROOT/godot/platform/android" -I"$STS2_NATIVE_ROOT/godot/drivers/gles3/storage" tools/android/native/test-spine-stream.cpp -lEGL -lGLESv2 -o "$STS2_NATIVE_ROOT/test-spine-stream"
-EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 "$STS2_NATIVE_ROOT/test-spine-stream"
+for test in spine-stream card-direct alpha-geometry particle-draw canvas-static; do
+  c++ -std=c++17 -O2 -I"$STS2_NATIVE_ROOT/godot/platform/android" -I"$STS2_NATIVE_ROOT/godot/drivers/gles3/storage" \
+    "tools/android/native/test-$test.cpp" -lEGL -lGLESv2 -o "$STS2_NATIVE_ROOT/test-$test" || exit 1
+  EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 "$STS2_NATIVE_ROOT/test-$test" "$STS2_NATIVE_ROOT/godot/drivers/gles3/shaders" || exit 1
+done
 python3 tools/debug/test_native_frames.py
 export DOTNET_ROOT="$(dirname "$(realpath "$DOTNET_BIN")")"
 ref=$(sts2_compat_reference_dir_for_flavor original-v0.115.0)
@@ -228,9 +231,15 @@ source tools/android/env-from-s2.sh
 STS2_NATIVE_MODE=template tools/android/sync-runtime-from-references.sh
 bash tools/android/native/build-mono.sh "$STS2_NATIVE_ROOT"
 tools/android/native/build-godot.sh "$STS2_NATIVE_ROOT"
+# 首次准备 Spine 4.2 与 godot-cpp 4.5；有本地仓库时只需含脚本锁定的两个提交。
+git clone --filter=blob:none --no-checkout -b 4.2 --single-branch https://github.com/EsotericSoftware/spine-runtimes.git "$STS2_NATIVE_ROOT/spine-runtimes"
+git clone --filter=blob:none --no-checkout https://github.com/godotengine/godot-cpp.git "$STS2_NATIVE_ROOT/godot-cpp"
+tools/android/native/build-spine.sh "$STS2_NATIVE_ROOT"
 tools/package/build_importer_apk.sh
 # 直装版使用相同环境运行 tools/package/build_direct_apk.sh "$STS2_PAYLOAD_ZIP"
 ```
+
+`dual` 额外校验 `out/spine` 中的配套 ARM64 扩展、配方与许可，缺失或不匹配会停止打包。它只替换暂存的 release 扩展，不修改参考输入。**Spine Runtime 不是 MIT**；本地评估之外须先满足 [Spine 许可](../../THIRD_PARTY_LICENSES.md)，不能以附带声明代替授权。Linux 像素验证另跑 `tools/android/native/build-spine.sh "$STS2_NATIVE_ROOT" linux`，设 `SPINE_EXTENSION_DIR="$STS2_NATIVE_ROOT/out/spine-linux"`、`GODOT` 和 `DOTNET` 后执行 `port-mod/tests/SpineWarmup.Tests/run-native.sh --gpu-skinning`。
 
 安装前退出游戏、备份存档。可直接同签名覆盖，**不要清数据或卸载**。新配置与未指定运行时的旧配置均使用 CoreCLR。若游戏或 MOD 不兼容，在「版本管理 → 启动配置 → 编辑」选择 Mono 9，下次启动游戏生效。每个配置独立记录，切换只重建运行缓存，不复制 PCK 或修改存档。CoreCLR 使用全局化不变模式，区域格式可能与原版不同。
 

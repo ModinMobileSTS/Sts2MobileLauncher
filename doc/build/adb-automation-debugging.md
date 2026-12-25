@@ -352,6 +352,8 @@ tools/debug/benchmark-gameplay.sh PROFILE_ID 180 silent
 
 开启「省电模式(实验)」并重启后，`Spine atlas: first reduced page` 记录首张已实际缩小的图集页尺寸。配套 OpenGL ES 引擎另记 `Spine GLES: first 120 active passes`：`slots` 为走合批路径的可见部件数，`merged` 为合入前一个批次的部件数，`transparent` 为省略的透明绘制。统计从进程首次命中开始，120 次有效画布提交不等于 120 帧，也不限定战斗。两行仅用于确认路径命中，不是耗电量或帧率测试结果。
 
+`Spine GLES cache` 还会分别报告颜色与 UV、索引复用所省的上传字节。`Canvas GLES` 的 `hits` 表示整批实例复用，`partial` 表示只上传变化的范围，`replay` 为重放的静态指令列表数，`saved_bytes` 为省下的上传字节数与请求量。`Spine GPU skinning: first weighted attachment` 记录首个符合 GPU 蒙皮条件的网格规模，不代表所有角色都走该路径。以上均不是设备功耗读数。
+
 `windows.combat` 合并两段战斗的真实呈现间隔，FPS 按总帧数和两段总时长计算，百分位从两段合并样本计算，不将奖励和地图的时间算成一帧。通常先跑上述无详细追踪基准。另用[配套原生构建](building-and-packaging.md#native-perf) `full` 的 GLES 版本和独立空测试配置诊断慢帧：
 
 ```bash

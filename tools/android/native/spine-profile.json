@@ -1,0 +1,8 @@
+{
+  "enabled_classes": [
+    "ArrayMesh", "CanvasItemMaterial", "CanvasTexture", "Control", "EncodedObjectAsID",
+    "Engine", "Geometry2D", "ImageTexture", "JSON", "Node2D", "OS", "RenderingServer",
+    "ResourceLoader", "ResourceSaver", "ResourceFormatLoader", "ResourceFormatSaver",
+    "SceneTree", "ShaderMaterial", "Shader", "Texture2D", "Viewport", "Window"
+  ]
+}

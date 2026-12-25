@@ -1,0 +1,278 @@
+diff --git a/drivers/gles3/storage/sts2_alpha_geometry.h b/drivers/gles3/storage/sts2_alpha_geometry.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/gles3/storage/sts2_alpha_geometry.h
+@@ -0,0 +1,112 @@
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace Sts2Alpha {
++// Normalized bounds of the uploaded level, not the logical (possibly overridden)
++// texture size. A negative left means unknown; four zeroes mean entirely clear.
++struct Bounds {
++	float left = -1.0f;
++	float top = 0;
++	float right = 0;
++	float bottom = 0;
++
++	bool active() const { return left >= 0; }
++
++	// The canvas vertex shader mirrors the destination, not the UV origin,
++	// when a source extent is negative. Preserve that convention per axis.
++	static void trim_axis(float &uv, float &span, float &pos, float &length, float low, float high) {
++		const float extent = std::abs(span);
++		if (low == uv && high == uv + extent) {
++			return;
++		}
++		const float scale = length / extent;
++		pos += (span < 0 ? uv + extent - high : low - uv) * scale;
++		length = (high - low) * scale;
++		uv = low;
++		span = span < 0 ? low - high : high - low;
++	}
++
++	void clip(float (&src)[4], float (&dst)[4], const float (&texel)[2]) const {
++		const float w = std::abs(src[2]);
++		const float h = std::abs(src[3]);
++		if (!active() || !(src[0] >= 0 && src[1] >= 0 && w >= texel[0] && h >= texel[1] &&
++				src[0] + w <= 1 && src[1] + h <= 1 && dst[2] > 0 && dst[3] > 0 &&
++				std::isfinite(dst[0] + dst[2]) && std::isfinite(dst[1] + dst[3]))) {
++			return;
++		}
++		// Atlas regions can only lose pixels outside the *whole* page's alpha
++		// bounds. Leave the opposite edge and any existing UV clamp intact.
++		const float u0 = std::max(src[0], left);
++		const float v0 = std::max(src[1], top);
++		const float u1 = std::min(src[0] + w, right);
++		const float v1 = std::min(src[1] + h, bottom);
++		if (u0 >= u1 || v0 >= v1) {
++			// Keep the batch and instance order, but generate no fragments.
++			dst[2] = dst[3] = 0;
++			return;
++		}
++		if (u1 - u0 < texel[0] || v1 - v0 < texel[1]) {
++			return; // A UV clamp needs at least one logical texel per axis.
++		}
++		trim_axis(src[0], src[2], dst[0], dst[2], u0, u1);
++		trim_axis(src[1], src[3], dst[1], dst[3], v0, v1);
++	}
++};
++
++inline Bounds measure(const uint8_t *rgba, int64_t bytes, int width, int height) {
++	if (width < 128 || height < 128 || width > 4096 || height > 4096 ||
++			width * height < 256 * 256 || bytes < width * height * 4) {
++		return {};
++	}
++	const auto empty_row = [=](int y) {
++		const uint8_t *row = rgba + y * width * 4;
++		for (int x = 0; x < width; ++x) {
++			if (row[x * 4 + 3]) {
++				return false;
++			}
++		}
++		return true;
++	};
++	int top = 0, bottom = height;
++	while (top < height && empty_row(top)) {
++		++top;
++	}
++	if (top == height) {
++		return { 0, 0, 0, 0 };
++	}
++	while (bottom > top + 1 && empty_row(bottom - 1)) {
++		--bottom;
++	}
++
++	// Only scan outside the horizontal span already known to be occupied.
++	// A full-bleed image usually terminates on the first row.
++	int left = width, right = 0;
++	for (int y = top; y < bottom && (left || right < width); ++y) {
++		const uint8_t *row = rgba + y * width * 4;
++		for (int x = 0; x < left; ++x) {
++			if (row[x * 4 + 3]) {
++				left = x;
++				break;
++			}
++		}
++		for (int x = width; x > right; --x) {
++			if (row[(x - 1) * 4 + 3]) {
++				right = x;
++				break;
++			}
++		}
++	}
++	// Retain the bilinear footprint, half-texel atlas clamp and rounding room.
++	left = std::max(0, left - 2);
++	top = std::max(0, top - 2);
++	right = std::min(width, right + 2);
++	bottom = std::min(height, bottom + 2);
++	if ((right - left) * (bottom - top) * 8 > width * height * 7) {
++		return {}; // Not enough transparent margin to justify per-draw work.
++	}
++	return { float(left) / width, float(top) / height, float(right) / width, float(bottom) / height };
++}
++} // namespace Sts2Alpha
+diff --git a/drivers/gles3/storage/texture_storage.h b/drivers/gles3/storage/texture_storage.h
+--- a/drivers/gles3/storage/texture_storage.h
++++ b/drivers/gles3/storage/texture_storage.h
+@@ -42,6 +42,10 @@
+ #include "servers/rendering/storage/texture_storage.h"
+ 
+ #include "drivers/gles3/shaders/canvas_sdf.glsl.gen.h"
++
++#ifdef ANDROID_ENABLED
++#include "sts2_alpha_geometry.h"
++#endif
+ 
+ namespace GLES3 {
+ 
+@@ -161,6 +165,9 @@
+ 	int layers = 1;
+ 	int alloc_width = 0;
+ 	int alloc_height = 0;
++#ifdef ANDROID_ENABLED
++	Sts2Alpha::Bounds sts2_alpha;
++#endif
+ 	Image::Format format = Image::FORMAT_R8;
+ 	Image::Format real_format = Image::FORMAT_R8;
+ 
+diff --git a/drivers/gles3/storage/texture_storage.cpp b/drivers/gles3/storage/texture_storage.cpp
+--- a/drivers/gles3/storage/texture_storage.cpp
++++ b/drivers/gles3/storage/texture_storage.cpp
+@@ -39,6 +39,7 @@
+ #include "utilities.h"
+ 
+ #ifdef ANDROID_ENABLED
++#include "platform/android/sts2_power_saving.h"
+ #define glFramebufferTextureMultiviewOVR GLES3::Config::get_singleton()->eglFramebufferTextureMultiviewOVR
+ #endif
+ 
+@@ -958,6 +959,10 @@
+ void TextureStorage::texture_proxy_initialize(RID p_texture, RID p_base) {
+ 	Texture *texture = texture_owner.get_or_null(p_base);
+ 	ERR_FAIL_NULL(texture);
++#ifdef ANDROID_ENABLED
++	// A proxy can alias the same GL storage on subsequent writes.
++	texture->sts2_alpha = {};
++#endif
+ 	Texture proxy_tex;
+ 	proxy_tex.copy_from(*texture);
+ 	proxy_tex.proxy_to = p_base;
+@@ -1054,6 +1059,9 @@
+ 		prev_tex->proxies.erase(p_texture);
+ 	}
+ 
++#ifdef ANDROID_ENABLED
++	proxy_to->sts2_alpha = {};
++#endif
+ 	*tex = *proxy_to;
+ 
+ 	tex->proxy_to = p_proxy_to;
+@@ -1548,9 +1556,13 @@
+ 	return RID();
+ }
+ 
+-uint64_t TextureStorage::texture_get_native_handle(RID p_texture, bool p_srgb) const {
+-	const Texture *texture = texture_owner.get_or_null(p_texture);
+-	ERR_FAIL_NULL_V(texture, 0);
++uint64_t TextureStorage::texture_get_native_handle(RID p_texture, bool p_srgb) const {
++	Texture *texture = texture_owner.get_or_null(p_texture);
++	ERR_FAIL_NULL_V(texture, 0);
++#ifdef ANDROID_ENABLED
++	// Once a native consumer can write the texture, its alpha is unknown.
++	texture->sts2_alpha = {};
++#endif
+ 
+ 	return texture->tex_id;
+ }
+@@ -1625,6 +1637,20 @@
+ 
+ 	int w = img->get_width();
+ 	int h = img->get_height();
++
++#ifdef ANDROID_ENABLED
++	// The first upload sets bit zero in stored_cube_sides below even for 2D.
++	// Drop stale bounds on updates; never rescan a streaming image each frame.
++	if (texture->target == GL_TEXTURE_2D) {
++		if (texture->stored_cube_sides) {
++			texture->sts2_alpha = {};
++		} else if (Sts2PowerSaving::textures.load(std::memory_order_relaxed) && !compressed &&
++				real_format == Image::FORMAT_RGBA8 && !texture->is_proxy && !texture->is_from_native_handle &&
++				w == texture->alloc_width && h == texture->alloc_height) {
++			texture->sts2_alpha = Sts2Alpha::measure(read.ptr(), read.size(), w, h);
++		}
++	}
++#endif
+ 
+ 	int tsize = 0;
+ 
+@@ -2335,6 +2361,10 @@
+ 			}
+ 		}
+ 
++#ifdef ANDROID_ENABLED
++		// Includes an image taken over as a viewport override, even after detach.
++		texture->sts2_alpha = {};
++#endif
+ 		texture->is_render_target = true;
+ 		texture->render_target = rt;
+ 		if (rt->overridden.color.is_null()) {
+diff --git a/drivers/gles3/rasterizer_canvas_gles3.h b/drivers/gles3/rasterizer_canvas_gles3.h
+--- a/drivers/gles3/rasterizer_canvas_gles3.h
++++ b/drivers/gles3/rasterizer_canvas_gles3.h
+@@ -365,6 +365,9 @@
+ 
+ 		RS::CanvasItemTextureFilter default_filter = RS::CANVAS_ITEM_TEXTURE_FILTER_DEFAULT;
+ 		RS::CanvasItemTextureRepeat default_repeat = RS::CANVAS_ITEM_TEXTURE_REPEAT_DEFAULT;
++#ifdef ANDROID_ENABLED
++		bool clip_alpha = false;
++#endif
+ 	} state;
+ 
+ 	Item *items[MAX_RENDER_ITEMS];
+diff --git a/drivers/gles3/rasterizer_canvas_gles3.cpp b/drivers/gles3/rasterizer_canvas_gles3.cpp
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -364,6 +364,12 @@
+ 
+ 		state_buffer.time = state.time;
+ 		state_buffer.use_pixel_snap = p_snap_2d_vertices_to_pixel;
++#ifdef ANDROID_ENABLED
++		// Snapping newly cut vertices changes interpolation. Keep the original
++		// geometry for such passes and for multisample or XR targets.
++		state.clip_alpha = Sts2PowerSaving::textures.load(std::memory_order_relaxed) &&
++				!p_snap_2d_vertices_to_pixel && y_scale > 0 && texture_storage->render_target_get_msaa(p_to_render_target) == RS::VIEWPORT_MSAA_DISABLED;
++#endif
+ 
+ 		state_buffer.directional_light_count = directional_light_count;
+ 
+@@ -1143,8 +1149,26 @@
+ 				state.instance_data_array[r_index].dst_rect[1] = dst_rect.position.y;
+ 				state.instance_data_array[r_index].dst_rect[2] = dst_rect.size.width;
+ 				state.instance_data_array[r_index].dst_rect[3] = dst_rect.size.height;
++
++#ifdef ANDROID_ENABLED
++				if (state.clip_alpha && lights_disabled && !(rect->flags & ~(CANVAS_RECT_REGION | CANVAS_RECT_CLIP_UV | CANVAS_RECT_FLIP_H | CANVAS_RECT_FLIP_V))) {
++					const Batch &batch = state.canvas_instance_batches[state.current_batch_index];
++					const GLES3::Texture *texture = batch.direct_texture;
++					// Direct textures have no CanvasTexture sampler overrides. A logical
++					// pixel must be no wider than a physical one for the UV clamp guard.
++					if (texture && texture->sts2_alpha.active() && batch.material.is_null() &&
++							batch.blend_mode == GLES3::CanvasShaderData::BLEND_MODE_MIX &&
++							!p_item->canvas_group && !p_item->copy_back_buffer && !p_item->distance_field &&
++							!texture->render_target && texture->width >= texture->alloc_width && texture->height >= texture->alloc_height &&
++							batch.repeat == RS::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED &&
++							(batch.filter == RS::CANVAS_ITEM_TEXTURE_FILTER_LINEAR || batch.filter == RS::CANVAS_ITEM_TEXTURE_FILTER_NEAREST)) {
++						InstanceData &instance = state.instance_data_array[r_index];
++						texture->sts2_alpha.clip(instance.src_rect, instance.dst_rect, instance.color_texture_pixel_size);
++					}
++				}
++#endif
+ 
+ 				_add_to_batch(r_index, r_batch_broken);
+ 			} break;
+ 
+ 			case Item::Command::TYPE_NINEPATCH: {

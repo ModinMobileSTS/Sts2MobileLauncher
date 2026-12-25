@@ -1,0 +1,438 @@
+diff --git a/drivers/gles3/storage/sts2_particle_draw.h b/drivers/gles3/storage/sts2_particle_draw.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/gles3/storage/sts2_particle_draw.h
+@@ -0,0 +1,65 @@
++#pragma once
++
++#include <cstdint>
++#include <utility>
++
++// The simulation runs before canvas recording. Only opt in after a compatible
++// draw, and let any other consumer of the same emitter veto the next update.
++struct Sts2ParticleDraw {
++	static constexpr uint32_t BATCH_FLAG = 1u << 11;
++	static constexpr float STORE_VELOCITY = -1.0f; // The fixed-step remainder is always nonnegative.
++
++	enum class Use : uint8_t { NONE, PLAIN, OTHER };
++	Use use = Use::NONE;
++	bool stock = false;
++	uint32_t velocity_buffer = 0;
++
++	bool current(uint32_t back) const { return velocity_buffer && velocity_buffer == back; }
++
++	bool record(bool compatible) {
++		if (use != Use::OTHER) {
++			use = compatible ? Use::PLAIN : Use::OTHER;
++		}
++		return use == Use::PLAIN;
++	}
++
++	template <typename Emitter>
++	bool begin(const Emitter &p, bool enabled, bool local_indexed_2d) {
++		const bool requested = use == Use::PLAIN;
++		use = Use::NONE;
++		return enabled && requested && stock && local_indexed_2d && p.amount > 0 && p.fixed_fps > 0 &&
++				p.interpolate && p.use_local_coords && !p.trails_enabled && !p.has_subemitter && !p.has_sdf_collision &&
++				p.collisions.is_empty() && !p.has_collision_cache && !p.userdata_count && !p.interp_to_end &&
++				!p.request_process_time && !p.restart_request && !p.clear && !p.inactive;
++	}
++
++	// A re-pack always uses the current process buffer. Never advance the
++	// instance ping-pong on a display-only frame, including when paused.
++	template <typename Copy>
++	bool update(uint32_t &front, uint32_t &back, bool advanced, Copy copy) {
++		if (!advanced && current(back)) {
++			return true;
++		}
++		if (!copy(STORE_VELOCITY)) {
++			return false;
++		}
++		std::swap(front, back);
++		velocity_buffer = back;
++		return true;
++	}
++
++	// A light or material may change after the update. Re-create the exact
++	// ordinary pose in the spare buffer. Already recorded draws in the same
++	// pass still own velocity_buffer until the next update.
++	template <typename Copy>
++	bool resolve(uint32_t &front, uint32_t &back, float remainder, Copy copy) {
++		if (!current(back)) {
++			return true;
++		}
++		if (!copy(remainder)) {
++			return false;
++		}
++		std::swap(front, back);
++		return true;
++	}
++};
+diff --git a/drivers/gles3/storage/particles_storage.h b/drivers/gles3/storage/particles_storage.h
+--- a/drivers/gles3/storage/particles_storage.h
++++ b/drivers/gles3/storage/particles_storage.h
+@@ -38,7 +38,11 @@
+ #include "servers/rendering/storage/particles_storage.h"
+ #include "servers/rendering/storage/utilities.h"
+ 
+ #include "platform_gl.h"
++
++#ifdef ANDROID_ENABLED
++#include "sts2_particle_draw.h"
++#endif
+ 
+ namespace GLES3 {
+ 
+@@ -229,7 +233,10 @@
+ 		int fixed_fps = 30;
+ 		bool interpolate = true;
+ 		bool fractional_delta = false;
+ 		double frame_remainder = 0;
++#ifdef ANDROID_ENABLED
++		Sts2ParticleDraw canvas_draw;
++#endif
+ 		real_t collision_base_size = 0.01;
+ 
+ 		bool clear = true;
+@@ -255,7 +262,12 @@
+ 	void _particles_free_data(Particles *particles);
+ 	void _particles_update_buffers(Particles *particles);
+ 	void _particles_allocate_history_buffers(Particles *particles);
+ 	void _particles_update_instance_buffer(Particles *particles, const Vector3 &p_axis, const Vector3 &p_up_axis);
++	void _particles_write_instances(Particles *particles, bool p_order_by_lifetime);
++#ifdef ANDROID_ENABLED
++	bool _particles_copy_local_2d(Particles *particles, float p_remainder);
++	bool _particles_resolve_local_2d(Particles *particles, bool p_in_update);
++#endif
+ 
+ 	template <typename T>
+ 	void _particles_reverse_lifetime_sort(Particles *particles);
+@@ -308,7 +320,9 @@
+ 	static ParticlesStorage *get_singleton();
+ #ifdef ANDROID_ENABLED
+ 	String warmup_copy_2d() { return particles_shader.copy_shader.warmup_version(particles_shader.copy_shader_version, 0); }
+ 	String copy_cache_key() const { return particles_shader.copy_shader.cache_key(); }
++	bool particles_prepare_canvas_draw(RID p_particles, bool p_compatible, float &r_remainder);
++	GLuint particles_get_velocity_buffer(RID p_particles) const { return particles_owner.get_or_null(p_particles)->canvas_draw.velocity_buffer; }
+ #endif
+ 
+ 	ParticlesStorage();
+diff --git a/drivers/gles3/storage/particles_storage.cpp b/drivers/gles3/storage/particles_storage.cpp
+--- a/drivers/gles3/storage/particles_storage.cpp
++++ b/drivers/gles3/storage/particles_storage.cpp
+@@ -33,7 +33,11 @@
+ #include "particles_storage.h"
+ #include "core/os/sts2_trace.h"
+ #include "core/version.h"
+ #include "sts2_particle_preprocess.h"
++
++#ifdef ANDROID_ENABLED
++#include "platform/android/sts2_power_saving.h"
++#endif
+ 
+ #include "config.h"
+ #include "material_storage.h"
+@@ -78,7 +82,11 @@
+ 		material_storage->material_set_shader(particles_shader.default_material, particles_shader.default_shader);
+ 	}
+ 	{
+-		particles_shader.copy_shader.initialize();
++#ifdef ANDROID_ENABLED
++		particles_shader.copy_shader.initialize("#define STS2_PARTICLE_DRAW\n");
++#else
++		particles_shader.copy_shader.initialize();
++#endif
+ 		particles_shader.copy_shader_version = particles_shader.copy_shader.version_create();
+ 	}
+ }
+@@ -144,7 +152,10 @@
+ 	return particles->emitting;
+ }
+ 
+ void ParticlesStorage::_particles_free_data(Particles *particles) {
++#ifdef ANDROID_ENABLED
++	particles->canvas_draw = {};
++#endif
+ 	particles->userdata_count = 0;
+ 	particles->instance_buffer_size_cache = 0;
+ 	particles->instance_buffer_stride_cache = 0;
+@@ -400,9 +411,12 @@
+ 	}
+ }
+ 
+ AABB ParticlesStorage::particles_get_current_aabb(RID p_particles) {
+-	const Particles *particles = particles_owner.get_or_null(p_particles);
+-	ERR_FAIL_NULL_V(particles, AABB());
++	Particles *particles = particles_owner.get_or_null(p_particles);
++	ERR_FAIL_NULL_V(particles, AABB());
++#ifdef ANDROID_ENABLED
++	ERR_FAIL_COND_V(!_particles_resolve_local_2d(particles, false), AABB());
++#endif
+ 
+ 	int total_amount = particles->amount;
+ 
+@@ -870,12 +884,23 @@
+ 
+ void ParticlesStorage::_particles_update_buffers(Particles *particles) {
+ 	GLES3::MaterialStorage *material_storage = GLES3::MaterialStorage::get_singleton();
+ 	uint32_t userdata_count = 0;
++#ifdef ANDROID_ENABLED
++	particles->canvas_draw.stock = false;
++#endif
+ 
+ 	if (particles->process_material.is_valid()) {
+ 		GLES3::ParticleProcessMaterialData *material_data = static_cast<GLES3::ParticleProcessMaterialData *>(material_storage->material_get_data(particles->process_material, RS::SHADER_PARTICLES));
+ 		if (material_data && material_data->shader_data->version.is_valid() && material_data->shader_data->valid) {
+ 			userdata_count = material_data->shader_data->userdata_count;
++#ifdef ANDROID_ENABLED
++			// _motion_flags is emitted by the shared, disable-Z ParticleProcessMaterial
++			// generator only (no turbulence, sub-emitters or collisions).
++			const auto *shader = material_data->shader_data;
++			particles->canvas_draw.stock = particles->canvas_draw.use == Sts2ParticleDraw::Use::PLAIN &&
++					!shader->uses_collision && shader->uniforms.has(SNAME("_motion_flags")) && shader->code.begins_with(
++							"// NOTE: Shader automatically converted from " GODOT_VERSION_NAME " " GODOT_VERSION_FULL_CONFIG "'s ParticleProcessMaterial.\n\nshader_type particles;\nrender_mode disable_velocity;\n");
++#endif
+ 		}
+ 	}
+ 
+@@ -957,7 +982,56 @@
+ 		glBindBuffer(GL_ARRAY_BUFFER, 0);
+ 	}
+ }
++#ifdef ANDROID_ENABLED
++// These snapshots were made in local coordinates, with no sorting or
++// alignment. Resolve from the same simulation state even if an emitter's
++// properties were changed in between (e.g. before copying sort history).
++bool ParticlesStorage::_particles_copy_local_2d(Particles *particles, float p_remainder) {
++	auto &shader = particles_shader.copy_shader;
++	const RID version = particles_shader.copy_shader_version;
++	const auto variant = ParticlesCopyShaderGLES3::MODE_DEFAULT;
++	if (!shader.version_bind_shader(version, variant)) {
++		return false;
++	}
++	shader.version_set_uniform(ParticlesCopyShaderGLES3::FRAME_REMAINDER, p_remainder, version, variant);
++	shader.version_set_uniform(ParticlesCopyShaderGLES3::ALIGN_MODE, uint32_t(RS::PARTICLES_TRANSFORM_ALIGN_DISABLED), version, variant);
++	if (p_remainder >= 0) {
++		shader.version_set_uniform(ParticlesCopyShaderGLES3::INV_EMISSION_TRANSFORM, Transform3D(), version, variant);
++	}
++	_particles_write_instances(particles, false);
++	return true;
++}
++
++bool ParticlesStorage::_particles_resolve_local_2d(Particles *particles, bool p_in_update) {
++	return particles->canvas_draw.resolve(particles->front_instance_buffer, particles->back_instance_buffer, particles->frame_remainder,
++			[this, particles, p_in_update](float remainder) {
++				// Canvas recording precedes the first shader bind. Don't change its FBO.
++				if (!p_in_update) {
++					glEnable(GL_RASTERIZER_DISCARD);
++				}
++				const bool copied = _particles_copy_local_2d(particles, remainder);
++				if (!p_in_update) {
++					glDisable(GL_RASTERIZER_DISCARD);
++				}
++				return copied;
++			});
++}
++
++bool ParticlesStorage::particles_prepare_canvas_draw(RID p_particles, bool p_compatible, float &r_remainder) {
++	Particles *particles = particles_owner.get_or_null(p_particles);
++	ERR_FAIL_NULL_V(particles, false);
++	r_remainder = -1.0f;
++	if (!particles->canvas_draw.record(p_compatible)) {
++		return _particles_resolve_local_2d(particles, false);
++	}
++	if (particles->canvas_draw.current(particles->back_instance_buffer)) {
++		r_remainder = float(particles->frame_remainder);
++	}
++	return true;
++}
++#endif
++
+ void ParticlesStorage::_particles_update_instance_buffer(Particles *particles, const Vector3 &p_axis, const Vector3 &p_up_axis) {
+ 	ParticlesCopyShaderGLES3::ShaderVariant variant = ParticlesCopyShaderGLES3::MODE_DEFAULT;
+ 
+ 	uint64_t specialization = 0;
+@@ -990,11 +1064,15 @@
+ 	particles_shader.copy_shader.version_set_uniform(ParticlesCopyShaderGLES3::ALIGN_UP, p_up_axis, particles_shader.copy_shader_version, variant, specialization);
+ 	particles_shader.copy_shader.version_set_uniform(ParticlesCopyShaderGLES3::SORT_DIRECTION, p_axis, particles_shader.copy_shader_version, variant, specialization);
+ 
+-	glBindVertexArray(particles->back_vertex_array);
+-	glBindBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0, particles->front_instance_buffer, 0, particles->instance_buffer_size_cache);
+-	glBeginTransformFeedback(GL_POINTS);
+-
+-	if (particles->draw_order == RS::PARTICLES_DRAW_ORDER_LIFETIME) {
++	_particles_write_instances(particles, particles->draw_order == RS::PARTICLES_DRAW_ORDER_LIFETIME);
++}
++
++void ParticlesStorage::_particles_write_instances(Particles *particles, bool p_order_by_lifetime) {
++	glBindVertexArray(particles->back_vertex_array);
++	glBindBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0, particles->front_instance_buffer, 0, particles->instance_buffer_size_cache);
++	glBeginTransformFeedback(GL_POINTS);
++
++	if (p_order_by_lifetime) {
+ 		uint32_t lifetime_split = (MIN(int(particles->amount * particles->phase), particles->amount - 1) + 1) % particles->amount;
+ 		uint32_t stride = particles->process_buffer_stride_cache;
+ 
+@@ -1061,7 +1139,10 @@
+ 	glBindBufferBase(GL_UNIFORM_BUFFER, PARTICLES_GLOBALS_UNIFORM_LOCATION, global_buffer);
+ 	glBindBuffer(GL_UNIFORM_BUFFER, 0);
+ 
++#ifdef ANDROID_ENABLED
++	const bool reduce_particles = Sts2PowerSaving::textures.load(std::memory_order_relaxed);
++#endif
+ 	while (particle_update_list.first()) {
+ 		// Use transform feedback to process particles.
+ 
+ 		Particles *particles = particle_update_list.first()->self();
+@@ -1069,7 +1150,13 @@
+ 		particles->update_list.remove_from_list();
+ 		particles->dirty = false;
+ 
+ 		_particles_update_buffers(particles);
++#ifdef ANDROID_ENABLED
++		const bool draw_velocity = particles->canvas_draw.begin(*particles, reduce_particles,
++				particles->mode == RS::PARTICLES_MODE_2D && particles->draw_order == RS::PARTICLES_DRAW_ORDER_INDEX &&
++				particles->transform_align == RS::PARTICLES_TRANSFORM_ALIGN_DISABLED && particles->draw_passes.size() == 1);
++		const uint32_t frame_before = particles->frame_counter;
++#endif
+ 
+ 		if (particles->restart_request) {
+ 			particles->prev_ticks = 0;
+@@ -1105,7 +1192,10 @@
+ 		// Copy the instance buffer that was last used into the last_frame buffer.
+ 		// sort_buffer should now be 2 frames out of date.
+ 		if (particles->draw_order == RS::PARTICLES_DRAW_ORDER_VIEW_DEPTH || particles->draw_order == RS::PARTICLES_DRAW_ORDER_REVERSE_LIFETIME) {
++#ifdef ANDROID_ENABLED
++			ERR_CONTINUE(!_particles_resolve_local_2d(particles, true));
++#endif
+ 			_particles_allocate_history_buffers(particles);
+ 			SWAP(particles->last_frame_buffer, particles->sort_buffer);
+ 
+ 			glBindBuffer(GL_COPY_READ_BUFFER, particles->back_instance_buffer);
+@@ -1192,7 +1282,19 @@
+ 			particles->request_process_time = 0.0;
+ 		}
+ 
++#ifdef ANDROID_ENABLED
++		if (draw_velocity) {
++			ERR_CONTINUE(!particles->canvas_draw.update(particles->front_instance_buffer, particles->back_instance_buffer,
++					particles->frame_counter != frame_before, [this, particles](float remainder) {
++						return _particles_copy_local_2d(particles, remainder);
++					}));
++			// The pose still moves at display rate. Keep the ordinary notification.
++			particles->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
++			continue;
++		}
++		particles->canvas_draw.velocity_buffer = 0;
++#endif
+ 		// Copy particles to instance buffer and pack Color/Custom.
+ 		// We don't have camera information here, so don't copy here if we need camera information for view depth or align mode.
+ 		if (particles->draw_order != RS::PARTICLES_DRAW_ORDER_VIEW_DEPTH && particles->transform_align != RS::PARTICLES_TRANSFORM_ALIGN_Z_BILLBOARD && particles->transform_align != RS::PARTICLES_TRANSFORM_ALIGN_Z_BILLBOARD_Y_TO_VELOCITY) {
+ 			_particles_update_instance_buffer(particles, Vector3(0.0, 0.0, 0.0), Vector3(0.0, 0.0, 0.0));
+diff --git a/drivers/gles3/rasterizer_canvas_gles3.cpp b/drivers/gles3/rasterizer_canvas_gles3.cpp
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -1337,7 +1337,24 @@
+ 					state.canvas_instance_batches[state.current_batch_index].flags |= BATCH_FLAGS_INSTANCING_HAS_COLORS;
+ 					state.canvas_instance_batches[state.current_batch_index].flags |= BATCH_FLAGS_INSTANCING_HAS_CUSTOM_DATA;
+ 
++#ifdef ANDROID_ENABLED
++					if (state.reduce_spine) {
++						Batch &batch = state.canvas_instance_batches[state.current_batch_index];
++						const auto *shader = batch.material_data ? batch.material_data->shader_data : nullptr;
++						const bool plain = batch.material.is_null() || (shader && shader->valid && shader->version.is_valid() && shader->sts2_plain_alpha);
++						float remainder;
++						if (!particles_storage->particles_prepare_canvas_draw(particles, lights_disabled && plain, remainder)) {
++							break;
++						}
++						if (remainder >= 0) {
++							batch.flags |= Sts2ParticleDraw::BATCH_FLAG;
++							// attrib_G.xy is unused padding for non-primitive draws.
++							state.instance_data_array[r_index].pad[0] = remainder;
++						}
++					}
++#endif
++
+ 					if (particles_storage->particles_has_collision(particles) && texture_storage->render_target_is_sdf_enabled(p_render_target)) {
+ 						// Pass collision information.
+ 						Transform2D xform = p_item->final_transform;
+ 
+@@ -1585,7 +1602,14 @@
+ 				}
+ 
+ 				instance_count = particles_storage->particles_get_amount(particles);
+-				instance_buffer = particles_storage->particles_get_gl_buffer(particles);
++#ifdef ANDROID_ENABLED
++				if (batch.flags & Sts2ParticleDraw::BATCH_FLAG) {
++					instance_buffer = particles_storage->particles_get_velocity_buffer(particles);
++				} else
++#endif
++				{
++					instance_buffer = particles_storage->particles_get_gl_buffer(particles);
++				}
+ 				instance_stride = 12; // 8 bytes for instance transform and 4 bytes for packed color and custom.
+ 				instance_color_offset = 8; // 8 bytes for instance transform.
+ 				instance_uses_color = true;
+@@ -3110,7 +3134,10 @@
+ 
+ 	String global_defines;
+ 	global_defines += "#define MAX_GLOBAL_SHADER_UNIFORMS 256\n"; // TODO: this is arbitrary for now
+ 	global_defines += "#define MAX_LIGHTS " + itos(data.max_lights_per_render) + "\n";
++#ifdef ANDROID_ENABLED
++	global_defines += "#define STS2_PARTICLE_DRAW\n";
++#endif
+ 
+ 	GLES3::MaterialStorage::get_singleton()->shaders.canvas_shader.initialize(global_defines, 1);
+ 	data.canvas_shader_default_version = GLES3::MaterialStorage::get_singleton()->shaders.canvas_shader.version_create();
+diff --git a/drivers/gles3/shaders/particles_copy.glsl b/drivers/gles3/shaders/particles_copy.glsl
+--- a/drivers/gles3/shaders/particles_copy.glsl
++++ b/drivers/gles3/shaders/particles_copy.glsl
+@@ -92,13 +92,20 @@
+ 			txform[2].xyz = sort_direction * length(txform[2]);
+ 		}
+ 
+-		txform[3].xyz += velocity_flags.xyz * frame_remainder;
+-
+-#ifndef MODE_3D
+-		// In global mode, bring 2D particles to local coordinates
+-		// as they will be drawn with the node position as origin.
+-		txform = inv_emission_transform * txform;
+-#endif
++#if defined(STS2_PARTICLE_DRAW) && !defined(MODE_3D)
++		if (frame_remainder < 0.0) {
++			// Only requested for local, unaligned, disable-Z 2D emitters. Keep
++			// the exact base position and use the two spare Z lanes for velocity.
++			txform[2].xy = velocity_flags.xy;
++		} else
++#endif
++		{
++			txform[3].xyz += velocity_flags.xyz * frame_remainder;
++#ifndef MODE_3D
++			// Global 2D particles are drawn relative to their emitter.
++			txform = inv_emission_transform * txform;
++#endif
++		}
+ 	}
+ 	txform = transpose(txform);
+ 
+diff --git a/drivers/gles3/shaders/canvas.glsl b/drivers/gles3/shaders/canvas.glsl
+--- a/drivers/gles3/shaders/canvas.glsl
++++ b/drivers/gles3/shaders/canvas.glsl
+@@ -217,7 +217,16 @@
+ 	mat4 model_matrix = mat4(vec4(read_draw_data_world_x, 0.0, 0.0), vec4(read_draw_data_world_y, 0.0, 0.0), vec4(0.0, 0.0, 1.0, 0.0), vec4(read_draw_data_world_ofs, 0.0, 1.0));
+ 
+ #ifdef USE_INSTANCING
+-	model_matrix = model_matrix * transpose(mat4(instance_xform0, instance_xform1, vec4(0.0, 0.0, 1.0, 0.0), vec4(0.0, 0.0, 0.0, 1.0)));
++	mat4 instance_matrix = transpose(mat4(instance_xform0, instance_xform1, vec4(0.0, 0.0, 1.0, 0.0), vec4(0.0, 0.0, 0.0, 1.0)));
++#if defined(STS2_PARTICLE_DRAW) && defined(DISABLE_LIGHTING)
++	if (bool(batch_flags & uint(1 << 11))) { // Sts2ParticleDraw::BATCH_FLAG
++		// The remainder is already scaled by the simulation clock. Apply it in
++		// local space, before the emitter transform or canvas pixel snapping.
++		instance_matrix[3].xy += instance_matrix[2].xy * uintBitsToFloat(attrib_G.x);
++		instance_matrix[2].xy = vec2(0.0);
++	}
++#endif
++	model_matrix = model_matrix * instance_matrix;
+ #endif // USE_INSTANCING
+ 
+ 	vec2 color_texture_pixel_size = read_draw_data_color_texture_pixel_size;

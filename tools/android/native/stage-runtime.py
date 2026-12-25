@@ -14,6 +14,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 ANDROID = HERE.parents[2] / 'android'
 ENGINE = 'libgodot_android.so'
+SPINE = 'libspine_godot.android.template_release.arm64.so'
 MONO = {'libmonosgen-2.0.so', 'libmono-component-marshal-ilgen.so',
         'libmono-component-debugger.so', 'libmono-component-hot_reload.so',
         'libmono-component-diagnostics_tracing.so'}
@@ -132,7 +133,8 @@ def stage(out, mode):
     if has_coreclr:
         patches.append('coreclr.patch')
     patches.extend(['text-fallback.patch', 'mod-pack-scope.patch', 'canvas-primitive.patch', 'material-remap.patch', 'power-saving.patch',
-                    'spine-atlas.patch', 'spine-mesh.patch'])
+                    'spine-atlas.patch', 'spine-mesh.patch', 'spine-stream-cache.patch', 'card-direct.patch',
+                    'alpha-geometry.patch', 'particle-draw.patch', 'canvas-static.patch', 'canvas-replay.patch'])
     check_build(engine, {ENGINE}, [*patches, 'apply-series.sh', 'build-godot.sh', 'PatchGodotSwap.java'])
     root = out.parent
     notices = {
@@ -140,6 +142,13 @@ def stage(out, mode):
         'Godot-third-party.txt': root / 'godot/COPYRIGHT.txt',
         'Swappy.txt': root / 'godot/thirdparty/swappy-frame-pacing/LICENSE',
     }
+    if mode == 'dual':
+        spine = out / 'spine'
+        if {f.name for f in spine.glob('*.so')} != {SPINE}:
+            raise ValueError('Rebuild the dual Spine extension with tools/android/native/build-spine.sh')
+        check_manifest(spine / 'recipe.sha256', HERE, ['build-spine.sh', 'spine-profile.json', 'spine-skinning.patch', 'spine-skinning.h'])
+        check_manifest(spine / 'SHA256SUMS', spine, [SPINE, 'Spine-Runtimes.txt', 'godot-cpp.txt'])
+        notices.update({name: spine / name for name in ('Spine-Runtimes.txt', 'godot-cpp.txt')})
     if has_coreclr:
         import coreclr_runtime
         coreclr_runtime.stage(root, ANDROID, notices, mode == 'dual')
@@ -151,6 +160,9 @@ def stage(out, mode):
     with tempfile.TemporaryDirectory(dir=release) as tmp:
         work = Path(tmp)
         stage_aar(aar, 'release', engine / ENGINE, work / aar.name, notices)
+        if mode == 'dual':
+            shutil.copyfile(spine / SPINE, work / SPINE)
+            (work / SPINE).replace(release / 'arm64-v8a' / SPINE)
         if mode in ('full', 'dual'):
             for lib in MONO:
                 shutil.copyfile(out / 'mono' / lib, work / lib)

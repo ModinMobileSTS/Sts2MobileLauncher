@@ -15,6 +15,7 @@ import zipfile
 
 PAGE = 16384
 BRIDGE = 'libGodotFmod.android.template_release.arm64.so'
+SPINE = 'libspine_godot.android.template_release.arm64.so'
 WORKSHOP = 'libworkshop_zstd.so'
 ENGINES = {
     'libfmod.so': '39b30fa72de6b9abbed0336bc8c40dc00976af9ba3804d84e3ebd49f5a7fc2d6',
@@ -29,6 +30,7 @@ STRIPPED = {
 }
 EXPORTS = {
     BRIDGE: 'fmod_library_init',
+    SPINE: 'spine_godot_library_init',
     WORKSHOP: 'Java_top_apricityx_workshop_workshop_AndroidZstdBridge_decompressNative',
 }
 
@@ -127,6 +129,9 @@ def verify_dual(archive, libs):
                 'libmono-component-hot_reload.so'}
     for suffix in ('Native', 'Globalization.Native', 'IO.Compression.Native', 'Security.Cryptography.Native.Android'):
         expected.update(f'lib{alias}System.{suffix}.so' for alias in ('', 'mono9_'))
+    for name in ('Spine-Runtimes.txt', 'godot-cpp.txt'):
+        if not archive.getinfo('assets/native-licenses/' + name).file_size:
+            raise ValueError(f'Missing Spine notice: {name}')
     if not expected <= libs:
         raise ValueError(f'Incomplete dual runtime: {sorted(expected - libs)}')
     verify_managed(archive, True)
@@ -186,6 +191,10 @@ def verify_apk(apk, bridge_sha):
             path = Path(tmp) / name
             with archive.open(entry) as src, path.open('wb') as out:
                 shutil.copyfileobj(src, out, 1 << 20)
+            if name == SPINE and os.environ.get('STS2_NATIVE_MODE') == 'dual':
+                original = Path(os.environ['STS2_NATIVE_ROOT']) / 'out/spine' / SPINE
+                if digest(path) != digest(original):
+                    raise ValueError('Packaged Spine extension differs from the pinned dual build')
             if name == BRIDGE and digest(path) not in (bridge_sha, STRIPPED[bridge_sha]):
                 raise ValueError('Packaged FMOD bridge differs from staged input')
             verify_elf(path, upstream=name == BRIDGE and bridge_sha == UPSTREAM)

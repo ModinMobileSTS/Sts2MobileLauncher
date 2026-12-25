@@ -87,6 +87,7 @@
 
 - `PowerSavingBackgrounds` 只处理原版背景工厂、菜单和先古背景；粒子使用实际数量而非仅调密度，GPU 开插值，CPU 仅在有原生插值时降低模拟频率。避免重复进树叠减、冻结整个背景、改角色骨骼或玩家意图。独立攻击光点只处理按计时结束的火焰爆发、重击、华丽收场，不改等待 `Finished` 的命中特效。
 - `PowerSavingEffects` 按已知场景和材质减少非必要读屏，不依赖着色器兼容开关，不改共享资源。上述文件都需在 legacy 清单中。用 `FramePreparation.Tests` 两种形状分别在未设置 `STS2_FRAME_POWER_SAVING`（缺键默认开）、`0`（显式关）和 `1`（显式开）下跑真实 GLES。真机对照同帧率的普通战斗、无厌沙虫、帝皇蟹、攻击特效和关闭后重启。
+- `PowerSavingLights` 仅简化暗港已核对的原版反射，粒子混合组不能去裁剪；`PowerSavingScenery` 只合成密林连续三层静态底图，不隐藏场景节点，动态雾层、特殊房间与 MOD 覆盖不纳入。渲染端缩放成功和回退都须通知实际目标尺寸；移动、换图、显隐变化恢复实时绘制，离房释放唯一合成目标。两项随上述真实 GLES 回归核对画面、绘制数、资源隔离和退出。
 - `PowerSavingSpine` 覆盖原版与普通 MOD，精简的是随角色挂载的装饰效果，不动骨骼时间轴、槽顺序或攻击信号，不可批量清空 `SpineSlotNode` 材质。开关与预热、遮挡暂停独立；`FramePreparation.Tests` 需覆盖 MOD 效果与重复挂载，`SpineWarmup.Tests` 需检查多插槽前后遮盖、完全透明后重新显现、120 Hz 姿态、一次命中/完成及材质切换。原生合批另看 [构建护栏](build-runtime-and-verification.md)。
 
 ## 4. Shader 兼容与 Maleoon 降级（`ShaderCompatibilityPatches`）

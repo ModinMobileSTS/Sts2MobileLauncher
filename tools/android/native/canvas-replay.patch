@@ -1,0 +1,182 @@
+diff --git a/drivers/gles3/storage/sts2_canvas_replay.h b/drivers/gles3/storage/sts2_canvas_replay.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/gles3/storage/sts2_canvas_replay.h
+@@ -0,0 +1,59 @@
++#pragma once
++#include <cstdint>
++#include <cstring>
++
++// Replay single-page rectangle lists (glyphs, tiles, HUD). An item ticket
++// expires on append/clear; no borrowed node, texture or command pointer survives.
++struct Sts2CanvasReplay {
++	static constexpr uint32_t MAX_RUN = 64, ROWS = 1024, STRIDE = 128;
++	static constexpr uint64_t REJECTED = UINT64_MAX;
++	struct Key {
++		float world_and_texel[8];
++		float modulate[4];
++		uint32_t uniforms;
++	};
++	struct Entry {
++		Key key;
++		uint64_t ticket = 0;
++		uint32_t offset, count;
++	};
++	Entry runs[128];
++	uint8_t data[ROWS * STRIDE];
++	uint32_t cursor = 0;
++	uint64_t hits = 0;
++
++	bool has(uint64_t ticket) const { return ticket && runs[ticket % 128].ticket == ticket; }
++
++	template <typename Row>
++	uint32_t restore(uint64_t ticket, const Key &key, Row *dst, uint32_t room) {
++		static_assert(sizeof(Row) == STRIDE);
++		const Entry &entry = runs[ticket % 128];
++		if (entry.ticket != ticket || !ticket || entry.count >= room || memcmp(&key, &entry.key, sizeof(Key)) != 0) {
++			return 0;
++		}
++		++hits;
++		memcpy(dst, data + entry.offset * STRIDE, entry.count * STRIDE);
++		return entry.count;
++	}
++
++	template <typename Row>
++	void remember(uint64_t &ticket, const Key &key, const Row *src, uint32_t n) {
++		static_assert(sizeof(Row) == STRIDE);
++		// Render-thread only. Keep generations distinct even after the cache
++		// itself is destroyed and an old item is drawn in a new viewport.
++		static uint64_t serial = 0;
++		if (n > MAX_RUN || n < 3) {
++			return;
++		}
++		if (cursor + n > ROWS) {
++			for (Entry &entry : runs) {
++				entry.ticket = 0;
++			}
++			cursor = 0;
++		}
++		ticket = ++serial;
++		runs[ticket % 128] = { key, ticket, cursor, n };
++		memcpy(data + cursor * STRIDE, src, n * STRIDE);
++		cursor += n;
++	}
++};
+diff --git a/servers/rendering/renderer_canvas_render.h b/servers/rendering/renderer_canvas_render.h
+--- a/servers/rendering/renderer_canvas_render.h
++++ b/servers/rendering/renderer_canvas_render.h
+@@ -375,5 +375,8 @@
+ 		Command *commands = nullptr;
+ 		Command *last_command = nullptr;
++#ifdef ANDROID_ENABLED
++		mutable uint64_t sts2_rect_run = 0;
++#endif
+ 		Vector<CommandBlock> blocks;
+ 		uint32_t current_block;
+ #ifdef DEBUG_ENABLED
+@@ -426,3 +429,6 @@
++#ifdef ANDROID_ENABLED
++			sts2_rect_run = 0;
++#endif
+ 			rect_dirty = true;
+ 			return command;
+ 		}
+@@ -452,5 +458,8 @@
+ 			last_command = nullptr;
+ 			commands = nullptr;
++#ifdef ANDROID_ENABLED
++			sts2_rect_run = 0;
++#endif
+ 			current_block = 0;
+ 			clip = false;
+ 			rect_dirty = true;
+diff --git a/drivers/gles3/storage/sts2_canvas_static.h b/drivers/gles3/storage/sts2_canvas_static.h
+--- a/drivers/gles3/storage/sts2_canvas_static.h
++++ b/drivers/gles3/storage/sts2_canvas_static.h
+@@ -3,10 +3,12 @@
+ #include <algorithm>
+ #include <cstdint>
+ #include <cstring>
++#include "sts2_canvas_replay.h"
+ 
+ // Mirrors only the instance bytes in the bound VBO. Batch order, texture and
+ // material bindings (including same-size texture swaps) remain live every draw.
+ struct Sts2CanvasInstanceCache {
++	Sts2CanvasReplay replay;
+ 	struct {
+ 		uint64_t runs = 0;
+ 		uint64_t hits = 0;
+diff --git a/drivers/gles3/rasterizer_canvas_gles3.cpp b/drivers/gles3/rasterizer_canvas_gles3.cpp
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -1004,5 +1004,11 @@
+ 	bool lights_disabled = light_count == 0 && !state.using_directional_lights;
+ 
++#ifdef ANDROID_ENABLED
++	Sts2CanvasReplay::Key replay_key;
++	uint32_t replay_count = 0;
++	const uint32_t replay_start = r_index;
++#endif
++
+ 	if (lights_disabled != bool(state.canvas_instance_batches[state.current_batch_index].specialization & CanvasShaderGLES3::DISABLE_LIGHTING)) {
+ 		_new_batch(r_batch_broken);
+ 		state.canvas_instance_batches[state.current_batch_index].specialization ^= CanvasShaderGLES3::DISABLE_LIGHTING;
+@@ -1075,5 +1081,48 @@
+ 				const Size2 texpixel_size = _prepare_canvas_texture(r_index);
+ 
++#ifdef ANDROID_ENABLED
++				// Only replay after the live clip, blend, texture and sampler have
++				// been prepared. Never omit a command that could break the batch.
++				if (state.static_instances && c == p_item->commands && c->next && c->next->next && lights_disabled &&
++						p_item->sts2_rect_run != Sts2CanvasReplay::REJECTED && !p_item->canvas_group && !p_item->copy_back_buffer) {
++					Batch &batch = state.canvas_instance_batches[state.current_batch_index];
++					if (batch.material.is_null() && batch.direct_texture && !batch.direct_texture->sts2_alpha.active() &&
++							batch.blend_mode == GLES3::CanvasShaderData::BLEND_MODE_MIX) {
++						auto &cache = state.static_instances->replay;
++						uint64_t &ticket = p_item->sts2_rect_run;
++						InstanceData *row = &state.instance_data_array[r_index];
++						memcpy(replay_key.world_and_texel, row->world, sizeof(row->world));
++						memcpy(replay_key.world_and_texel + 6, row->color_texture_pixel_size, sizeof(row->color_texture_pixel_size));
++						memcpy(replay_key.modulate, base_color.components, sizeof(replay_key.modulate));
++						replay_key.uniforms = row->instance_uniforms_ofs;
++						const uint32_t room = data.max_instances_per_buffer - state.last_item_index - r_index;
++						const uint32_t restored = cache.restore(ticket, replay_key, row, room);
++						if (restored) {
++							batch.instance_count += restored;
++							r_index += restored;
++							r_batch_broken = false;
++							return;
++						}
++						// Immutable between add/clear calls. Keep the previous entry while
++						// the item moves; don't refill for every transient transform.
++						if (!cache.has(ticket)) {
++							for (const Item::Command *it = c; it; it = it->next) {
++								if (it->type != Item::Command::TYPE_RECT || ++replay_count > Sts2CanvasReplay::MAX_RUN ||
++										static_cast<const Item::CommandRect *>(it)->texture != rect->texture ||
++										(static_cast<const Item::CommandRect *>(it)->flags & (CANVAS_RECT_LCD | CANVAS_RECT_TILE | CANVAS_RECT_IS_GROUP))) {
++									ticket = Sts2CanvasReplay::REJECTED;
++									replay_count = 0;
++									break;
++								}
++							}
++							if (replay_count >= room) {
++								replay_count = 0;
++							}
++						}
++					}
++				}
++#endif
++
+ 				Rect2 src_rect;
+ 				Rect2 dst_rect;
+ 
+@@ -1414,3 +1463,9 @@
++#ifdef ANDROID_ENABLED
++	if (replay_count && replay_start + replay_count == r_index) {
++		state.static_instances->replay.remember(p_item->sts2_rect_run, replay_key, state.instance_data_array + replay_start, replay_count);
++	}
++#endif
++
+ 	if (current_clip && reclip) {
+ 		//will make it re-enable clipping if needed afterwards
+ 		current_clip = nullptr;
