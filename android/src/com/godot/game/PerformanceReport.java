@@ -1,5 +1,6 @@
 package com.godot.game;
 
+import android.os.BatteryManager;
 import android.util.JsonReader;
 import android.util.JsonToken;
 
@@ -36,11 +37,84 @@ final class PerformanceReport {
 	long originNs = Long.MAX_VALUE;
 	final Summary all = new Summary(), visible = new Summary();
 	final List<JSONObject> systems = new ArrayList<>();
+	Power power;
 	long thresholdNs = 16_670_000L;
 	private int systemValues;
+	// A batch can contain frames completed before the preceding writer sample. Match by
+	// return time, not by line order, and discard the timestamps after the scan.
+	private long[] frameEnds = new long[512];
+	private boolean unorderedFrames;
 
 	double thresholdMs() {
 		return thresholdNs / 1e6;
+	}
+
+	/** Battery-side estimates for this segment, independent of the visible-frame filter. */
+	static final class Power {
+		private static final long MAX_GAP_NS = 3_000_000_000L; // three nominal writer periods
+		final long[] offsetNs;
+		final double[] watts;
+		final long spanNs;
+		long coveredNs;
+		int samples, frames;
+		double meanW = Double.NaN, p95W = Double.NaN, peakW = Double.NaN, energyMwh = Double.NaN;
+		double mjPerFrame = Double.NaN, fpsPerW = Double.NaN;
+
+		private Power(PerformanceReport report) throws InterruptedIOException {
+			int size = report.systems.size();
+			offsetNs = new long[size];
+			watts = new double[size];
+			double[] readings = new double[size];
+			for (int i = 0; i < size; i++) {
+				JSONObject row = report.systems.get(i);
+				offsetNs[i] = row.optLong("elapsed_ns") - report.originNs;
+				watts[i] = watts(row);
+				if (Double.isFinite(watts[i])) readings[samples++] = watts[i];
+			}
+			long last = size == 0 ? report.originNs : report.systems.get(size - 1).optLong("elapsed_ns");
+			spanNs = Math.max(last, report.all.lastElapsedNs) - report.originNs;
+			if (samples == 0) return;
+			Arrays.sort(readings, 0, samples);
+			peakW = readings[samples - 1];
+			p95W = readings[(95 * samples - 1) / 100];
+			if (samples < 2) return;
+
+			if (report.unorderedFrames) Arrays.sort(report.frameEnds, 0, report.all.frames);
+			int end = 0;
+			double joules = 0;
+			for (int i = 0; i < size; i++) {
+				checkInterrupted();
+				int start = end;
+				long time = report.originNs + offsetNs[i];
+				while (end < report.all.frames && report.frameEnds[end] <= time) end++;
+				if (i == 0 || !connected(i)) continue;
+				// Integrate instantaneous readings only between consecutive valid endpoints.
+				long dt = offsetNs[i] - offsetNs[i - 1];
+				joules += (watts[i - 1] + watts[i]) * 0.5 * (dt / 1e9);
+				coveredNs += dt;
+				frames += end - start; // (previous, current], including swap/step returns only
+			}
+			if (coveredNs == 0) return;
+			meanW = joules * 1e9 / coveredNs;
+			energyMwh = joules / 3.6;
+			if (frames > 0 && report.dropped == 0) {
+				mjPerFrame = joules * 1000 / frames;
+				fpsPerW = frames / joules;
+			}
+		}
+
+		boolean connected(int i) {
+			long dt = offsetNs[i] - offsetNs[i - 1];
+			return dt > 0 && dt <= MAX_GAP_NS && Double.isFinite(watts[i - 1]) && Double.isFinite(watts[i]);
+		}
+
+		static double watts(JSONObject row) {
+			if (integer(row.opt("plugged")) != 0
+					|| integer(row.opt("battery_status")) != BatteryManager.BATTERY_STATUS_DISCHARGING) return Double.NaN;
+			long ua = integer(row.opt("battery_current_ua")), mv = integer(row.opt("battery_mv"));
+			if (ua <= Integer.MIN_VALUE || ua >= 0 || mv <= 0 || mv > Integer.MAX_VALUE) return Double.NaN;
+			return -ua * mv / 1e9;
+		}
 	}
 
 	static final class Point {
@@ -279,6 +353,8 @@ final class PerformanceReport {
 		report.all.finish();
 		report.visible.finish();
 		report.systems.sort(Comparator.comparingLong(row -> row.optLong("elapsed_ns")));
+		report.power = new Power(report);
+		report.frameEnds = null;
 		checkInterrupted();
 		return report;
 	}
@@ -395,6 +471,9 @@ final class PerformanceReport {
 				continue;
 			}
 			if (all.frames >= MAX_FRAMES) throw new IOException("Too many recording samples");
+			if (all.frames == frameEnds.length) frameEnds = Arrays.copyOf(frameEnds, all.frames * 2);
+			unorderedFrames |= frame.elapsedNs < all.lastElapsedNs;
+			frameEnds[all.frames] = frame.elapsedNs;
 			originNs = Math.min(originNs, frame.elapsedNs);
 			frame.index = i;
 			frame.frameId = firstId < 0 ? -1 : firstId + i;

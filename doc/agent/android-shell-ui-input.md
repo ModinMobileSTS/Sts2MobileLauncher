@@ -61,6 +61,7 @@
   - **后台日志扫描**：先探测两处存储的全局和配置 live 日志，再无排序迭代遍历（不得缩小发现范围或跟随链接），首批立即发布，后续最多每 150ms 合并刷新 UI；未发现任何日志时居中显示加载动画，发现任意日志后切为顶栏下 4dp 横向不确定进度条（筛选暂时隐藏全部条目也不能退回居中加载态），完成/失败隐藏全部指示器。销毁取消扫描与未投递批次。
   - **扫描中操作**：按批次在后台更新最新 live 候选，不等待全树完成，不在主线程重查文件。手选跟随带存储根的路径，列表重排/扫描结束不得退出多选；显式全选跟随当前筛选的新增结果，手动勾选停止追加，分享/导出固定点击时的清单。回归：`LogViewerActivityTest`、`LogFileScannerTest`、`RuntimeLogFilesTest`、`FileBrowserSelectionTest`、`LogViewportCanvasTest`。
   - **性能分析器**：默认打开性能记录走 `FileBrowserActivity.openEntry` → 私有只读 `PerformanceAnalyzerActivity`，外部打开、普通 JSONL 和分享路径互不替代。后台按段统计，不把全部帧 JSON 留在内存；下钻仅重读所选批次。无有效间隔时墙钟耗时仅用于峰值/慢帧判定；`visible` 按批内状态区间筛选，不靠遮罩猜测。回归：`PerformanceReportTest`、`PerformanceTimelineTest`、`PerformanceAnalyzerActivityTest`、`FileBrowserSelectionTest`。
+  - **分析器整机功耗**：只从已有 `system` 行估算，勿改录制协议。断电放电时负电流与正电压才有效；相邻有效读数间隔在 (0, 3 s] 内才做梯形积分和连线。能效只计同一时间窗内的帧返回，不套用整段 FPS 或可见帧筛选。回归 `PerformanceReportTest`、`PerformanceAnalyzerActivityTest` 覆盖旧记录、插拔、断档与趋势图留白。
 - **内置文本编辑器（`TextEditorActivity`）**：
   - 基于 Sora Editor 核心，按扩展名增量高亮，未知文本可手动切换语法；保持 4 MiB 上限、严格 UTF-8、原 BOM/换行符与 MOD 清单缓存失效。
   - 编辑缓冲区与撤销栈仅在配置变更时留内存，不塞 Bundle、不逐键复制全文；保存用独立快照写同目录临时文件完成后再替换，不清除写入期间新修改；外部编辑返回须重载，销毁释放搜索与编辑器。升级 Sora 时同步 `android/res/raw/sora_license.txt` 与 `THIRD_PARTY_LICENSES.md`。回归：`EditorSyntaxTest`、`TextEditorActivityTest`、`FileBrowserManifestTest`。

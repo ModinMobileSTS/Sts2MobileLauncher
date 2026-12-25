@@ -2,6 +2,9 @@ package com.godot.game;
 
 import android.app.Application;
 import android.app.Dialog;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
 import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
@@ -96,6 +99,35 @@ public class PerformanceAnalyzerActivityTest {
 		assertEquals(RECORD, FileBrowserSupport.readTextFile(source));
 	}
 
+	@Test public void devicePowerIgnoresVisibilityAndLeavesThePluggedPartOfTheChartBlank() throws Exception {
+		String text = """
+			{"event":"session_start","schema":2}
+			{"event":"system","elapsed_ns":0,"plugged":0,"battery_status":3,"battery_mv":4000,"battery_current_ua":-1000000}
+			{"event":"frames","samples":[[1000000000,50000000,1,1,0],[2000000000,1,1,1,0],[4000000000,1,1,1,-1]],"state_runs":[{"sample_index":0,"end_sample_index":0,"visibility":"visible"}]}
+			{"event":"system","elapsed_ns":1000000000,"plugged":0,"battery_status":3,"battery_mv":4000,"battery_current_ua":-1000000}
+			{"event":"system","elapsed_ns":2000000000,"plugged":1,"battery_status":2,"battery_mv":4000,"battery_current_ua":-1000000}
+			{"event":"system","elapsed_ns":3000000000,"plugged":0,"battery_status":3,"battery_mv":4000,"battery_current_ua":-1000000}
+			{"event":"system","elapsed_ns":4000000000,"plugged":0,"battery_status":3,"battery_mv":4000,"battery_current_ua":-1000000}
+			{"event":"session_end"}
+			""";
+		View root = open(RuntimeEnvironment.getApplication().getFilesDir(), text);
+		await(root, "Confirmed visible only").performClick();
+		await(root, "Frame details").performClick();
+		Dialog dialog = ShadowDialog.getLatestDialog();
+		await(dialog.getWindow().getDecorView(), "4 W");
+		dialog.dismiss();
+		((TabLayout) find(root, TabLayout.class)).getTabAt(2).select();
+		for (String value : new String[]{"50% covered", "2.22 mWh", "4000 mJ", "0.25 FPS/W", "Power over time"}) await(root, value);
+		View trend = find(root, PerformanceDetails.MiniSparklineView.class);
+		Bitmap pixels = Bitmap.createBitmap(trend.getWidth(), trend.getHeight(), Bitmap.Config.ARGB_8888);
+		trend.draw(new Canvas(pixels));
+		int w = pixels.getWidth(), y = pixels.getHeight() / 2;
+		assertTrue(Color.alpha(pixels.getPixel(w / 8, y)) > 0);
+		assertEquals(0, Color.alpha(pixels.getPixel(w / 2, y)));
+		assertTrue(Color.alpha(pixels.getPixel(w * 7 / 8, y)) > 0);
+		assertEquals(text, FileBrowserSupport.readTextFile(source));
+	}
+
 	@Test public void refusesFilesOutsideThePrivateBrowserRoot() throws Exception {
 		View root = open(RuntimeEnvironment.getApplication().getCacheDir(), RECORD);
 		await(root, host.get().getString(R.string.perf_failed));
@@ -111,6 +143,8 @@ public class PerformanceAnalyzerActivityTest {
 		await(root, host.get().getString(R.string.perf_empty));
 		((TabLayout) find(root, TabLayout.class)).getTabAt(2).select();
 		await(root, "-750 mA");
+		await(root, host.get().getString(R.string.perf_power_unavailable));
+		assertNull(findExact(root, host.get().getString(R.string.perf_power_mean)));
 		assertNotNull(findExact(root, host.get().getString(R.string.perf_power_saving)));
 		assertNotNull(findExact(root, host.get().getString(R.string.perf_enabled)));
 	}
