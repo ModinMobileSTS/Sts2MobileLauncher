@@ -342,6 +342,7 @@ public final class ExtraSettingsUi {
 		MaterialButton button = new MaterialButton(context);
 		MaterialSymbols.applyButtonIcon(button, iconRes, ColorStateList.valueOf(COLOR_ON_SURFACE_VARIANT), 24);
 		button.setIconGravity(MaterialButton.ICON_GRAVITY_TEXT_START);
+		button.setIconPadding(0);
 		button.setText("");
 		button.setMinWidth(0);
 		button.setMinHeight(0);

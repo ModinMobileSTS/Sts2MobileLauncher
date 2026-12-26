@@ -1,6 +1,10 @@
 package com.godot.game;
 
 import android.app.Application;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Rect;
 import android.os.Looper;
 import android.view.View;
 import android.widget.TextView;
@@ -14,6 +18,7 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.annotation.LooperMode;
 
 import java.io.IOException;
@@ -52,6 +57,32 @@ public class AboutPageTest {
 	@After public void close() {
 		host.close();
 		network.shutdownNow();
+	}
+
+	@Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+	public void manualUpdateGlyphIsCenteredInTheTouchFeedbackArea() throws Exception {
+		show(chain -> { throw new AssertionError("Unexpected HTTP request"); });
+		finishPage();
+		ArrayList<View> matches = new ArrayList<>();
+		root.findViewsWithText(matches, root.getResources().getString(R.string.update_check_manual),
+			View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+		View check = matches.get(0);
+		for (int direction : new int[]{View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL}) {
+			check.setLayoutDirection(direction);
+			finishPage();
+			Bitmap image = Bitmap.createBitmap(check.getWidth(), check.getHeight(), Bitmap.Config.ARGB_8888);
+			check.draw(new Canvas(image));
+			Rect glyph = new Rect();
+			for (int y = 0; y < image.getHeight(); y++) {
+				for (int x = 0; x < image.getWidth(); x++) {
+					if (Color.alpha(image.getPixel(x, y)) >= 128) glyph.union(x, y, x + 1, y + 1);
+				}
+			}
+			assertFalse(glyph.isEmpty());
+			Rect feedback = check.getBackground().getBounds();
+			assertEquals(feedback.exactCenterX(), glyph.exactCenterX(), 1f);
+			assertEquals(feedback.exactCenterY(), glyph.exactCenterY(), 1f);
+		}
 	}
 
 	@Test public void expandMergesPagesAndBothRepositoriesWithoutBotsOrRepeatedAccounts() throws Exception {
