@@ -313,6 +313,9 @@ clear the vote. Delayed verification checks the actual mode and Hz, without
 only), Compact (FPS and graph), and Full (frame times, CPU/GPU graphs and renderer
 details). Changes take effect on the next launch. The two lightweight layouts
 require an updated full compatibility pack.
+With the updated pack, Full shows **Render** (the applied render target, including
+combat scaling) separately from **Window**. On a 2400×1080 canvas, the 1280×720
+preset renders at 1600×720 to preserve the aspect ratio. The window stays 2400×1080.
 
 Combat VFX reuse remains an explicit, room-local whitelist: damage numbers,
 hit sparks, shivs, big slashes, and fire bursts, with idle limits of
