@@ -1,0 +1,104 @@
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -1601,7 +1601,14 @@
+ 					if (state.reduce_spine) {
+ 						Batch &batch = state.canvas_instance_batches[state.current_batch_index];
+ 						const auto *shader = batch.material_data ? batch.material_data->shader_data : nullptr;
+-						const bool plain = batch.material.is_null() || (shader && shader->valid && shader->version.is_valid() && shader->sts2_plain_alpha);
++						const bool valid = shader && shader->valid && shader->version.is_valid();
++						const bool plain = batch.material.is_null() || (valid && shader->sts2_plain_alpha);
++						// The packed color is final even for lifetime-sorted particles. Keep
++						// this independent of velocity packing and fixed-step eligibility.
++						if (lights_disabled && (plain || (valid && shader->sts2_particle_flipbook)) &&
++								(batch.blend_mode == GLES3::CanvasShaderData::BLEND_MODE_MIX || batch.blend_mode == GLES3::CanvasShaderData::BLEND_MODE_ADD)) {
++							batch.flags |= Sts2ParticleDraw::ZERO_ALPHA;
++						}
+ 						float remainder;
+ 						if (!particles_storage->particles_prepare_canvas_draw(particles, lights_disabled && plain, remainder)) {
+ 							break;
+--- a/drivers/gles3/storage/material_storage.cpp
++++ b/drivers/gles3/storage/material_storage.cpp
+@@ -2611,6 +2611,7 @@
+ 	sts2_plain_alpha = code == STS2_PLAIN_CANVAS "blend_mix;\n" || code == STS2_PLAIN_CANVAS "blend_add;\n" ||
+ 			code == STS2_PLAIN_CANVAS "blend_sub;\n" || code == STS2_PLAIN_CANVAS "blend_mix,unshaded;\n" ||
+ 			code == STS2_PLAIN_CANVAS "blend_add,unshaded;\n" || code == STS2_PLAIN_CANVAS "blend_sub,unshaded;\n";
++	sts2_particle_flipbook = !code.is_empty() && Sts2ParticleDraw::flipbook({ code.ptr(), size_t(code.length()) }, U"" STS2_PLAIN_CANVAS);
+ #undef STS2_PLAIN_CANVAS
+ 	sts2_character_transition = false;
+ 	sts2_hsv = false;
+--- a/drivers/gles3/storage/material_storage.h
++++ b/drivers/gles3/storage/material_storage.h
+@@ -162,6 +162,7 @@
+ 
+ 	bool sts2_plain_alpha = false;
+ #ifdef ANDROID_ENABLED
++	bool sts2_particle_flipbook = false;
+ 	bool sts2_character_transition = false;
+ 	bool sts2_hsv = false;
+ #endif
+--- a/drivers/gles3/storage/sts2_particle_draw.h
++++ b/drivers/gles3/storage/sts2_particle_draw.h
+@@ -1,12 +1,46 @@
+ #pragma once
+ 
+ #include <cstdint>
++#include <string_view>
+ #include <utility>
+ 
+ // The simulation runs before canvas recording. Only opt in after a compatible
+ // draw, and let any other consumer of the same emitter veto the next update.
+ struct Sts2ParticleDraw {
+ 	static constexpr uint32_t BATCH_FLAG = 1u << 11;
++	static constexpr uint32_t ZERO_ALPHA = 1u << 12;
++
++	// Exact CanvasItemMaterial::_update_shader output. The closing brace and
++	// UV division share a line. Never admit a custom vertex or fragment body.
++	static constexpr std::u32string_view FLIPBOOK = UR"(uniform int particles_anim_h_frames;
++uniform int particles_anim_v_frames;
++uniform bool particles_anim_loop;
++
++void vertex() {
++	float h_frames = float(particles_anim_h_frames);
++	float v_frames = float(particles_anim_v_frames);
++	VERTEX.xy /= vec2(h_frames, v_frames);
++	float particle_total_frames = float(particles_anim_h_frames * particles_anim_v_frames);
++	float particle_frame = floor(INSTANCE_CUSTOM.z * float(particle_total_frames));
++	if (!particles_anim_loop) {
++		particle_frame = clamp(particle_frame, 0.0, particle_total_frames - 1.0);
++	} else {
++		particle_frame = mod(particle_frame, particle_total_frames);
++	}	UV /= vec2(h_frames, v_frames);
++	UV += vec2(mod(particle_frame, h_frames) / h_frames, floor((particle_frame + 0.5) / h_frames) / v_frames);
++}
++)";
++
++	static bool flipbook(std::u32string_view code, std::u32string_view prefix) {
++		if (code.size() <= prefix.size() + FLIPBOOK.size() || code.substr(0, prefix.size()) != prefix) {
++			return false;
++		}
++		code.remove_prefix(prefix.size());
++		const auto mode = code.substr(0, code.size() - FLIPBOOK.size());
++		return (mode == U"blend_mix;\n" || mode == U"blend_add;\n" || mode == U"blend_mix,unshaded;\n" || mode == U"blend_add,unshaded;\n") &&
++				code.substr(mode.size()) == FLIPBOOK;
++	}
++
+ 	static constexpr float STORE_VELOCITY = -1.0f; // The fixed-step remainder is always nonnegative.
+ 
+ 	enum class Use : uint8_t { NONE, PLAIN, OTHER };
+--- a/drivers/gles3/shaders/canvas.glsl
++++ b/drivers/gles3/shaders/canvas.glsl
+@@ -185,6 +185,14 @@
+ 
+ #ifdef USE_INSTANCING
+ 	if (bool(batch_flags & BATCH_FLAGS_INSTANCING_HAS_COLORS)) {
++#if defined(STS2_PARTICLE_DRAW) && defined(DISABLE_LIGHTING)
++		// The high half is instance alpha. Accept +/-0 only, before any
++		// mediump conversion can flush small nonzero fades to zero.
++		if (bool(batch_flags & uint(1 << 12)) && (instance_color_custom_data.y & 0x7fff0000u) == 0u) {
++			gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
++			return;
++		}
++#endif
+ 		vec4 instance_color;
+ 		instance_color.xy = unpackHalf2x16(uint(instance_color_custom_data.x));
+ 		instance_color.zw = unpackHalf2x16(uint(instance_color_custom_data.y));

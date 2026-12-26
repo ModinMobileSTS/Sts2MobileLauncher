@@ -93,7 +93,8 @@
 - `PowerSavingBackgrounds` 只处理原版背景工厂、菜单和先古背景。`PowerParticles*` 按宿主、贴图、发射器和过程材质形状选择跨版 CPU/GPU 密度或运动变体。只在首次播放前调整实际 `Amount`，既有 Spine、背景和复用发射器不得叠减；持续环境 GPU 配合插值，CPU 仅有原生插值时限频，极短寿命及一次性效果不改步长。所有者和素材来源须校验，漂移/弹道仅浅复制匹配的过程材质，不动共享曲线、原版控制器缓存和回能兼容。GLES 准备两类程序，不改变原生粒子批量预模拟资格。
 - 不得全局 patch 粒子 setter；喷射、蒸汽仅替换形状验证通过的事件赋值，保留次数变化、信号与重启顺序。卡牌拖尾只调整初值，金币、治疗、蓄力、动态宽度、子发射器链、轨迹、等待 `Finished` 的命中/格挡/地火/仪式兽等必须跳过。`FramePreparation.Tests` 的 `--power-only` 配合原版 PCK 检查粒子模拟、动态赋值、原生绘制、共享隔离与重复入树；手测沙瀑水花、喷油、事件与卡牌。
 - `PowerSavingEffects` 按已知场景和材质减少非必要读屏，不依赖着色器兼容开关，不改共享资源。上述文件都需在 legacy 清单中。用 `FramePreparation.Tests` 两种形状分别在未设置 `STS2_FRAME_POWER_SAVING`（缺键默认开）、`0`（显式关）和 `1`（显式开）下跑真实 GLES。真机对照同帧率的普通战斗、无厌沙虫、帝皇蟹、攻击特效和关闭后重启。
-- `PowerSavingLights` 仅简化暗港已核对的原版反射，粒子混合组不能去裁剪；`PowerSavingScenery` 只合成密林连续三层静态底图，不隐藏场景节点，动态雾层、特殊房间与 MOD 覆盖不纳入。渲染端缩放成功和回退都须通知实际目标尺寸；移动、换图、显隐变化恢复实时绘制，离房释放唯一合成目标。两项随上述真实 GLES 回归核对画面、绘制数、资源隔离和退出。
+- `PowerSavingLights` 仅简化暗港已核对的原版反射，Soul Fysh / Lagavulin Matriarch 仅在对应房间槽位复用 01_a、04_a/b。粒子混合组不能去裁剪，保持原水光 UV 与时间，拒绝的组不能再被通用火焰路径改写。`PowerSavingScenery` 复用密林连续三层静态底图，同一目标可合入 03_a/b 的静态绘制，不隐藏父节点或冻结实时雾层；增删子节点、换图、缩放和显隐变化必须失效，失败回前三层或原绘，离房释放唯一目标。两项随真实 GLES 回归核对像素、绘制数、资源隔离和退出。
+- `PowerMapDrawings` / `PowerCardIntent` 只调度原版子视口，不暂停上层逻辑、不遍历卡牌场景。未知版本、MOD 或额外消费者保留原路。`FramePreparation.Tests` 需覆盖载入、多人同步与擦除，预览切牌、父级显隐、重新入树和恢复后首帧。两文件同步 legacy 注入清单。
 - `PowerSavingSpine` 覆盖原版与普通 MOD，精简的是随角色挂载的装饰效果，不动骨骼时间轴、槽顺序或攻击信号，不可批量清空 `SpineSlotNode` 材质。开关与预热、遮挡暂停独立；`FramePreparation.Tests` 需覆盖 MOD 效果与重复挂载，`SpineWarmup.Tests` 需检查多插槽前后遮盖、完全透明后重新显现、120 Hz 姿态、一次命中/完成及材质切换。原生合批另看 [构建护栏](build-runtime-and-verification.md)。
 
 ## 4. Shader 兼容与 Maleoon 降级（`ShaderCompatibilityPatches`）

@@ -1,0 +1,257 @@
+diff --git a/drivers/gles3/storage/sts2_card_ripple.h b/drivers/gles3/storage/sts2_card_ripple.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/gles3/storage/sts2_card_ripple.h
+@@ -0,0 +1,63 @@
++#pragma once
++
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++
++namespace Sts2CardRipple {
++enum class Draw { ORIGINAL, SKIP, CROP };
++
++// Only after identifying the compiled shader, uploaded card SDF and a
++// full, unlit quad. Never infer the live tween state from the material RID.
++inline Draw prepare(const uint8_t *block, size_t bytes, const float (&color)[4]) {
++	float params[4];
++	if (bytes != sizeof(params)) {
++		return Draw::ORIGINAL;
++	}
++	std::memcpy(params, block, sizeof(params));
++	if (params[0] != 0.005f || params[1] != 0.02f || params[3] != 0.03f || !(color[3] <= 0.98f)) {
++		return Draw::ORIGINAL;
++	}
++	for (float channel : color) {
++		if (!(channel >= 0 && channel <= 1)) {
++			return Draw::ORIGINAL;
++		}
++	}
++
++	// Over one phase the maximum lift is max(.02*smoothstep(0,.005,x)-x)
++	// < .01511. Even the brightest texel stays below .996. Equal smoothstep
++	// edges are undefined in GLSL: only elide the stock hidden endpoint (+0),
++	// checked against additive GLES output, never a rounded or tiny width.
++	uint32_t width_bits;
++	std::memcpy(&width_bits, &params[2], sizeof(width_bits));
++	if (width_bits == 0) {
++		return Draw::SKIP;
++	}
++	return params[2] >= 0x1p-23f && params[2] <= 0.15f ? Draw::CROP : Draw::ORIGINAL;
++}
++
++// At maximum width the lower edge is .85. In the audited SDF, alpha >= .8
++// occupies [105,407) x [64,448). Keep two texels on each side for filtering.
++constexpr int half_width = 153;
++constexpr int half_height = 194;
++
++// Keep the original triangles: even subpixel UV differences on a rotated
++// card are amplified by the shader's steep phase ramp. Transform the support
++// box to window coordinates using the centre and two full quad edge vectors.
++struct Scissor {
++	int x, y, w, h;
++};
++inline bool scissor(float cx, float cy, float xx, float xy, float yx, float yy, Scissor &out) {
++	const float dx = (std::abs(xx) * half_width + std::abs(yx) * half_height) / 512 + 2;
++	const float dy = (std::abs(xy) * half_width + std::abs(yy) * half_height) / 512 + 2;
++	if (!(std::abs(cx) + dx < 1048576 && std::abs(cy) + dy < 1048576)) {
++		return false;
++	}
++	out.x = int(std::floor(cx - dx));
++	out.y = int(std::floor(cy - dy));
++	out.w = int(std::ceil(cx + dx)) - out.x;
++	out.h = int(std::ceil(cy + dy)) - out.y;
++	return true;
++}
++} // namespace Sts2CardRipple
+diff --git a/drivers/gles3/storage/sts2_alpha_geometry.h b/drivers/gles3/storage/sts2_alpha_geometry.h
+--- a/drivers/gles3/storage/sts2_alpha_geometry.h
++++ b/drivers/gles3/storage/sts2_alpha_geometry.h
+@@ -62,6 +62,9 @@
+ // of coverage together. Ordinary images need no additional heap storage.
+ struct Coverage : Bounds {
+ 	std::vector<Bounds> bands;
++	// The SDF is not ordinary alpha coverage. Invalidate its fingerprint on
++	// the same writes, proxy creation and native access as the bounds.
++	bool card_sdf = false;
+ 
+ 	bool active() const { return Bounds::active() || !bands.empty(); }
+ 
+diff --git a/drivers/gles3/storage/material_storage.h b/drivers/gles3/storage/material_storage.h
+--- a/drivers/gles3/storage/material_storage.h
++++ b/drivers/gles3/storage/material_storage.h
+@@ -43,6 +43,9 @@
+ #include "drivers/gles3/shaders/particles.glsl.gen.h"
+ #include "drivers/gles3/shaders/scene.glsl.gen.h"
+ #include "drivers/gles3/shaders/sky.glsl.gen.h"
++#ifdef ANDROID_ENABLED
++#include "sts2_card_ripple.h"
++#endif
+ 
+ namespace GLES3 {
+ 
+@@ -165,6 +168,7 @@
+ 	bool sts2_particle_flipbook = false;
+ 	bool sts2_character_transition = false;
+ 	bool sts2_hsv = false;
++	bool sts2_card_ripple = false;
+ #endif
+ 	bool uses_screen_texture;
+ 	bool uses_screen_texture_mipmaps;
+@@ -190,6 +194,7 @@
+ #ifdef ANDROID_ENABLED
+ 	bool sts2_transition_clear() const;
+ 	bool sts2_identity_tint() const;
++	Sts2CardRipple::Draw sts2_prepare_ripple(const float (&p_color)[4]) const;
+ #endif
+ 
+ 	virtual void set_render_priority(int p_priority) {}
+diff --git a/drivers/gles3/storage/material_storage.cpp b/drivers/gles3/storage/material_storage.cpp
+--- a/drivers/gles3/storage/material_storage.cpp
++++ b/drivers/gles3/storage/material_storage.cpp
+@@ -2614,6 +2614,7 @@
+ #undef STS2_PLAIN_CANVAS
+ 	sts2_character_transition = false;
+ 	sts2_hsv = false;
++	sts2_card_ripple = false;
+ #endif
+ 
+ 	uses_screen_texture = false;
+@@ -2698,6 +2699,12 @@
+ 	sts2_hsv = ubo_size == 16 && ubo_offsets.size() == 3 && ubo_offsets[0] == 0 && ubo_offsets[1] == 4 &&
+ 			ubo_offsets[2] == 8 && texture_uniforms.is_empty() && code.contains("RGB_to_YIQ") &&
+ 			code.replace("\r\n", "\n").sha256_text() == "59de0512634e8a5abdb58d0de387b35429bcd0199c0ffe9a4ace334b1b0778cf";
++	// card_ripple.gdshader, after preprocessing. All four std140 offsets
++	// must match before interpreting a material's live parameter block.
++	sts2_card_ripple = blend_mode == BLEND_MODE_ADD && ubo_size == 16 && ubo_offsets.size() == 4 &&
++			ubo_offsets[0] == 0 && ubo_offsets[1] == 4 && ubo_offsets[2] == 8 && ubo_offsets[3] == 12 &&
++			texture_uniforms.is_empty() && code.contains("modulo_width") &&
++			code.replace("\r\n", "\n").sha256_text() == "ab5e1009163ca464759bfa60d01a57d1c9e07a70a2a20eb26eae13290de58e91";
+ 	// RenderingServer.shader_get_code() after preprocessing, not Shader.code
+ 	// as seen by FrameMask. A path or a uniform name alone isn't proof.
+ 	sts2_character_transition = ubo_offsets.size() == 1 && ubo_offsets[0] == 0 && texture_uniforms.size() == 1 &&
+@@ -2711,6 +2718,13 @@
+ 	return shader_data->sts2_hsv && Sts2PowerSaving::identity_tint(ubo_data.ptr(), ubo_data.size());
+ }
+ 
++Sts2CardRipple::Draw CanvasMaterialData::sts2_prepare_ripple(const float (&p_color)[4]) const {
++	if (!shader_data->sts2_card_ripple || !shader_data->valid || !shader_data->version.is_valid() || !uniform_buffer) {
++		return Sts2CardRipple::Draw::ORIGINAL;
++	}
++	return Sts2CardRipple::prepare(ubo_data.ptr(), ubo_data.size(), p_color);
++}
++
+ bool CanvasMaterialData::sts2_transition_clear() const {
+ 	if (texture_cache.size() != 1 || !Sts2PowerSaving::clear_transition(ubo_data.ptr(), ubo_data.size())) {
+ 		return false;
+diff --git a/drivers/gles3/storage/texture_storage.cpp b/drivers/gles3/storage/texture_storage.cpp
+--- a/drivers/gles3/storage/texture_storage.cpp
++++ b/drivers/gles3/storage/texture_storage.cpp
+@@ -39,6 +39,7 @@
+ #include "utilities.h"
+ 
+ #ifdef ANDROID_ENABLED
++#include "core/crypto/crypto_core.h"
+ #include "platform/android/sts2_power_saving.h"
+ #define glFramebufferTextureMultiviewOVR GLES3::Config::get_singleton()->eglFramebufferTextureMultiviewOVR
+ #endif
+@@ -1650,6 +1651,17 @@
+ 			const int pixels = w >= h && w >= 512 && w * h < 1024 * 1024 ? int(p_image->get_meta(SNAME("_sts2_large_art_pixels"), 0)) : 0;
+ 			if (!compressed && real_format == Image::FORMAT_RGBA8) {
+ 				texture->sts2_alpha = Sts2Alpha::measure(read.ptr(), read.size(), w, h, pixels);
++			} else if (!compressed && real_format == Image::FORMAT_RGBAH && w == 512 && h == 512 &&
++					mipmaps == 1 && read.size() == 512 * 512 * 8) {
++				// Hash only this upload shape, not an EXR path or container. Both
++				// the original and re-exported card_frame_sdf use these exact bytes.
++				static constexpr uint8_t card_sdf[32] = {
++					0x8e, 0x18, 0x93, 0x0f, 0xaf, 0x27, 0xee, 0x3e, 0x4e, 0x2a, 0xf5, 0x38, 0x58, 0x26, 0x8f, 0x4f,
++					0xba, 0x60, 0x6f, 0xca, 0x23, 0x0e, 0xfe, 0xc6, 0x0c, 0xad, 0x58, 0xfd, 0xa6, 0xbd, 0x2d, 0x84
++				};
++				uint8_t hash[32];
++				texture->sts2_alpha.card_sdf = CryptoCore::sha256(read.ptr(), read.size(), hash) == OK &&
++						memcmp(hash, card_sdf, sizeof(hash)) == 0;
+ 			} else if (compressed && (real_format == Image::FORMAT_ASTC_4x4 || real_format == Image::FORMAT_ASTC_8x8)) {
+ 				texture->sts2_alpha = Sts2Alpha::measure_astc(read.ptr(), read.size(), w, h, real_format == Image::FORMAT_ASTC_4x4 ? 4 : 8, pixels);
+ 			}
+diff --git a/drivers/gles3/rasterizer_canvas_gles3.h b/drivers/gles3/rasterizer_canvas_gles3.h
+--- a/drivers/gles3/rasterizer_canvas_gles3.h
++++ b/drivers/gles3/rasterizer_canvas_gles3.h
+@@ -302,6 +302,7 @@
+ 		uint16_t spine_count = 0;
+ 		uint16_t spine_slots = 0;
+ 		const Item *clip_child = nullptr;
++		const Item *card_ripple = nullptr;
+ #endif
+ 		uint32_t flags = 0;
+ 		uint32_t specular_shininess = 0;
+diff --git a/drivers/gles3/rasterizer_canvas_gles3.cpp b/drivers/gles3/rasterizer_canvas_gles3.cpp
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -966,6 +966,27 @@
+ 			last_blend_color = blend_color;
+ 		}
+ 
++#ifdef ANDROID_ENABLED
++		// Only an isolated draw without an inherited clip may borrow scissor.
++		// A sibling sharing even this exact material keeps its original batch.
++		if (batch.card_ripple && batch.instance_count == 1 && !batch.clip) {
++			const Rect2 &rect = static_cast<const Item::CommandRect *>(batch.card_ripple->commands)->rect;
++			const Transform2D &xf = batch.card_ripple->final_transform;
++			const Vector2 center = xf.xform(rect.get_center());
++			const Vector2 x = xf[0] * rect.size.x;
++			const Vector2 y = xf[1] * rect.size.y;
++			Sts2CardRipple::Scissor box;
++			if (Sts2CardRipple::scissor(center.x, center.y, x.x, x.y, y.x, y.y, box)) {
++				glEnable(GL_SCISSOR_TEST);
++				glScissor(box.x, box.y, box.w, box.h);
++				_render_batch(quad_array, i, r_render_info);
++				glDisable(GL_SCISSOR_TEST);
++				static unsigned cropped = 0;
++				if (cropped < 120 && ++cropped == 120) print_line("Canvas GLES: 120 cropped card ripples");
++				continue;
++			}
++		}
++#endif
+ 		_render_batch(quad_array, i, r_render_info);
+ 	}
+ 
+@@ -1355,6 +1376,29 @@
+ 
+ #ifdef ANDROID_ENABLED
+ 				Batch &batch = state.canvas_instance_batches[state.current_batch_index];
++				if (batch.blend_mode == GLES3::CanvasShaderData::BLEND_MODE_ADD && state.plain_canvas &&
++						!state.transparent_render_target && lights_disabled && batch.material_data && !rect->flags &&
++						batch.direct_texture && batch.direct_texture->sts2_alpha.card_sdf &&
++						batch.direct_texture->active && !batch.direct_texture->redraw_if_visible &&
++						batch.direct_texture->width == 512 && batch.direct_texture->height == 512 &&
++						batch.repeat == RS::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED &&
++						(batch.filter == RS::CANVAS_ITEM_TEXTURE_FILTER_LINEAR || batch.filter == RS::CANVAS_ITEM_TEXTURE_FILTER_NEAREST) &&
++						p_item->commands == c && !c->next && !p_item->material_owner && !p_item->canvas_group &&
++						!p_item->use_canvas_group && !p_item->copy_back_buffer && !p_item->distance_field &&
++						!p_item->repeat_source_item && p_item->repeat_size == Point2() && !p_item->skeleton.is_valid() &&
++						rect->rect.has_area() && state.time >= 0 && state.time <= 3600) {
++					const auto draw = batch.material_data->sts2_prepare_ripple(state.instance_data_array[r_index].modulation);
++					if (draw == Sts2CardRipple::Draw::SKIP) {
++						// Do not advance the instance cursor. Keep normal command
++						// bookkeeping, the time redraw request and any following draw.
++						static unsigned skipped = 0;
++						if (skipped < 120 && ++skipped == 120) print_line("Canvas GLES: 120 hidden card ripples");
++						break;
++					}
++					if (draw == Sts2CardRipple::Draw::CROP && !batch.instance_count) {
++						batch.card_ripple = p_item;
++					}
++				}
+ 				// A whole batch must agree: a later glyph, LCD command or clipped
+ 				// region downgrades preceding quads without breaking draw order.
+ 				if ((rect->flags & (CANVAS_RECT_MSDF | CANVAS_RECT_LCD | CANVAS_RECT_CLIP_UV)) ||
+@@ -2052,6 +2096,7 @@
+ #ifdef ANDROID_ENABLED
+ 	new_batch.spine_count = 0;
+ 	new_batch.clip_child = nullptr;
++	new_batch.card_ripple = nullptr;
+ 	new_batch.specialization &= ~(CanvasShaderGLES3::STS2_BAR | CanvasShaderGLES3::STS2_ICON_MASK);
+ #endif
+ 	new_batch.start = state.canvas_instance_batches[state.current_batch_index].start + state.canvas_instance_batches[state.current_batch_index].instance_count;

@@ -1,0 +1,68 @@
+--- a/scene/resources/compressed_texture.cpp
++++ b/scene/resources/compressed_texture.cpp
+@@ -168,6 +168,11 @@
+ 		const bool rgb = decoded == Image::FORMAT_RGBA8 || decoded == Image::FORMAT_RGB8;
+ 		if (image->has_mipmaps() || (rgb && art)) {
+ 			image->shrink_x2();
++			// The size override reaches the renderer after the initial upload.
++			if (art && lw >= lh && int64_t(lw) * lh >= 1024 * 1024 && int64_t(lw) * lh < 4 * 1024 * 1024 &&
++					image->get_width() == lw / 2 && image->get_height() == lh / 2) {
++				image->set_meta(SNAME("_sts2_large_art_pixels"), lw * lh);
++			}
+ 		} else if (rgb && lw == image->get_width() && lh == image->get_height()) {
+ 			Vector<uint8_t> pixels;
+ 			if (pixels.resize_uninitialized(int64_t(size.width) * size.height * Image::get_format_pixel_size(decoded)) == OK) {
+--- a/drivers/gles3/storage/sts2_alpha_geometry.h
++++ b/drivers/gles3/storage/sts2_alpha_geometry.h
+@@ -150,7 +150,7 @@
+ // Scan only the margins, in either texels or complete compressed blocks.
+ // A partial last block occupies only the remaining texels in the image.
+ template <int stride, typename Occupied>
+-inline Coverage measure_grid(const uint8_t *data, int64_t bytes, int width, int height, int side, Occupied occupied) {
++inline Coverage measure_grid(const uint8_t *data, int64_t bytes, int width, int height, int side, int reduced_art_pixels, Occupied occupied) {
+ 	if (width < 128 || height < 128 || width > 4096 || height > 4096 || width * height < 256 * 256) {
+ 		return {};
+ 	}
+@@ -203,18 +203,20 @@
+ 	if ((right - left) * (bottom - top) * 8 <= width * height * 7) {
+ 		static_cast<Bounds &>(result) = { float(left) / width, float(top) / height, float(right) / width, float(bottom) / height };
+ 	}
+-	if (width >= height && width * height >= 1024 * 1024) {
++	// Only the admission threshold uses the original area. Scan and pad the
++	// uploaded level, including its actual filtering footprint after reduction.
++	if (width >= height && std::max(width * height, reduced_art_pixels) >= 1024 * 1024) {
+ 		measure_bands<stride>(result, data, width, height, side, occupied);
+ 	}
+ 	return result;
+ }
+ 
+-inline Coverage measure(const uint8_t *rgba, int64_t bytes, int width, int height) {
+-	return measure_grid<4>(rgba, bytes, width, height, 1, [](const uint8_t *pixel) { return pixel[3] != 0; });
++inline Coverage measure(const uint8_t *rgba, int64_t bytes, int width, int height, int reduced_art_pixels = 0) {
++	return measure_grid<4>(rgba, bytes, width, height, 1, reduced_art_pixels, [](const uint8_t *pixel) { return pixel[3] != 0; });
+ }
+ 
+-inline Coverage measure_astc(const uint8_t *data, int64_t bytes, int width, int height, int side) {
+-	return measure_grid<16>(data, bytes, width, height, side, [](const uint8_t *block) {
++inline Coverage measure_astc(const uint8_t *data, int64_t bytes, int width, int height, int side, int reduced_art_pixels = 0) {
++	return measure_grid<16>(data, bytes, width, height, side, reduced_art_pixels, [](const uint8_t *block) {
+ 		// Only an LDR void-extent constant with all extent bits set and
+ 		// exactly zero UNORM16 alpha is certainly transparent. RGB is free.
+ 		constexpr uint8_t constant[] = { 0xfc, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+--- a/drivers/gles3/storage/texture_storage.cpp
++++ b/drivers/gles3/storage/texture_storage.cpp
+@@ -1646,10 +1646,12 @@
+ 			texture->sts2_alpha = {};
+ 		} else if (Sts2PowerSaving::textures.load(std::memory_order_relaxed) && !texture->is_proxy && !texture->is_from_native_handle &&
+ 				w == texture->alloc_width && h == texture->alloc_height) {
++			// Only imports close to the cutoff may need a pre-shrink size.
++			const int pixels = w >= h && w >= 512 && w * h < 1024 * 1024 ? int(p_image->get_meta(SNAME("_sts2_large_art_pixels"), 0)) : 0;
+ 			if (!compressed && real_format == Image::FORMAT_RGBA8) {
+-				texture->sts2_alpha = Sts2Alpha::measure(read.ptr(), read.size(), w, h);
++				texture->sts2_alpha = Sts2Alpha::measure(read.ptr(), read.size(), w, h, pixels);
+ 			} else if (compressed && (real_format == Image::FORMAT_ASTC_4x4 || real_format == Image::FORMAT_ASTC_8x8)) {
+-				texture->sts2_alpha = Sts2Alpha::measure_astc(read.ptr(), read.size(), w, h, real_format == Image::FORMAT_ASTC_4x4 ? 4 : 8);
++				texture->sts2_alpha = Sts2Alpha::measure_astc(read.ptr(), read.size(), w, h, real_format == Image::FORMAT_ASTC_4x4 ? 4 : 8, pixels);
+ 			}
+ 		}
+ 	}

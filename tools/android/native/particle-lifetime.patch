@@ -1,0 +1,184 @@
+diff --git a/drivers/gles3/storage/sts2_particle_draw.h b/drivers/gles3/storage/sts2_particle_draw.h
+--- a/drivers/gles3/storage/sts2_particle_draw.h
++++ b/drivers/gles3/storage/sts2_particle_draw.h
+@@ -13,7 +13,19 @@
+ 	Use use = Use::NONE;
+ 	bool stock = false;
+ 	uint32_t velocity_buffer = 0;
++	static constexpr uint32_t INDEX_ORDER = UINT32_MAX;
++	uint32_t velocity_split = INDEX_ORDER;
+ 
++	// Lifetime is a rotation of index order. The last bucket wraps to zero;
++	// use the simulation phase, never the presentation-time remainder.
++	static uint32_t lifetime_split(int amount, double phase) {
++		if (amount <= 1 || !(phase >= 0.0 && phase < 1.0)) {
++			return 0;
++		}
++		const int bucket = int(amount * phase);
++		return bucket < amount - 1 ? bucket + 1 : 0;
++	}
++
+ 	bool current(uint32_t back) const { return velocity_buffer && velocity_buffer == back; }
+ 
+ 	bool record(bool compatible) {
+@@ -24,10 +36,10 @@
+ 	}
+ 
+ 	template <typename Emitter>
+-	bool begin(const Emitter &p, bool enabled, bool local_indexed_2d) {
++	bool begin(const Emitter &p, bool enabled, bool compatible_2d) {
+ 		const bool requested = use == Use::PLAIN;
+ 		use = Use::NONE;
+-		return enabled && requested && stock && local_indexed_2d && p.amount > 0 && p.fixed_fps > 0 &&
++		return enabled && requested && stock && compatible_2d && p.amount > 0 && p.fixed_fps > 0 &&
+ 				p.interpolate && p.use_local_coords && !p.trails_enabled && !p.has_subemitter && !p.has_sdf_collision &&
+ 				p.collisions.is_empty() && !p.has_collision_cache && !p.userdata_count && !p.interp_to_end &&
+ 				!p.request_process_time && !p.restart_request && !p.clear && !p.inactive;
+@@ -36,8 +48,8 @@
+ 	// A re-pack always uses the current process buffer. Never advance the
+ 	// instance ping-pong on a display-only frame, including when paused.
+ 	template <typename Copy>
+-	bool update(uint32_t &front, uint32_t &back, bool advanced, Copy copy) {
+-		if (!advanced && current(back)) {
++	bool update(uint32_t &front, uint32_t &back, bool advanced, Copy copy, uint32_t split = INDEX_ORDER) {
++		if (!advanced && current(back) && velocity_split == split) {
+ 			return true;
+ 		}
+ 		if (!copy(STORE_VELOCITY)) {
+@@ -45,6 +57,7 @@
+ 		}
+ 		std::swap(front, back);
+ 		velocity_buffer = back;
++		velocity_split = split;
+ 		return true;
+ 	}
+ 
+diff --git a/drivers/gles3/storage/particles_storage.h b/drivers/gles3/storage/particles_storage.h
+--- a/drivers/gles3/storage/particles_storage.h
++++ b/drivers/gles3/storage/particles_storage.h
+@@ -40,9 +40,7 @@
+ 
+ #include "platform_gl.h"
+ 
+-#ifdef ANDROID_ENABLED
+ #include "sts2_particle_draw.h"
+-#endif
+ 
+ namespace GLES3 {
+ 
+@@ -223,6 +221,15 @@
+ 
+ 		double phase = 0.0;
+ 		double prev_phase = 0.0;
++
++		uint32_t instance_split() const {
++			return draw_order == RS::PARTICLES_DRAW_ORDER_LIFETIME ? Sts2ParticleDraw::lifetime_split(amount, phase) : Sts2ParticleDraw::INDEX_ORDER;
++		}
++
++		bool supports_velocity_order() const {
++			return draw_order == RS::PARTICLES_DRAW_ORDER_INDEX || draw_order == RS::PARTICLES_DRAW_ORDER_LIFETIME;
++		}
++
+ 		uint64_t prev_ticks = 0;
+ 		uint32_t random_seed = 0;
+ 
+@@ -263,9 +270,9 @@
+ 	void _particles_update_buffers(Particles *particles);
+ 	void _particles_allocate_history_buffers(Particles *particles);
+ 	void _particles_update_instance_buffer(Particles *particles, const Vector3 &p_axis, const Vector3 &p_up_axis);
+-	void _particles_write_instances(Particles *particles, bool p_order_by_lifetime);
++	void _particles_write_instances(Particles *particles, uint32_t lifetime_split);
+ #ifdef ANDROID_ENABLED
+-	bool _particles_copy_local_2d(Particles *particles, float p_remainder);
++	bool _particles_copy_local_2d(Particles *particles, float p_remainder, uint32_t p_split);
+ 	bool _particles_resolve_local_2d(Particles *particles, bool p_in_update);
+ #endif
+ 
+diff --git a/drivers/gles3/storage/particles_storage.cpp b/drivers/gles3/storage/particles_storage.cpp
+--- a/drivers/gles3/storage/particles_storage.cpp
++++ b/drivers/gles3/storage/particles_storage.cpp
+@@ -983,10 +983,9 @@
+ 	}
+ }
+ #ifdef ANDROID_ENABLED
+-// These snapshots were made in local coordinates, with no sorting or
+-// alignment. Resolve from the same simulation state even if an emitter's
+-// properties were changed in between (e.g. before copying sort history).
+-bool ParticlesStorage::_particles_copy_local_2d(Particles *particles, float p_remainder) {
++// Restore the snapshot's original rotation even if the emitter has changed
++// order or reset its phase since packing (e.g. before copying sort history).
++bool ParticlesStorage::_particles_copy_local_2d(Particles *particles, float p_remainder, uint32_t p_split) {
+ 	auto &shader = particles_shader.copy_shader;
+ 	const RID version = particles_shader.copy_shader_version;
+ 	const auto variant = ParticlesCopyShaderGLES3::MODE_DEFAULT;
+@@ -998,7 +997,7 @@
+ 	if (p_remainder >= 0) {
+ 		shader.version_set_uniform(ParticlesCopyShaderGLES3::INV_EMISSION_TRANSFORM, Transform3D(), version, variant);
+ 	}
+-	_particles_write_instances(particles, false);
++	_particles_write_instances(particles, p_split);
+ 	return true;
+ }
+ 
+@@ -1009,7 +1008,7 @@
+ 				if (!p_in_update) {
+ 					glEnable(GL_RASTERIZER_DISCARD);
+ 				}
+-				const bool copied = _particles_copy_local_2d(particles, remainder);
++				const bool copied = _particles_copy_local_2d(particles, remainder, particles->canvas_draw.velocity_split);
+ 				if (!p_in_update) {
+ 					glDisable(GL_RASTERIZER_DISCARD);
+ 				}
+@@ -1021,7 +1020,7 @@
+ 	Particles *particles = particles_owner.get_or_null(p_particles);
+ 	ERR_FAIL_NULL_V(particles, false);
+ 	r_remainder = -1.0f;
+-	if (!particles->canvas_draw.record(p_compatible)) {
++	if (!particles->canvas_draw.record(p_compatible && particles->use_local_coords && particles->supports_velocity_order())) {
+ 		return _particles_resolve_local_2d(particles, false);
+ 	}
+ 	if (particles->canvas_draw.current(particles->back_instance_buffer)) {
+@@ -1064,16 +1063,15 @@
+ 	particles_shader.copy_shader.version_set_uniform(ParticlesCopyShaderGLES3::ALIGN_UP, p_up_axis, particles_shader.copy_shader_version, variant, specialization);
+ 	particles_shader.copy_shader.version_set_uniform(ParticlesCopyShaderGLES3::SORT_DIRECTION, p_axis, particles_shader.copy_shader_version, variant, specialization);
+ 
+-	_particles_write_instances(particles, particles->draw_order == RS::PARTICLES_DRAW_ORDER_LIFETIME);
++	_particles_write_instances(particles, particles->instance_split());
+ }
+ 
+-void ParticlesStorage::_particles_write_instances(Particles *particles, bool p_order_by_lifetime) {
++void ParticlesStorage::_particles_write_instances(Particles *particles, uint32_t lifetime_split) {
+ 	glBindVertexArray(particles->back_vertex_array);
+ 	glBindBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0, particles->front_instance_buffer, 0, particles->instance_buffer_size_cache);
+ 	glBeginTransformFeedback(GL_POINTS);
+ 
+-	if (p_order_by_lifetime) {
+-		uint32_t lifetime_split = (MIN(int(particles->amount * particles->phase), particles->amount - 1) + 1) % particles->amount;
++	if (lifetime_split != Sts2ParticleDraw::INDEX_ORDER) {
+ 		uint32_t stride = particles->process_buffer_stride_cache;
+ 
+ 		glBindBuffer(GL_ARRAY_BUFFER, particles->back_process_buffer);
+@@ -1153,7 +1151,7 @@
+ 		_particles_update_buffers(particles);
+ #ifdef ANDROID_ENABLED
+ 		const bool draw_velocity = particles->canvas_draw.begin(*particles, reduce_particles,
+-				particles->mode == RS::PARTICLES_MODE_2D && particles->draw_order == RS::PARTICLES_DRAW_ORDER_INDEX &&
++				particles->mode == RS::PARTICLES_MODE_2D && particles->supports_velocity_order() &&
+ 				particles->transform_align == RS::PARTICLES_TRANSFORM_ALIGN_DISABLED && particles->draw_passes.size() == 1);
+ 		const uint32_t frame_before = particles->frame_counter;
+ #endif
+@@ -1284,10 +1282,11 @@
+ 
+ #ifdef ANDROID_ENABLED
+ 		if (draw_velocity) {
++			const uint32_t split = particles->instance_split();
+ 			ERR_CONTINUE(!particles->canvas_draw.update(particles->front_instance_buffer, particles->back_instance_buffer,
+-					particles->frame_counter != frame_before, [this, particles](float remainder) {
+-						return _particles_copy_local_2d(particles, remainder);
+-					}));
++					particles->frame_counter != frame_before, [this, particles, split](float remainder) {
++						return _particles_copy_local_2d(particles, remainder, split);
++					}, split));
+ 			// The pose still moves at display rate. Keep the ordinary notification.
+ 			particles->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+ 			continue;
