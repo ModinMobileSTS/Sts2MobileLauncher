@@ -11,6 +11,7 @@ import android.os.Looper;
 import android.view.View;
 
 import androidx.appcompat.app.AlertDialog;
+import androidx.recyclerview.widget.RecyclerView;
 
 import com.godot.game.SteamWorkshopActivity.DownloadTask;
 import com.godot.game.SteamWorkshopActivity.PendingDownload;
@@ -26,6 +27,7 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.LooperMode;
@@ -37,6 +39,7 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -54,13 +57,15 @@ import static org.robolectric.Shadows.shadowOf;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 35, application = Application.class,
 	shadows = { AndroidLinuxTestShadow.class, SteamAuthPreferencesShadow.class,
-		SteamWorkshopReadinessTest.OfflineCatalog.class, SteamWorkshopTransferServiceTest.OfflineDownload.class },
+		SteamWorkshopTransferServiceTest.Catalog.class, SteamWorkshopTransferServiceTest.OfflineDownload.class },
 	instrumentedPackages = { "com.godot.game.steam.auth" })
 @LooperMode(LooperMode.Mode.PAUSED)
 public class SteamWorkshopTransferServiceTest {
 	private static final String ID = "95001";
 	private static final AtomicInteger starts = new AtomicInteger();
 	private static final AtomicInteger exits = new AtomicInteger();
+	private static volatile CountDownLatch allowCheck;
+	private static volatile CountDownLatch allowProgress;
 	private static volatile CountDownLatch allowDownload;
 	private Application app;
 	private WorkshopTransfers work;
@@ -71,6 +76,22 @@ public class SteamWorkshopTransferServiceTest {
 	private int startId;
 
 	// Only the network is replaced; readiness, staging, conflict scans, commit and the index are real.
+	@Implements(value = SteamWorkshopCatalog.class, isInAndroidSdk = false)
+	public static class Catalog {
+		@Implementation protected SteamWorkshopCatalog.SearchResult search(String query, int page, int size,
+			SteamWorkshopCatalog.SortOption sort, SteamWorkshopCatalog.TimeWindow time) {
+			List<SteamWorkshopCatalog.Item> items = new ArrayList<>();
+			for (int id = 95001; id <= 95016; id++) items.add(item(Integer.toString(id)));
+			return new SteamWorkshopCatalog.SearchResult(items.size(), page, items);
+		}
+
+		@Implementation protected List<SteamWorkshopCatalog.RequiredItem> loadPrerequisites(SteamWorkshopCatalog.Item item) throws InterruptedException {
+			assertNotSame(Looper.getMainLooper(), Looper.myLooper());
+			assertTrue(allowCheck.await(10, TimeUnit.SECONDS));
+			return Collections.emptyList();
+		}
+	}
+
 	@Implements(value = SteamWorkshopDownloader.class, isInAndroidSdk = false)
 	public static class OfflineDownload {
 		@Implementation protected List<SteamWorkshopDownloader.BranchOption> loadBranchOptions(SteamWorkshopCatalog.Item item, boolean station) {
@@ -86,6 +107,7 @@ public class SteamWorkshopTransferServiceTest {
 			SteamWorkshopDownloader.CancellationToken token) throws Exception {
 			starts.incrementAndGet();
 			try {
+				assertTrue(allowProgress.await(10, TimeUnit.SECONDS));
 				listener.invoke(new SteamWorkshopDownloader.Progress(37, "Receiving", 37, 100, false));
 				if (!allowDownload.await(12, TimeUnit.SECONDS)) throw new IOException("Download fixture was not released");
 				token.throwIfCancelled();
@@ -103,6 +125,8 @@ public class SteamWorkshopTransferServiceTest {
 	@Before public void setUp() throws Exception {
 		starts.set(0);
 		exits.set(0);
+		allowCheck = new CountDownLatch(1);
+		allowProgress = new CountDownLatch(0);
 		allowDownload = new CountDownLatch(1);
 		app = RuntimeEnvironment.getApplication();
 		shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS);
@@ -117,17 +141,91 @@ public class SteamWorkshopTransferServiceTest {
 	}
 
 	@After public void tearDown() throws Exception {
+		allowCheck.countDown();
+		allowProgress.countDown();
 		allowDownload.countDown();
 		if (host != null) host.close();
 		if (service != null) service.destroy();
 		finishCleanup();
 	}
 
+	@Test @Config(qualifiers = "en-rUS-w800dp-h960dp-mdpi") @GraphicsMode(GraphicsMode.Mode.NATIVE)
+	public void startingAndCancellingADownloadKeepsTheNeighborFocusedAndTheGridStill() throws Exception {
+		RecyclerView list = (RecyclerView) field("searchList");
+		String download = app.getString(R.string.workshop_download_and_import);
+		String cancel = app.getString(R.string.workshop_cancel_download);
+		String history = app.getString(R.string.workshop_change_notes);
+		await(() -> list.findViewHolderForAdapterPosition(1) != null && find(list, download) != null);
+		View first = list.findViewHolderForAdapterPosition(0).itemView;
+		View second = list.findViewHolderForAdapterPosition(1).itemView;
+		View neighbor = find(second, download);
+		View notes = find(first, history);
+		int bottom = first.getBottom();
+		assertTrue(neighbor.requestFocusFromTouch());
+		assertTrue(find(first, download).performClick());
+		await(() -> find(first, cancel) != null);
+		assertTrue(neighbor.hasFocus());
+		assertSame(notes, find(first, history));
+		assertEquals(bottom, first.getBottom());
+
+		allowCheck.countDown();
+		await(work::hasService);
+		startService();
+		await(() -> work.tasks.get(ID) != null && work.tasks.get(ID).percent == 37 && find(first, cancel) != null);
+		assertTrue(neighbor.hasFocus());
+		assertSame(notes, find(first, history));
+		assertEquals(bottom, first.getBottom());
+		assertTrue(find(first, cancel).performClick());
+		await(() -> work.tasks.isEmpty() && find(first, download) != null && exits.get() == 1);
+		assertTrue(neighbor.hasFocus());
+		assertFalse(work.hasService());
+	}
+
+	@Test @Config(qualifiers = "en-rUS-w360dp-h800dp-mdpi") @GraphicsMode(GraphicsMode.Mode.NATIVE)
+	public void visibleProgressFollowsTheTaskAcrossScreensAndStopsOnlyThatAttempt() throws Exception {
+		allowProgress = new CountDownLatch(1);
+		enqueue(request(ID, "public", "steam"));
+		startService();
+		RecyclerView list = (RecyclerView) field("searchList");
+		RecyclerView downloads = (RecyclerView) field("downloadsList");
+		String cancel = app.getString(R.string.workshop_cancel_download);
+		String progress = app.getString(R.string.workshop_download_progress_line, 37, "Receiving");
+		await(() -> starts.get() == 1 && find(list, cancel) != null);
+		View firstStop = find(list, cancel);
+		list.scrollToPosition(list.getAdapter().getItemCount() - 1);
+		await(() -> find(list, cancel) == null && find(list, "Test 95016") != null);
+		list.scrollToPosition(0);
+		await(() -> find(list, cancel) != null);
+		call("showDownloads", new Class<?>[0]);
+		await(() -> find(downloads, app.getString(R.string.workshop_status_downloading)) != null);
+		allowProgress.countDown();
+		await(() -> find(downloads, progress) != null);
+		assertTrue(find(downloads, cancel).performClick());
+		await(() -> exits.get() == 1 && find(downloads, progress) == null);
+		enqueue(request(ID, "public-beta", "steam"));
+		startService();
+		await(() -> starts.get() == 2 && find(downloads, progress) != null);
+		host.get().onBackPressed();
+		await(() -> find(list, cancel) != null);
+		firstStop.performClick();
+		assertEquals("public-beta", work.tasks.get(ID).selectedOption.getBranch());
+		assertTrue(find(list, cancel).performClick());
+		await(() -> exits.get() == 2 && find(list, cancel) == null);
+		assertTrue(work.tasks.isEmpty());
+	}
+
+	private static View find(View root, String label) {
+		ArrayList<View> matches = new ArrayList<>();
+		root.findViewsWithText(matches, label, View.FIND_VIEWS_WITH_TEXT | View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+		for (View match : matches) if (match.isShown()) return match;
+		return null;
+	}
+
 	@Test public void queuedSelectionsRunPastDestructionAndReattachWithLiveProgress() throws Exception {
 		for (int id = 95001; id <= 95007; id++) enqueue(request(Integer.toString(id), "public", "steam"));
 		destroyHost(); // Hand-off must survive even before Android delivers onStartCommand.
 		startService();
-		await(() -> starts.get() == 5 && work.tasks.get(ID).percent == 37);
+		await(() -> starts.get() == 5 && work.tasks.values().stream().allMatch(task -> task.percent == 37));
 		assertEquals(2, work.queue.size());
 		DownloadTask first = work.tasks.get(ID);
 		Intent open = shadowOf(progress().contentIntent).getSavedIntent();

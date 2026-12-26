@@ -20,6 +20,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import top.apricityx.workshop.workshop.SpireSupplyStationClient;
 
@@ -39,6 +40,7 @@ final class WorkshopTransfers {
 	final ArrayList<PendingDownload> queue = new ArrayList<>();
 	final ArrayDeque<Notice> notices = new ArrayDeque<>();
 	private final Handler main = new Handler(Looper.getMainLooper());
+	private final AtomicBoolean progressPosted = new AtomicBoolean();
 	private final Context app;
 	private final ExtraSettingsRepository repository;
 	private final SteamWorkshopLibrary library;
@@ -249,8 +251,8 @@ final class WorkshopTransfers {
 			}
 			task.cancellationToken.throwIfCancelled();
 			SteamWorkshopDownloader.Result result = downloader.download(request.item, option, progress -> {
-				if (!task.cancelled && task.progress.getAndSet(progress) == null) {
-					main.postDelayed(() -> publishProgress(task), PROGRESS_INTERVAL_MS);
+				if (!task.cancelled && task.progress.getAndSet(progress) == null && progressPosted.compareAndSet(false, true)) {
+					main.postDelayed(this::publishProgress, PROGRESS_INTERVAL_MS);
 				}
 				return kotlin.Unit.INSTANCE;
 			}, task.cancellationToken);
@@ -271,17 +273,24 @@ final class WorkshopTransfers {
 		}
 	}
 
-	private void publishProgress(DownloadTask task) {
-		SteamWorkshopDownloader.Progress progress = task.progress.getAndSet(null);
-		if (tasks.get(task.publishedFileId) != task || task.importing) return;
-		if (task.percent == progress.getPercent() && task.indeterminate == progress.getIndeterminate()
-			&& TextUtils.equals(task.message, progress.getMessage())) return;
-		task.percent = progress.getPercent();
-		task.indeterminate = progress.getIndeterminate();
-		task.message = progress.getMessage();
+	private void publishProgress() {
+		// Open the next tick before draining: a worker writing after its slot is read
+		// must be able to post again. Only live attempts are present in tasks.
+		progressPosted.set(false);
 		SteamWorkshopActivity activity = observer.get();
-		if (activity != null) activity.scheduleDownloadUiRefresh();
-		if (service != null) service.refresh();
+		boolean changed = false;
+		for (DownloadTask task : tasks.values()) {
+			SteamWorkshopDownloader.Progress progress = task.progress.getAndSet(null);
+			if (progress == null || task.importing) continue;
+			if (task.percent == progress.getPercent() && task.indeterminate == progress.getIndeterminate()
+				&& TextUtils.equals(task.message, progress.getMessage())) continue;
+			task.percent = progress.getPercent();
+			task.indeterminate = progress.getIndeterminate();
+			task.message = progress.getMessage();
+			changed = true;
+			if (activity != null) activity.onWorkshopProgress(task);
+		}
+		if (changed && service != null) service.refresh();
 	}
 
 	private void failed(DownloadTask task, Exception error) {

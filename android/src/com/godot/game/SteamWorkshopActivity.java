@@ -46,6 +46,7 @@ import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.PopupMenu;
 import androidx.core.view.OneShotPreDrawListener;
+import androidx.recyclerview.widget.ConcatAdapter;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.AsyncListDiffer;
@@ -106,7 +107,6 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private static final int SCREEN_DOWNLOADS = 2;
 	private static final int SCREEN_SETTINGS = 3;
 	private static final int WORKSHOP_PAGE_SIZE = 30;
-	private static final long DOWNLOAD_UI_REFRESH_INTERVAL_MS = 300L;
 	private static final int WORKSHOP_NOTIFICATION_PERMISSION = 4302;
 	private static final Pattern WORKSHOP_ID_QUERY_PATTERN = Pattern.compile("(?i)(?:id|publishedfileid)(?:=|%3d)(\\d{1,20})");
 	private static final Pattern WORKSHOP_URL_NUMBER_PATTERN = Pattern.compile("\\b(\\d{5,20})\\b");
@@ -127,8 +127,10 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private WorkshopListAdapter searchAdapter;
 	private LinearLayout detailContainer;
 	private LinearLayout detailActions;
+	private ItemActions detailButtons;
 	private RecyclerView downloadsList;
-	private DownloadedLibraryAdapter downloadsAdapter;
+	private DownloadRowsAdapter transfersAdapter;
+	private DownloadRowsAdapter downloadsAdapter;
 	private final WorkshopDownloads downloads = new WorkshopDownloads();
 	private LinearLayout downloadsBar;
 	private LinearLayout selectionBar;
@@ -157,7 +159,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private final Handler mainHandler = new Handler(Looper.getMainLooper());
 	private WorkshopTransfers transfers;
 	private Map<String, DownloadTask> downloadTasks = new LinkedHashMap<>();
-	private final Map<String, List<DownloadProgressBinding>> downloadProgressBindings = new LinkedHashMap<>();
+	private final List<ActiveDownloadControl> attachedDownloads = new ArrayList<>();
 	private boolean requestedTransferNotifications;
 	private final ExecutorService libraryExecutor = Executors.newSingleThreadExecutor(runnable -> {
 		Thread thread = new Thread(() -> {
@@ -207,10 +209,12 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private boolean autoUpdateCheckStarted;
 	private boolean libraryVisible;
 	private boolean downloadUiRefreshScheduled;
-	private long lastDownloadUiRefreshAtMs;
-	private boolean listDownloadUiStale;
 	private boolean branchDialogActive;
 	private volatile boolean destroyed;
+	private final Runnable downloadUiFrame = () -> {
+		downloadUiRefreshScheduled = false;
+		if (libraryReady && !isUiUnavailable()) refreshDownloadUi();
+	};
 
 	@Override
 	protected void onCreate(Bundle savedInstanceState) {
@@ -475,9 +479,13 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		checkUpdatesButton.setEnabled(libraryReady);
 		if (!libraryReady) {
 			downloads.endSelection();
+			transfersAdapter.submitRows(null);
 			downloadsAdapter.submitRows(null); // Drop the previous scope, including any pending diff.
 		}
-		markDownloadUiStructureChanged();
+		if (libraryVisible) renderDownloads();
+		if (Integer.valueOf(SCREEN_DETAIL).equals(screenHost.getTag()) && lastDetailResult != null) {
+			refreshDetailActions(lastDetailResult.getItem());
+		}
 		refreshDownloadUi();
 		if (Integer.valueOf(SCREEN_SETTINGS).equals(screenHost.getTag())) {
 			refreshSettingsSummary();
@@ -547,7 +555,8 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		if (imageLoader != null) {
 			imageLoader.shutdown();
 		}
-		downloadProgressBindings.clear();
+		screenHost.removeCallbacks(downloadUiFrame);
+		attachedDownloads.clear();
 		super.onDestroy();
 	}
 
@@ -676,8 +685,11 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		int padding = ExtraSettingsUi.pageHorizontalPadding(this);
 		downloadsList.setPadding(padding, ExtraSettingsUi.dp(this, 16), padding, ExtraSettingsUi.dp(this, 32));
 		SystemBarInsetsHelper.applySystemBarPadding(downloadsList, false, true, true, true);
-		downloadsAdapter = new DownloadedLibraryAdapter();
-		downloadsList.setAdapter(downloadsAdapter);
+		// Queue changes must not resubmit the installed library. Grid spans use our shared row types.
+		transfersAdapter = new DownloadRowsAdapter();
+		downloadsAdapter = new DownloadRowsAdapter();
+		downloadsList.setAdapter(new ConcatAdapter(new ConcatAdapter.Config.Builder()
+			.setIsolateViewTypes(false).build(), transfersAdapter, downloadsAdapter));
 		configureGrid(downloadsList, "downloads");
 		screen.addView(downloadsList, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 		return screen;
@@ -877,11 +889,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		screenHost.setTag(screen);
 		refreshFilterLabels();
 		if (screen == SCREEN_LIST && lastSearchResult != null) searchList.post(this::maybeLoadMoreSearchResults);
-		if (screen == SCREEN_LIST && listDownloadUiStale) {
-			refreshDownloadUi();
-		} else {
-			refreshDownloadProgressBindings();
-		}
+		if (screen == SCREEN_LIST || screen == SCREEN_DOWNLOADS) refreshDownloadUi();
 	}
 
 	private void toggleDrawer(boolean open) {
@@ -989,6 +997,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		searchAdapter.replace(Collections.emptyList(), false);
 		lastDetailResult = null;
 		detailActions = null;
+		detailButtons = null;
 		pendingDetail = null;
 		detailGeneration++;
 		detailContainer.setTag(null);
@@ -1343,7 +1352,6 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		hasMoreResults = hasMoreSearchResults(result.getItems().size(), result);
 		loadingMoreResults = false;
 		searchAdapter.replace(visibleItems(result.getItems()), !hasMoreResults);
-		listDownloadUiStale = false;
 		searchList.post(this::maybeLoadMoreSearchResults);
 	}
 
@@ -1597,7 +1605,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		}
 	}
 
-	private final class DownloadedLibraryAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+	private final class DownloadRowsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
 		private final AsyncListDiffer<DownloadRow> differ = new AsyncListDiffer<>(this, new DiffUtil.ItemCallback<DownloadRow>() {
 			@Override public boolean areItemsTheSame(DownloadRow oldItem, DownloadRow newItem) {
 				return oldItem.type == newItem.type && oldItem.key.equals(newItem.key);
@@ -1610,7 +1618,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		});
 
 		void submitRows(List<DownloadRow> rows) {
-			differ.submitList(rows); // buildDownloadRows returns a new list owned by the differ.
+			differ.submitList(rows);
 		}
 
 		@Override public int getItemCount() {
@@ -1630,7 +1638,6 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		@Override public void onBindViewHolder(RecyclerView.ViewHolder rawHolder, int position) {
 			DownloadRowHolder holder = (DownloadRowHolder) rawHolder;
 			DownloadRow row = differ.getCurrentList().get(position);
-			unregisterDownloadBindingsUnder(holder.root);
 			clearImages(holder.root);
 			holder.root.removeAllViews();
 			View content;
@@ -1665,13 +1672,8 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			holder.root.addView(content, params);
 		}
 
-		@Override public void onViewAttachedToWindow(RecyclerView.ViewHolder rawHolder) {
-			refreshDownloadProgressBindings();
-		}
-
 		@Override public void onViewRecycled(RecyclerView.ViewHolder rawHolder) {
 			DownloadRowHolder holder = (DownloadRowHolder) rawHolder;
-			unregisterDownloadBindingsUnder(holder.root);
 			clearImages(holder.root);
 			holder.root.removeAllViews();
 		}
@@ -1682,16 +1684,6 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		DownloadRowHolder(FrameLayout root) {
 			super(root);
 			this.root = root;
-		}
-	}
-
-	private void unregisterDownloadBindingsUnder(View root) {
-		for (List<DownloadProgressBinding> bindings : new ArrayList<>(downloadProgressBindings.values())) {
-			for (DownloadProgressBinding binding : new ArrayList<>(bindings)) {
-				View current = binding.root;
-				while (current != null && current != root) current = current.getParent() instanceof View ? (View) current.getParent() : null;
-				if (current == root) unregisterDownloadProgressBinding(binding);
-			}
 		}
 	}
 
@@ -1761,7 +1753,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			if (holder instanceof WorkshopItemHolder) {
 				WorkshopItemHolder row = (WorkshopItemHolder) holder;
 				imageLoader.clear(row.thumb);
-				row.download.removeAllViews();
+				row.actions.clear();
 				row.item = null;
 			}
 		}
@@ -1770,7 +1762,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private final class WorkshopItemHolder extends RecyclerView.ViewHolder {
 		final ImageView thumb;
 		final TextView title, author, meta, description, dates;
-		final LinearLayout download;
+		final ItemActions actions;
 		SteamWorkshopCatalog.Item item;
 		int boundGeneration;
 
@@ -1811,9 +1803,8 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			footer.setGravity(Gravity.CENTER_VERTICAL);
 			dates = ExtraSettingsUi.text(context, "", 12, ExtraSettingsUi.COLOR_MUTED, Typeface.NORMAL);
 			footer.addView(dates, tile ? fullWidthTopMargin(0) : weightedButtonParams(0));
-			download = ExtraSettingsUi.horizontal(context);
-			download.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-			footer.addView(download, new LinearLayout.LayoutParams(tile ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+			actions = new ItemActions(false, tile);
+			footer.addView(actions.row, new LinearLayout.LayoutParams(tile ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 			content.addView(footer, fullWidthTopMargin(6));
 			card.setOnClickListener(v -> { if (item != null && boundGeneration == listGeneration) showItemDetails(item); });
 		}
@@ -1831,8 +1822,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		}
 
 		void refreshControl() {
-			download.removeAllViews();
-			if (item != null && boundGeneration == listGeneration) addItemActions(download, item, false);
+			if (item != null && boundGeneration == listGeneration) actions.bind(item);
 		}
 	}
 
@@ -1878,6 +1868,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		showScreen(SCREEN_DETAIL);
 		detailContainer.setTag(item);
 		detailActions = null;
+		detailButtons = null;
 		lastDetailResult = null;
 		detailContainer.removeAllViews();
 		detailContainer.addView(buildLoadingView(R.string.workshop_status_loading_detail), fullWidthTopMargin(24));
@@ -1942,6 +1933,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		detailContainer.addView(hero);
 		ExtraSettingsUi.addCardSpacing(detailContainer, buildStatsRow(item));
 		detailActions = ExtraSettingsUi.vertical(this);
+		detailButtons = new ItemActions(true, false);
 		refreshDetailActions(item);
 		ExtraSettingsUi.addCardSpacing(detailContainer, detailActions);
 		if (!detail.getScreenshotUrls().isEmpty()) {
@@ -1987,25 +1979,79 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 					mods.size() == 1 ? mod.version : mod.modId + " · " + mod.version));
 			}
 		}
-		LinearLayout actions = ExtraSettingsUi.horizontal(this);
-		actions.setGravity(Gravity.CENTER_VERTICAL);
-		addItemActions(actions, item, true);
-		detailActions.addView(actions, fullWidthTopMargin(6));
+		detailButtons.bind(item);
+		detailActions.addView(detailButtons.row, fullWidthTopMargin(6));
 	}
 
-	private void addItemActions(LinearLayout actions, SteamWorkshopCatalog.Item item, boolean wide) {
-		SteamWorkshopLibrary.Entry entry = libraryReady ? findLibraryEntry(item.getPublishedFileId(), wide) : null;
-		boolean installed = librarySnapshot.installState(entry) == WorkshopInstallState.INSTALLED;
-		View download = buildDownloadControl(item, wide);
-		boolean compact = !wide && tiled(searchList);
-		if (wide) actions.addView(download, weightedButtonParams(0));
-		addCardButton(actions, notesButton(item.getPublishedFileId()), compact);
-		if (installed) {
-			MaterialButton delete = libraryIconButton(R.drawable.ic_delete_24, R.string.workshop_delete_record_title);
-			delete.setOnClickListener(localClick(true, () -> showDeleteDialog(Collections.singletonList(entry), false)));
-			addCardButton(actions, delete, compact);
+	// The catalog and detail page share a stable action row. Only the primary control
+	// changes during a transfer; in particular, don't steal a press on another button.
+	private final class ItemActions {
+		final LinearLayout row = ExtraSettingsUi.horizontal(SteamWorkshopActivity.this);
+		private final boolean wide, compact;
+		private final LinearLayout.LayoutParams primaryParams;
+		private MaterialButton delete;
+		private View primary, idle;
+		private SteamWorkshopCatalog.Item item;
+		private SteamWorkshopLibrary.Entry entry;
+		private DownloadTask task;
+		private int session, generation;
+		private boolean ready, installed;
+
+		ItemActions(boolean wide, boolean compact) {
+			this.wide = wide;
+			this.compact = compact;
+			row.setGravity(Gravity.CENTER_VERTICAL | (wide ? Gravity.START : Gravity.END));
+			int size = ExtraSettingsUi.dp(SteamWorkshopActivity.this, 48);
+			primaryParams = wide ? weightedButtonParams(0) : new LinearLayout.LayoutParams(compact ? 0 : size, size, compact ? 1f : 0f);
+			MaterialButton notes = libraryIconButton(R.drawable.ic_ms_history_24, R.string.workshop_change_notes);
+			notes.setOnClickListener(v -> {
+				if (item != null && generation == listGeneration) showChangeNotes(item.getPublishedFileId());
+			});
+			addCardButton(row, notes, compact);
 		}
-		if (!wide) addCardButton(actions, download, compact);
+
+		void bind(SteamWorkshopCatalog.Item value) {
+			String id = value.getPublishedFileId();
+			SteamWorkshopLibrary.Entry record = libraryReady ? findLibraryEntry(id, wide) : null;
+			boolean local = librarySnapshot.installState(record) == WorkshopInstallState.INSTALLED;
+			DownloadTask active = libraryReady ? downloadTasks.get(id) : null;
+			if (item != value || session != localSession || generation != listGeneration || ready != libraryReady
+				|| entry != record || installed != local) {
+				clear();
+				item = value;
+				entry = record;
+				installed = local;
+				ready = libraryReady;
+				session = localSession;
+				generation = listGeneration;
+				if (installed) {
+					if (delete == null) delete = libraryIconButton(R.drawable.ic_delete_24, R.string.workshop_delete_record_title);
+					delete.setOnClickListener(localClick(true, () -> showDeleteDialog(Collections.singletonList(record), false)));
+					addCardButton(row, delete, compact);
+				}
+			} else if (task == active) {
+				return;
+			}
+			if (primary != null) row.removeView(primary);
+			task = active;
+			primary = task == null && idle != null ? idle : buildDownloadControl(value, wide);
+			if (task == null) idle = primary;
+			if (compact && primary instanceof MaterialButton) primary.setPadding(0, 0, 0, 0);
+			row.addView(primary, wide ? 0 : -1, primaryParams);
+		}
+
+		void clear() {
+			if (primary != null) row.removeView(primary);
+			if (installed) {
+				row.removeView(delete);
+				delete.setOnClickListener(null);
+			}
+			installed = false;
+			primary = idle = null;
+			item = null;
+			entry = null;
+			task = null;
+		}
 	}
 
 	private void addCardButton(LinearLayout actions, View button, boolean compact) {
@@ -2056,7 +2102,12 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		}
 		DownloadTask task = downloadTasks.get(item.getPublishedFileId());
 		if (task != null && task.isActive()) {
-			return buildActiveDownloadControl(task, wide);
+			ActiveDownloadControl stop = new ActiveDownloadControl(task, null);
+			if (!wide) return stop;
+			LinearLayout wrapper = ExtraSettingsUi.horizontal(this);
+			wrapper.setGravity(Gravity.CENTER);
+			wrapper.addView(stop);
+			return wrapper;
 		}
 		SteamWorkshopLibrary.Entry entry = findLibraryEntry(item.getPublishedFileId(), wide);
 		boolean localInstalled = !librarySnapshot.installedMods(entry).isEmpty();
@@ -2281,39 +2332,58 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		return entry.hasRemoteUpdate(remoteUpdatedAtMs);
 	}
 
-	private View buildActiveDownloadControl(DownloadTask task, boolean wide) {
-		FrameLayout frame = new FrameLayout(this);
-		int size = ExtraSettingsUi.dp(this, 48);
-		ProgressRingDrawable ring = new ProgressRingDrawable(ExtraSettingsUi.COLOR_PRIMARY, ExtraSettingsUi.COLOR_SURFACE_VARIANT);
-		frame.setBackground(ring);
-		ring.setProgress(task.percent);
-		ring.setIndeterminate(task.indeterminate);
-		FrameLayout stop = new FrameLayout(this);
-		stop.setClickable(true);
-		stop.setFocusable(true);
-		stop.setContentDescription(getString(R.string.workshop_cancel_download));
-		stop.setOnClickListener(localClick(false, () -> {
-			if (downloadTasks.get(task.publishedFileId) == task) cancelDownload(task.publishedFileId);
-		}));
-		ExtraSettingsUi.applyRipple(stop);
-		View square = new View(this);
-		GradientDrawable squareBackground = new GradientDrawable();
-		squareBackground.setColor(ExtraSettingsUi.COLOR_PRIMARY);
-		squareBackground.setCornerRadius(ExtraSettingsUi.dp(this, 2));
-		square.setBackground(squareBackground);
-		int squareSize = ExtraSettingsUi.dp(this, 15);
-		stop.addView(square, new FrameLayout.LayoutParams(squareSize, squareSize, Gravity.CENTER));
-		FrameLayout.LayoutParams buttonParams = new FrameLayout.LayoutParams(size, size, Gravity.CENTER);
-		frame.addView(stop, buttonParams);
-		frame.setLayoutParams(new LinearLayout.LayoutParams(size, size));
-		registerDownloadProgressBinding(task.publishedFileId, frame, ring, null);
-		if (wide) {
-			LinearLayout wrapper = ExtraSettingsUi.horizontal(this);
-			wrapper.setGravity(Gravity.CENTER);
-			wrapper.addView(frame, new LinearLayout.LayoutParams(size, size));
-			return wrapper;
+	private final class ActiveDownloadControl extends FrameLayout {
+		final DownloadTask task;
+		private final ProgressRingDrawable ring = new ProgressRingDrawable(ExtraSettingsUi.COLOR_PRIMARY, ExtraSettingsUi.COLOR_SURFACE_VARIANT);
+		private final TextView progressText;
+		private String displayedMessage;
+		private int displayedPercent;
+
+		ActiveDownloadControl(DownloadTask task, TextView progressText) {
+			super(SteamWorkshopActivity.this);
+			this.task = task;
+			this.progressText = progressText;
+			int size = ExtraSettingsUi.dp(getContext(), 48);
+			setLayoutParams(new LinearLayout.LayoutParams(size, size));
+			setBackground(ring);
+			setFocusable(true);
+			setContentDescription(getString(R.string.workshop_cancel_download));
+			setOnClickListener(localClick(false, () -> {
+				if (downloadTasks.get(task.publishedFileId) == task) cancelDownload(task.publishedFileId);
+			}));
+			ExtraSettingsUi.applyRipple(this);
+			View square = new View(getContext());
+			GradientDrawable background = new GradientDrawable();
+			background.setColor(ExtraSettingsUi.COLOR_PRIMARY);
+			background.setCornerRadius(ExtraSettingsUi.dp(getContext(), 2));
+			square.setBackground(background);
+			int squareSize = ExtraSettingsUi.dp(getContext(), 15);
+			addView(square, new FrameLayout.LayoutParams(squareSize, squareSize, Gravity.CENTER));
 		}
-		return frame;
+
+		@Override protected void onAttachedToWindow() {
+			super.onAttachedToWindow();
+			attachedDownloads.add(this);
+			refresh();
+		}
+
+		@Override protected void onDetachedFromWindow() {
+			attachedDownloads.remove(this);
+			ring.setIndeterminate(false);
+			super.onDetachedFromWindow();
+		}
+
+		void refresh() {
+			if (!isShown() || downloadTasks.get(task.publishedFileId) != task) return;
+			ring.setProgress(task.percent);
+			ring.setIndeterminate(task.indeterminate);
+			if (progressText == null) return;
+			int percent = task.indeterminate ? -1 : task.percent;
+			if (displayedPercent == percent && TextUtils.equals(displayedMessage, task.message)) return;
+			displayedPercent = percent;
+			displayedMessage = task.message;
+			progressText.setText(downloadProgressLine(task));
+		}
 	}
 
 	private View buildScreenshotGallery(List<String> urls) {
@@ -2535,12 +2605,6 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			rows.add(DownloadRow.simple(DownloadRow.TYPE_LOADING, "library-loading"));
 			return rows;
 		}
-		List<DownloadTask> active = activeDownloadTasks();
-		if (!active.isEmpty() || !pendingDownloadQueue.isEmpty()) {
-			rows.add(DownloadRow.simple(DownloadRow.TYPE_ACTIVE_HEADER, "active-header"));
-			for (DownloadTask task : active) rows.add(DownloadRow.active(task));
-			for (PendingDownload request : pendingDownloadQueue) rows.add(DownloadRow.pending(request));
-		}
 		rows.add(DownloadRow.simple(DownloadRow.TYPE_DOWNLOADED_HEADER, "downloaded-header"));
 		if (librarySnapshot.entries.isEmpty()) {
 			rows.add(DownloadRow.simple(DownloadRow.TYPE_LIBRARY_EMPTY, "library-empty"));
@@ -2550,6 +2614,19 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			for (SteamWorkshopLibrary.Entry entry : downloads.visible) rows.add(DownloadRow.entry(entry, downloads));
 		}
 		return rows;
+	}
+
+	private void renderTransferRows() {
+		if (!libraryReady) return;
+		if (downloadTasks.isEmpty() && pendingDownloadQueue.isEmpty()) {
+			transfersAdapter.submitRows(null);
+			return;
+		}
+		List<DownloadRow> rows = new ArrayList<>(1 + downloadTasks.size() + pendingDownloadQueue.size());
+		rows.add(DownloadRow.simple(DownloadRow.TYPE_ACTIVE_HEADER, "active-header"));
+		for (DownloadTask task : downloadTasks.values()) rows.add(DownloadRow.active(task));
+		for (PendingDownload request : pendingDownloadQueue) rows.add(DownloadRow.pending(request));
+		transfersAdapter.submitRows(rows);
 	}
 
 	private View buildDownloadedSectionHeader(List<SteamWorkshopLibrary.Entry> entries) {
@@ -2716,7 +2793,6 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		if (added == 0) return;
 		showMessage(getString(R.string.workshop_download_queue_started, added));
 		pumpDownloadQueue();
-		renderDownloads();
 	}
 
 
@@ -2756,10 +2832,9 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		title.setMaxLines(2);
 		title.setEllipsize(TextUtils.TruncateAt.END);
 		texts.addView(title);
-		TextView progressText = ExtraSettingsUi.caption(this, downloadProgressLine(task));
+		TextView progressText = ExtraSettingsUi.caption(this, "");
 		texts.addView(progressText, fullWidthTopMargin(5));
-		registerDownloadProgressBinding(task.publishedFileId, progressText, null, progressText);
-		row.addView(buildActiveDownloadControl(task, false));
+		row.addView(new ActiveDownloadControl(task, progressText));
 		content.addView(row);
 		return card;
 	}
@@ -3484,8 +3559,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		if (!task.downloadStarted) {
 			task.indeterminate = true;
 		}
-		markDownloadUiStructureChanged();
-		refreshDownloadUi();
+		scheduleDownloadUiRefresh();
 		return task;
 	}
 
@@ -3616,149 +3690,46 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 
 	private void finishDownloadTask(String publishedFileId) {
 		downloadTasks.remove(publishedFileId);
-		markDownloadUiStructureChanged();
-		refreshDownloadUi();
+		scheduleDownloadUiRefresh();
 	}
 
-	private List<DownloadTask> activeDownloadTasks() {
-		List<DownloadTask> tasks = new ArrayList<>();
-		for (DownloadTask task : downloadTasks.values()) {
-			if (task.isActive()) {
-				tasks.add(task);
-			}
-		}
-		return tasks;
+	// A prerequisite check, queue admission and service hand-off can all finish before the next draw.
+	private void scheduleDownloadUiRefresh() {
+		if (downloadUiRefreshScheduled || screenHost == null) return;
+		downloadUiRefreshScheduled = true;
+		screenHost.postOnAnimation(downloadUiFrame);
 	}
 
 	private void refreshDownloadUi() {
-		Object screen = screenHost == null ? null : screenHost.getTag();
-		if (screen instanceof Integer) {
-			int value = (Integer) screen;
-			if (value == SCREEN_LIST && searchList != null) {
-				listDownloadUiStale = false;
-				// Only local controls changed. Offscreen rows pick these up on bind/attach.
-				for (int i = 0; i < searchList.getChildCount(); i++) {
-					RecyclerView.ViewHolder holder = searchList.getChildViewHolder(searchList.getChildAt(i));
-					if (holder instanceof WorkshopItemHolder) ((WorkshopItemHolder) holder).refreshControl();
-				}
-			} else if (value == SCREEN_DETAIL && lastDetailResult != null && detailActions != null) {
-				refreshDetailActions(lastDetailResult.getItem());
-			} else if (value == SCREEN_DOWNLOADS && downloadsAdapter != null) {
-				renderDownloads();
+		Object screen = screenHost.getTag();
+		if (Integer.valueOf(SCREEN_LIST).equals(screen)) {
+			for (int i = 0; i < searchList.getChildCount(); i++) {
+				RecyclerView.ViewHolder holder = searchList.getChildViewHolder(searchList.getChildAt(i));
+				if (holder instanceof WorkshopItemHolder row) row.refreshControl();
 			}
+		} else if (Integer.valueOf(SCREEN_DETAIL).equals(screen) && detailButtons != null) {
+			detailButtons.bind(lastDetailResult.getItem());
+		} else if (libraryVisible) {
+			renderTransferRows();
 		}
-		refreshDownloadProgressBindings();
+		for (int i = 0; i < attachedDownloads.size(); i++) attachedDownloads.get(i).refresh();
 	}
 
-	private void markDownloadUiStructureChanged() {
-		listDownloadUiStale = true;
-	}
-
-	private void registerDownloadProgressBinding(String publishedFileId, View root, ProgressRingDrawable ring, TextView progressText) {
-		if (TextUtils.isEmpty(publishedFileId) || root == null || (ring == null && progressText == null)) {
-			return;
-		}
-		DownloadProgressBinding binding = new DownloadProgressBinding(publishedFileId, root, ring, progressText);
-		List<DownloadProgressBinding> bindings = downloadProgressBindings.get(publishedFileId);
-		if (bindings == null) {
-			bindings = new ArrayList<>();
-			downloadProgressBindings.put(publishedFileId, bindings);
-		}
-		bindings.add(binding);
-		View.OnAttachStateChangeListener listener = new View.OnAttachStateChangeListener() {
-			@Override
-			public void onViewAttachedToWindow(View view) {
-				List<DownloadProgressBinding> attached = downloadProgressBindings.computeIfAbsent(publishedFileId, key -> new ArrayList<>());
-				if (!attached.contains(binding)) attached.add(binding);
-				updateDownloadProgressBinding(binding, downloadTasks.get(publishedFileId));
-			}
-
-			@Override
-			public void onViewDetachedFromWindow(View view) {
-				unregisterDownloadProgressBinding(binding);
-			}
-		};
-		root.addOnAttachStateChangeListener(listener);
-		updateDownloadProgressBinding(binding, downloadTasks.get(publishedFileId));
-	}
-
-	private void unregisterDownloadProgressBinding(DownloadProgressBinding binding) {
-		if (binding == null) {
-			return;
-		}
-		List<DownloadProgressBinding> bindings = downloadProgressBindings.get(binding.publishedFileId);
-		if (bindings == null) {
-			return;
-		}
-		bindings.remove(binding);
-		if (binding.ring != null) {
-			binding.ring.setIndeterminate(false);
-		}
-		if (bindings.isEmpty()) {
-			downloadProgressBindings.remove(binding.publishedFileId);
-		}
-	}
-
-	private void updateDownloadProgressBindings(String publishedFileId) {
-		List<DownloadProgressBinding> bindings = downloadProgressBindings.get(publishedFileId);
-		if (bindings == null || bindings.isEmpty()) {
-			return;
-		}
-		DownloadTask task = downloadTasks.get(publishedFileId);
-		for (DownloadProgressBinding binding : new ArrayList<>(bindings)) {
-			if (!binding.root.isAttachedToWindow()) {
-				unregisterDownloadProgressBinding(binding);
-				continue;
-			}
-			updateDownloadProgressBinding(binding, task);
-		}
-	}
-
-	private void refreshDownloadProgressBindings() {
-		lastDownloadUiRefreshAtMs = System.currentTimeMillis();
-		for (String publishedFileId : new ArrayList<>(downloadProgressBindings.keySet())) {
-			updateDownloadProgressBindings(publishedFileId);
+	// WorkshopTransfers already coalesces worker events. Don't format text or invalidate
+	// rings for unrelated tasks, including an older attempt with the same published ID.
+	void onWorkshopProgress(DownloadTask task) {
+		for (int i = 0; i < attachedDownloads.size(); i++) {
+			ActiveDownloadControl control = attachedDownloads.get(i);
+			if (control.task == task) control.refresh();
 		}
 	}
 
 	private String downloadProgressLine(DownloadTask task) {
-		if (task == null) {
-			return "";
-		}
 		String message = TextUtils.isEmpty(task.message) ? task.item.getTitle() : task.message;
 		if (task.indeterminate) {
 			return message;
 		}
 		return getString(R.string.workshop_download_progress_line, task.percent, message);
-	}
-
-	private void updateDownloadProgressBinding(DownloadProgressBinding binding, DownloadTask task) {
-		if (binding == null || task == null || !task.isActive()) {
-			return;
-		}
-		if (binding.ring != null) {
-			binding.ring.setProgress(task.percent);
-			binding.ring.setIndeterminate(task.indeterminate);
-		}
-		if (binding.progressText != null) {
-			binding.progressText.setText(downloadProgressLine(task));
-		}
-	}
-
-	void scheduleDownloadUiRefresh() {
-		if (downloadUiRefreshScheduled) {
-			return;
-		}
-		long elapsed = System.currentTimeMillis() - lastDownloadUiRefreshAtMs;
-		long delay = Math.max(0L, DOWNLOAD_UI_REFRESH_INTERVAL_MS - elapsed);
-		downloadUiRefreshScheduled = true;
-		mainHandler.postDelayed(() -> {
-			if (isUiUnavailable()) {
-				return;
-			}
-			downloadUiRefreshScheduled = false;
-			refreshDownloadProgressBindings();
-		}, delay);
 	}
 
 	private void detachTransfers() {
@@ -3783,8 +3754,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 				return;
 			}
 		}
-		markDownloadUiStructureChanged();
-		refreshDownloadUi();
+		scheduleDownloadUiRefresh();
 		showNextTransferChoice();
 	}
 
@@ -4622,20 +4592,6 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		}
 	}
 
-	private static final class DownloadProgressBinding {
-		final String publishedFileId;
-		final View root;
-		final ProgressRingDrawable ring;
-		final TextView progressText;
-
-		DownloadProgressBinding(String publishedFileId, View root, ProgressRingDrawable ring, TextView progressText) {
-			this.publishedFileId = publishedFileId;
-			this.root = root;
-			this.ring = ring;
-			this.progressText = progressText;
-		}
-	}
-
 	private static final class ProgressRingDrawable extends Drawable implements Runnable {
 		private static final int START_ANGLE = -90;
 		private static final long INDETERMINATE_FRAME_MS = 16L;
@@ -4658,7 +4614,9 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		}
 
 		void setProgress(int progress) {
-			this.progress = Math.max(0, Math.min(100, progress));
+			int next = Math.max(0, Math.min(100, progress));
+			if (this.progress == next) return;
+			this.progress = next;
 			if (!indeterminate) {
 				invalidateSelf();
 			}
@@ -4684,8 +4642,9 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			float stroke = Math.max(4f, Math.min(width, height) * 0.085f);
 			trackPaint.setStrokeWidth(stroke);
 			progressPaint.setStrokeWidth(stroke);
-			float inset = stroke / 2f + 2f;
-			arcBounds.set(getBounds().left + inset, getBounds().top + inset, getBounds().right - inset, getBounds().bottom - inset);
+			float radius = (Math.min(width, height) - stroke) / 2f - 2f;
+			float x = getBounds().exactCenterX(), y = getBounds().exactCenterY();
+			arcBounds.set(x - radius, y - radius, x + radius, y + radius);
 			canvas.drawArc(arcBounds, 0, 360, false, trackPaint);
 			if (indeterminate) {
 				float phase = (SystemClock.uptimeMillis() % INDETERMINATE_ROTATION_MS) / (float) INDETERMINATE_ROTATION_MS;
