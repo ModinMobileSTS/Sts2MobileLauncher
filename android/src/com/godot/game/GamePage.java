@@ -374,7 +374,7 @@ public final class GamePage {
 		launch = launchButton();
 		LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
 		buttonParams.topMargin = dp(24);
-		content.addView(launch, buttonParams);
+		content.addView(LaunchProgress.wrap(launch), buttonParams);
 		return hero;
 	}
 

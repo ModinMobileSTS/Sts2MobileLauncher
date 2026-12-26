@@ -110,4 +110,5 @@
   2. 兼容包开关关闭时弹窗风险确认，确认后准备流程删除 staged `STS2Mobile.dll` 与 `<files>/port_compat.pck` 按无兼容层启动；选开启则写回 `android_compat_pack_enabled=true` 并取消本次启动。
   3. 兼容包开关开启时只读当前 profile 的 `compat_pack_id`/`compat_target_id`，缺失或工件不完整先等 bundled 安装再弹推荐 Sheet；版本不匹配弹窗提示。
   4. 后台执行 `GameLaunchPreparationManager.prepareForLaunch()`（事务恢复、工坊清理、别名、程序集准备）。
+     首页和向导共用 `LaunchProgress`。按准备阶段、所选运行时已发布字节和已处理游戏文件更新，不为进度额外读盘；只有前台就绪才填至 100%，波纹结束后才交接启动凭据。保留 MOD 忙碌取消，失败、取消或转场中退到后台不能触发启动。回归：`GamePageTest`、`CompatPackBundledDowngradeProtectionTest`、`ModInstallReadinessTest`、`CompatLaunchReadinessTest`。
   5. 以绑定配置和实际 MOD 根的一次性进程内凭据启动 `GodotApp`。直启、进程重建或凭据失效走私有 `GodotLaunchRetryActivity` 后台准备；**禁止**在 Activity 主线程跑全树维护。仅 `ModInstallStore.BusyException` 触发可取消自动重试；准备后若发现未恢复事务，引擎入口返回后台处理，不在主线程回放日志。`GodotApp` 同步创建引擎时必须持有当前 MOD 根的干净锁；UI 清单快照仅展示，不可代替最终检查/覆盖/卸载前的真实文件核对。

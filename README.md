@@ -64,6 +64,8 @@ This project is an experimental, unofficial Android port and launcher framework 
 
 The launcher follows Android’s language setting. Traditional Chinese is shared across Taiwan, Hong Kong and Macao; this does not change the language of the imported game.
 
+**Launch Game** turns into a progress bar while the launcher prepares the game files. Once the files pass verification, a ripple expands from the button into the game’s startup screen. With system animations disabled, the screen opens immediately.
+
 The [startup screen](doc/runtime/compat-pack-loading-flow.md#7-godot-启动与-runtime-入口) shows the current stage, selected runtime and renderer, and elapsed time. The clock measures time on this screen, not time remaining.
 
 In **About**, the refresh icon next to **Auto check** checks for launcher updates immediately. The icon is centered in its touch feedback area in either layout direction.

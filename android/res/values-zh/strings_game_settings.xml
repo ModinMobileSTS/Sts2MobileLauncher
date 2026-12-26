@@ -4,6 +4,7 @@
     <string name="game_settings_header">附加设置</string>
     <string name="game_settings_hint">这里的修改会在完全重启游戏后生效。</string>
     <string name="launch_game">启动游戏</string>
+    <string name="launch_prepare_progress">正在准备游戏文件\u2002%1$d%%</string>
     <string name="native_loading_title">正在启动 STS2</string>
     <string name="native_loading_starting">正在启动运行环境…</string>
     <string name="native_loading_verifying">正在校验启动文件…</string>

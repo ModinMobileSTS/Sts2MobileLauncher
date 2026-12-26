@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.IntConsumer;
 
 import org.tukaani.xz.XZInputStream;
 
@@ -58,6 +59,9 @@ public final class GameLaunchPreparationManager {
 	private static final String KEY_TEXTURE_CACHE_PCK_STAMP = "pck_stamp";
 	private static final int BUFFER_SIZE = 64 * 1024;
 	private static final int FILE_COMPARE_BUFFER_SIZE = 64 * 1024;
+	private static final int RUNTIME_START = 50;
+	private static final int GAME_FILES_START = 84;
+	private static final int VERIFY_START = 96;
 	private static final String EXTRA_HANDOFF = "com.godot.game.PREPARED_LAUNCH";
 	private static final AtomicReference<PreparedLaunch> PENDING = new AtomicReference<>();
 	record PreparedLaunch(String id, File modsRoot, String profile, String steamId) {}
@@ -66,6 +70,8 @@ public final class GameLaunchPreparationManager {
 	private final CompatPackManager.BundledAssets assets;
 	private final LaunchProfileManager launchProfiles;
 	private volatile PreparedLaunch prepared;
+	private IntConsumer progressListener;
+	private int lastProgress;
 
 	public GameLaunchPreparationManager(Context context) {
 		this(context, new CompatPackManager.ApkAssets(context.getAssets()));
@@ -77,13 +83,28 @@ public final class GameLaunchPreparationManager {
 		this.launchProfiles = new LaunchProfileManager(this.context);
 	}
 
+	// Called on the preparation worker. Reserve 100% for the foreground readiness callback:
+	// returning from the background can require another pass over the same files.
+	void setProgressListener(IntConsumer listener) {
+		progressListener = listener;
+	}
+
+	private void reportProgress(int percent) {
+		if (progressListener == null || percent <= lastProgress) return;
+		lastProgress = percent;
+		progressListener.accept(percent);
+	}
+
 	public void prepareForLaunch() throws Exception {
 		prepared = null;
+		lastProgress = 0;
+		reportProgress(6);
 		long startedAt = System.currentTimeMillis();
 		AndroidRuntimeEnvironment.configure(context, TAG);
 		MonoModTempCleanup.PROCESS.schedule(context.getFilesDir());
 		ExtraSettingsRepository repository = new ExtraSettingsRepository(context);
 		File modsRoot = repository.prepareModsForLaunch();
+		reportProgress(16);
 		Log.i(TAG, "DIAG prepareForLaunch begin versionCode=" + BuildConfig.VERSION_CODE + " versionName=" + BuildConfig.VERSION_NAME + " flavor=" + BuildConfig.FLAVOR + " filesDir=" + context.getFilesDir().getAbsolutePath() + " thread=" + Thread.currentThread().getName());
 		Sts2LogcatCollector.startNewLaunchForSelectedProfile(context);
 		logLaunchStateSnapshot("after_logcat_start");
@@ -93,6 +114,7 @@ public final class GameLaunchPreparationManager {
 		logStepBegin("refresh_bundled_compat_packs");
 		refreshBundledCompatPacksIfNeeded();
 		logStepEnd("refresh_bundled_compat_packs");
+		reportProgress(28);
 		logLaunchStateSnapshot("after_bundled_compat_refresh");
 		// Bundled-pack migration may legitimately change the selected target before staging.
 		String profile = profileBinding();
@@ -108,12 +130,15 @@ public final class GameLaunchPreparationManager {
 		logStepBegin("patch_payload_if_needed");
 		patchPayloadIfNeeded();
 		logStepEnd("patch_payload_if_needed");
+		reportProgress(35);
 		logStepBegin("clear_texture_cache_if_payload_changed");
 		clearTextureCacheIfPayloadChanged();
 		logStepEnd("clear_texture_cache_if_payload_changed");
+		reportProgress(40);
 		logStepBegin("prepare_assemblies_and_overlay");
 		prepareAssembliesAndOverlay();
 		logStepEnd("prepare_assemblies_and_overlay");
+		reportProgress(VERIFY_START);
 		logLaunchStateSnapshot("after_prepare_assemblies");
 		verifyPreparedFiles();
 		if (steamId != null) BionicSteamRuntime.verifySteamworks(context);
@@ -540,10 +565,12 @@ public final class GameLaunchPreparationManager {
 				}
 			}
 			stageSelectedCompatOverlay(manager, enabled, selected == null ? null : selected.overlayPckFile);
+			reportProgress(45);
 			copyBclAssembliesIfNeeded(destDir, bcl, coreClr, dual, overrides, packed, preferences, manager, enabled, selected == null ? null : selected.dllFile);
 		} finally {
 			FileBrowserSupport.deleteRecursively(work);
 		}
+		reportProgress(GAME_FILES_START);
 		String payloadStamp = (coreClr ? CORECLR_PREFIX + "arm64-il1:" : dual ? MONO_PREFIX : "") + buildPayloadStamp();
 		String previousPayloadStamp = preferences.getString(KEY_ASSEMBLY_SETUP_PAYLOAD_STAMP, "");
 		boolean forceGameAssemblyCopy = !payloadStamp.equals(previousPayloadStamp);
@@ -809,6 +836,7 @@ public final class GameLaunchPreparationManager {
 		if (!privateNames.isEmpty()) FileBrowserSupport.ensureDirectory(privateDir);
 		syncCompatEntryDll(destDir, enabled, selectedDll);
 		syncMonoModUtils(destDir, runtimeAssetPath("MonoMod.Utils.dll", overrides));
+		reportProgress(RUNTIME_START);
 		if (cached) {
 			Log.i(TAG, "DIAG copyBclAssemblies skipped_cache_hit");
 			return;
@@ -818,12 +846,14 @@ public final class GameLaunchPreparationManager {
 		if (!packed.isEmpty()) {
 			publishPacked(packed, privateNames, privateDir, destDir, buffer);
 		}
-		for (String name : bcl) {
+		for (int i = 0; i < bcl.length; i++) {
+			String name = bcl[i];
 			if (!isRuntimeAsset(name) || packed.containsKey(name)) continue;
 			File directory = privateNames.contains(name) ? privateDir : destDir;
 			try (InputStream inputStream = assets.open(runtimeAssetPath(name, overrides))) {
 				publishStream(inputStream, new File(directory, name), buffer);
 			}
+			if (packed.isEmpty()) reportProgress(RUNTIME_START + (GAME_FILES_START - RUNTIME_START) * (i + 1) / bcl.length);
 		}
 		SharedPreferences.Editor editor = preferences.edit()
 				.putString(KEY_ASSEMBLY_SETUP_COMPAT_STAMP, stamp)
@@ -837,6 +867,9 @@ public final class GameLaunchPreparationManager {
 	// before the caller can commit the cache stamp, even on the last assembly.
 	private void publishPacked(LinkedHashMap<String, PackedAssembly> packed, Set<String> privateNames,
 			File privateDir, File destDir, byte[] buffer) throws IOException {
+		// The index already excludes the unselected VM. Never reopen assets to estimate progress.
+		long total = progressListener == null ? 0 : packed.values().stream().mapToLong(PackedAssembly::size).sum();
+		long published = 0;
 		for (String group : new String[] {"shared", "coreclr", "mono"}) {
 			if (packed.values().stream().noneMatch(entry -> group.equals(entry.group()))) continue;
 			try (InputStream asset = assets.open(group + ".xz");
@@ -846,6 +879,10 @@ public final class GameLaunchPreparationManager {
 					String name = item.getKey();
 					File dir = privateNames.contains(name) ? privateDir : destDir;
 					publishStream(input, new File(dir, name), buffer, false, item.getValue().size());
+					if (total > 0) {
+						published += item.getValue().size();
+						reportProgress(RUNTIME_START + (int) ((GAME_FILES_START - RUNTIME_START) * published / total));
+					}
 				}
 				if (input.read() != -1) throw new IOException("Extra runtime bytes: " + group);
 			}
@@ -1012,6 +1049,7 @@ public final class GameLaunchPreparationManager {
 				}
 			}
 			copiedOrChecked++;
+			reportProgress(GAME_FILES_START + (VERIFY_START - GAME_FILES_START) * copiedOrChecked / sourceNames.size());
 		}
 		Log.i(TAG, "DIAG copyGameAssemblies end source_candidates=" + sourceNames.size() + " copied_or_checked=" + copiedOrChecked + " sts2_dll=" + describeFile(new File(destDir, "sts2.dll")) + " deps=" + describeFile(new File(destDir, "sts2.deps.json")) + " runtimeconfig=" + describeFile(new File(destDir, "sts2.runtimeconfig.json")));
 		return true;

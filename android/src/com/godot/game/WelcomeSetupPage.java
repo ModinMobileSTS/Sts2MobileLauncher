@@ -292,7 +292,7 @@ public final class WelcomeSetupPage {
 		));
 		MaterialButton launchGame = ExtraSettingsUi.filledButton(context, R.string.launch_game, R.drawable.ic_rocket_launch_24);
 		launchGame.setOnClickListener(v -> complete(true));
-		ExtraSettingsUi.addSmallSpacing(content, launchGame);
+		ExtraSettingsUi.addSmallSpacing(content, LaunchProgress.wrap(launchGame));
 		return card;
 	}
 

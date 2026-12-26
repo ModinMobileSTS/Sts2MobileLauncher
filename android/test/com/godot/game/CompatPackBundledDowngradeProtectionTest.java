@@ -20,6 +20,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.zip.ZipEntry;
@@ -383,9 +384,19 @@ public class CompatPackBundledDowngradeProtectionTest {
 		File publish = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
 		File core = new File(publish, "System.Private.CoreLib.dll");
 		File extra = new File(publish.getParentFile(), "coreclr/System.New.dll");
-		preparation.prepareAssembliesAndOverlay();
+		File shared = new File(publish, "GodotSharp.dll");
+		var progress = new ArrayList<Integer>();
+		var duringExtraction = new ArrayList<Integer>();
+		preparation.setProgressListener(percent -> {
+			progress.add(percent);
+			if (shared.isFile() && !extra.isFile()) duringExtraction.add(percent);
+		});
+		preparation.prepareForLaunch();
+		assertTrue("Shared and runtime-specific files should advance the bar before extraction ends", duringExtraction.size() >= 2);
 		assertEquals("core", readUtf8(core));
 		assertEquals("new", readUtf8(extra));
+		assertEquals(progress.stream().distinct().sorted().toList(), progress);
+		assertTrue("Only foreground readiness may complete the bar", progress.get(progress.size() - 1) < 100);
 		assets.streams.clear(); // cache hits must not open even the shared stream
 		preparation.prepareAssembliesAndOverlay();
 		assertEquals("shared", readUtf8(new File(publish, "GodotSharp.dll")));

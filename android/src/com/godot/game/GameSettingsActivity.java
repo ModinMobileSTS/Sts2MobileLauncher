@@ -126,7 +126,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	private Intent pendingPickerResult;
 	private ExtraSettingsRepository.ModSelection[] pendingModExport;
 	private boolean returningFromModExport;
-	private Runnable cancelLaunchPreparation;
+	private LaunchRequest launchRequest;
 	private final Handler startupHandler = new Handler(Looper.getMainLooper());
 	private final Runnable continueStartup = this::continueStartupWhenIdle;
 
@@ -203,6 +203,9 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	@Override
 	protected void onPause() {
 		resumed = false;
+		// Readiness rechecks in-flight work on resume. Once it has handed off to the
+		// animation, leaving the launcher must not start a game from the background.
+		if (launchRequest != null && launchRequest.cancelWork == null && !isFinishing()) launchRequest.cancel();
 		cloudRecovery.stop();
 		cloudNetworkReady = false;
 		compatForegroundGeneration++;
@@ -214,6 +217,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	@Override
 	protected void onDestroy() {
 		importDestroyed = true;
+		if (launchRequest != null) launchRequest.cancel();
 		zipPasswords.dismiss();
 		if (payloadProgress != null) payloadProgress.dismiss();
 		startupHandler.removeCallbacks(continueStartup);
@@ -2576,30 +2580,56 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	}
 
 	private void prepareAndStartGame() {
-		if (busy) {
-			return;
-		}
+		if (busy) return;
 		busy = true;
-		showMessage(getString(R.string.status_busy_prepare_launch));
-		GameLaunchPreparationManager preparation = new GameLaunchPreparationManager(this);
-		cancelLaunchPreparation = ModInstallReadiness.run(this, () -> {
-			createPreLaunchLocalSaveSnapshotIfNeeded();
-			preparation.prepareForLaunch();
-		}, () -> Snackbar.make(findViewById(android.R.id.content), R.string.mod_install_waiting, Snackbar.LENGTH_INDEFINITE)
-			.setAction(android.R.string.cancel, v -> {
-				if (cancelLaunchPreparation != null) cancelLaunchPreparation.run();
-				cancelLaunchPreparation = null;
-				busy = false;
-			}).show(), () -> {
-			cancelLaunchPreparation = null;
+		launchRequest = new LaunchRequest();
+		launchRequest.start();
+	}
+
+	private final class LaunchRequest {
+		private final LaunchProgress progress = new LaunchProgress(findViewById(android.R.id.content));
+		private final GameLaunchPreparationManager preparation = new GameLaunchPreparationManager(GameSettingsActivity.this);
+		private Runnable cancelWork;
+		private Snackbar waiting;
+
+		void start() {
+			preparation.setProgressListener(percent -> runOnUiThreadIfActive(() -> {
+				if (launchRequest == this) progress.advance(percent);
+			}));
+			cancelWork = ModInstallReadiness.run(GameSettingsActivity.this, () -> {
+				createPreLaunchLocalSaveSnapshotIfNeeded();
+				preparation.prepareForLaunch();
+			}, this::waitForMods, this::ready, exception -> {
+				cancel();
+				showError(exception);
+			});
+		}
+
+		private void waitForMods() {
+			waiting = Snackbar.make(findViewById(android.R.id.content), R.string.mod_install_waiting, Snackbar.LENGTH_INDEFINITE)
+				.setAction(android.R.string.cancel, v -> {
+					if (launchRequest == this && cancelWork != null) cancel();
+				});
+			waiting.show();
+		}
+
+		private void ready() {
+			cancelWork = null;
+			if (waiting != null) waiting.dismiss();
+			progress.complete(() -> {
+				if (!resumed || isFinishing() || isDestroyed()) return;
+				startActivity(preparation.preparedIntent(GodotApp.createLaunchIntent(GameSettingsActivity.this, true)));
+				finish();
+			});
+		}
+
+		void cancel() {
+			if (cancelWork != null) cancelWork.run();
+			if (waiting != null) waiting.dismiss();
+			progress.dismiss();
+			launchRequest = null;
 			busy = false;
-			startActivity(preparation.preparedIntent(GodotApp.createLaunchIntent(this, true)));
-			finish();
-		}, exception -> {
-			cancelLaunchPreparation = null;
-			busy = false;
-			showError(exception);
-		});
+		}
 	}
 
 	private void installBundledCompatPacksInBackground(boolean showResult) {

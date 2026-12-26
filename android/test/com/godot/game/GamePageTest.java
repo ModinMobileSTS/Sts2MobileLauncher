@@ -1,9 +1,14 @@
 package com.godot.game;
 
 import android.app.Application;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Rect;
 import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -142,6 +147,74 @@ public class GamePageTest {
 		assertNotNull(text(R.string.game_dashboard_saves_value_format, 3));
 	}
 
+	@Test public void preparingSurvivesLateHeroReadAndRetriesWithoutRegressing() throws Exception {
+		TextView button = text(R.string.launch_game);
+		LaunchProgress bar = new LaunchProgress(activity.findViewById(android.R.id.content));
+		bar.advance(30);
+		fast.finish(); // A pending status read rebinds the normal button during preparation.
+		advanceFrames(16);
+		assertFalse(button.isShown());
+		assertTrue(bar.isShown());
+		assertEquals(button.getHeight(), bar.getHeight());
+		assertEquals(button.getWidth(), bar.getWidth());
+		Bitmap early = draw(bar);
+		int y = bar.getHeight() / 5;
+		int filled = early.getPixel(bar.getWidth() / 5, y);
+		int track = early.getPixel(bar.getWidth() / 2, y);
+		assertNotEquals(filled, track);
+		bar.advance(70);
+		bar.advance(6); // Retrying a busy MOD root must not rewind the bar.
+		advanceFrames(16);
+		assertEquals(70, bar.getProgress());
+		Bitmap late = draw(bar);
+		assertEquals(filled, late.getPixel(bar.getWidth() / 2, y));
+		assertEquals(track, late.getPixel(bar.getWidth() * 4 / 5, y));
+		bar.dismiss();
+		assertTrue(button.isShown());
+		click(R.string.launch_game);
+		assertEquals(List.of("launchGame"), clicks);
+	}
+
+	@Config(qualifiers = "en-rUS-w900dp-h480dp-land-mdpi")
+	@Test public void fastLaunchFillsThenRevealsFromOffCenterButtonBeforeEnteringOnce() {
+		FrameLayout window = activity.findViewById(android.R.id.content);
+		LaunchProgress bar = new LaunchProgress(window);
+		bar.complete(() -> clicks.add("enter"));
+		advanceFrames(16);
+		assertEquals(100, bar.getProgress());
+		assertTrue(clicks.isEmpty());
+		Rect bounds = new Rect();
+		bar.getDrawingRect(bounds);
+		window.offsetDescendantRectToMyCoords(bar, bounds);
+		Bitmap expanding = draw(window);
+		assertEquals(Color.BLACK, expanding.getPixel(bounds.centerX(), bounds.centerY()));
+		int farX = window.getWidth() - 2, farY = window.getHeight() - 2;
+		assertNotEquals(Color.BLACK, expanding.getPixel(farX, farY));
+		advanceFrames(28);
+		assertEquals(Color.BLACK, draw(window).getPixel(farX, farY));
+		assertEquals(List.of("enter"), clicks);
+	}
+
+	@Test public void cancellingDuringTheFinalFillOrRippleNeverEntersGame() {
+		FrameLayout window = activity.findViewById(android.R.id.content);
+		for (int frames : new int[]{3, 16}) {
+			LaunchProgress bar = new LaunchProgress(window);
+			bar.complete(() -> clicks.add("enter"));
+			advanceFrames(frames);
+			bar.dismiss();
+			advanceFrames(36);
+			assertTrue(clicks.isEmpty());
+			assertTrue(text(R.string.launch_game).isShown());
+			assertNotEquals(Color.BLACK, draw(window).getPixel(window.getWidth() / 2, window.getHeight() / 2));
+		}
+	}
+
+	private static Bitmap draw(View view) {
+		Bitmap bitmap = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
+		view.draw(new Canvas(bitmap));
+		return bitmap;
+	}
+
 	@Test public void unreadableModSettingsDoNotHideLaunchOrSaveActions() throws Exception {
 		put(repo.getSettingsFile().toPath(), "not json");
 		fast.finish();
@@ -262,9 +335,10 @@ public class GamePageTest {
 		Files.createDirectories(file.getParent());
 		Files.write(file, data.getBytes(java.nio.charset.StandardCharsets.UTF_8));
 	}
-	private static void idle() {
+	private static void idle() { advanceFrames(4); }
+	private static void advanceFrames(int frames) {
 		// Each step delivers a vsync and drains the work it unblocks (including traversal barriers).
-		for (int frame = 0; frame < 4; frame++) shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16));
+		for (int frame = 0; frame < frames; frame++) shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16));
 	}
 
 	/** Deterministic slow-worker fixture: nothing runs until released, and reads never run on main. */

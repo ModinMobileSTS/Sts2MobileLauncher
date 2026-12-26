@@ -4,6 +4,7 @@
     <string name="game_settings_header">Extra Settings</string>
     <string name="game_settings_hint">Changes take effect after restarting the game.</string>
     <string name="launch_game">Launch Game</string>
+    <string name="launch_prepare_progress">Preparing game files\u2002%1$d%%</string>
     <string name="native_loading_title">Loading STS2</string>
     <string name="native_loading_starting">Starting native runtime…</string>
     <string name="native_loading_verifying">Verifying launch files…</string>
