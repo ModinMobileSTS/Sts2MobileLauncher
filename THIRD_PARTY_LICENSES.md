@@ -31,6 +31,7 @@
 | 组件 | 本仓库位置/用途 | 许可证/注意事项 |
 | --- | --- | --- |
 | Godot Engine Android template | `android/` Gradle template 结构、`GodotApp.java` 等；构建时同步 Godot Android AAR / GodotSharp / Mono publish runtime 到 gitignored 路径。 | MIT。保留 Godot 文件头；完整 runtime 不入库。 |
+| PowerVR 变换反馈程序缓存 | `tools/android/native/powervr-cache.patch` 回移 [Godot #111329](https://github.com/godotengine/godot/pull/111329)。 | MIT，Godot 授权随自编 APK 分发。 |
 | 性能分支可选原生构建 | `tools/android/native/` 维护对 [Godot 4.5.1](https://github.com/godotengine/godot/tree/4.5.1-stable) 和 [.NET 9.0.7 Mono](https://github.com/dotnet/runtime/tree/v9.0.7) 的补丁，链接 [Godot Swappy](https://github.com/godotengine/godot-swappy/releases/tag/from-source-2025-01-31)。 | Godot / Mono：MIT，Swappy：Apache-2.0。自编 APK 的 `assets/native-licenses/` 带对应源码树的授权、第三方声明；不提交完整源码树或库。原有 BCL、模板及插件的许可仍独立适用。 |
 | Vulkan 描述符池与绘制保护 | `tools/android/native/vulkan-descriptors.patch` 改编自 Godot 4.5 分支的 [空集合保护](https://github.com/godotengine/godot/commit/33d385b0bfbc95526a47d13d6576b0a41ab7d98d)、[池分配恢复](https://github.com/godotengine/godot/commit/f767a389610771d9168db7b42241675f74ce8faf) 与 [不可变采样器计数](https://github.com/godotengine/godot/commit/6c2d9c871139df1d437925df9e720b2e4ab47a37)。 | MIT，Godot 授权随自编 APK 分发。 |
 | Godot.NET.Sdk 4.5.1（仅原生回归） | `port-mod/tests/FramePreparation.Tests` 验证真实 ResourceLoader/节点生命周期；`port-mod/tests/BaseLibExtendedSave.Tests` 验证真实 BaseLib 扩展存档跨进程写入/读回；`port-mod/tests/SpineWarmup.Tests` 验证独立 Spine 预览的真实渲染与生命周期；均配合官方桌面 .NET 引擎，不改变发布 APK 的依赖。 | MIT；<https://github.com/godotengine/godot>。测试引擎下载与生成产物仅保留在 ignored 路径，不提交。 |
