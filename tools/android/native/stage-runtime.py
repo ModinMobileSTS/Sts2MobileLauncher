@@ -137,6 +137,7 @@ def stage(out, mode):
                     'alpha-geometry.patch', 'particle-draw.patch', 'canvas-static.patch', 'canvas-replay.patch',
                     'clear-transition.patch', 'astc-bounds.patch', 'canvas-coverage.patch', 'frame-work.patch',
                     'canvas-idle.patch'])
+    patches.append('vulkan-descriptors.patch')
     check_build(engine, {ENGINE}, [*patches, 'apply-series.sh', 'build-godot.sh', 'PatchGodotSwap.java'])
     root = out.parent
     notices = {

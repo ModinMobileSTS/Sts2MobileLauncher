@@ -1,0 +1,248 @@
+diff --git a/drivers/vulkan/rendering_device_driver_vulkan.h b/drivers/vulkan/rendering_device_driver_vulkan.h
+--- a/drivers/vulkan/rendering_device_driver_vulkan.h
++++ b/drivers/vulkan/rendering_device_driver_vulkan.h
+@@ -460,7 +460,7 @@
+ 
+ 	HashMap<int, DescriptorSetPools> linear_descriptor_set_pools;
+ 	bool linear_descriptor_pools_enabled = true;
+-	VkDescriptorPool _descriptor_set_pool_find_or_create(const DescriptorSetPoolKey &p_key, DescriptorSetPools::Iterator *r_pool_sets_it, int p_linear_pool_index);
++	VkDescriptorPool _descriptor_set_pool_create(const DescriptorSetPoolKey &p_key, bool p_linear_pool);
+ 	void _descriptor_set_pool_unreference(DescriptorSetPools::Iterator p_pool_sets_it, VkDescriptorPool p_vk_descriptor_pool, int p_linear_pool_index);
+ 
+ 	// Global flag to toggle usage of immutable sampler when creating pipeline layouts.
+diff --git a/drivers/vulkan/rendering_device_driver_vulkan.cpp b/drivers/vulkan/rendering_device_driver_vulkan.cpp
+--- a/drivers/vulkan/rendering_device_driver_vulkan.cpp
++++ b/drivers/vulkan/rendering_device_driver_vulkan.cpp
+@@ -3801,21 +3801,7 @@
+ /*********************/
+ /**** UNIFORM SET ****/
+ /*********************/
+-VkDescriptorPool RenderingDeviceDriverVulkan::_descriptor_set_pool_find_or_create(const DescriptorSetPoolKey &p_key, DescriptorSetPools::Iterator *r_pool_sets_it, int p_linear_pool_index) {
+-	bool linear_pool = p_linear_pool_index >= 0;
+-	DescriptorSetPools::Iterator pool_sets_it = linear_pool ? linear_descriptor_set_pools[p_linear_pool_index].find(p_key) : descriptor_set_pools.find(p_key);
+-
+-	if (pool_sets_it) {
+-		for (KeyValue<VkDescriptorPool, uint32_t> &E : pool_sets_it->value) {
+-			if (E.value < max_descriptor_sets_per_pool) {
+-				*r_pool_sets_it = pool_sets_it;
+-				return E.key;
+-			}
+-		}
+-	}
+-
+-	// Create a new one.
+-
++VkDescriptorPool RenderingDeviceDriverVulkan::_descriptor_set_pool_create(const DescriptorSetPoolKey &p_key, bool p_linear_pool) {
+ 	// Here comes more vulkan API strangeness.
+ 	VkDescriptorPoolSize *vk_sizes = ALLOCA_ARRAY(VkDescriptorPoolSize, UNIFORM_TYPE_MAX);
+ 	uint32_t vk_sizes_count = 0;
+@@ -3889,7 +3875,7 @@
+ 
+ 	VkDescriptorPoolCreateInfo descriptor_set_pool_create_info = {};
+ 	descriptor_set_pool_create_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+-	if (linear_descriptor_pools_enabled && linear_pool) {
++	if (p_linear_pool) {
+ 		descriptor_set_pool_create_info.flags = 0;
+ 	} else {
+ 		descriptor_set_pool_create_info.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT; // Can't think how somebody may NOT need this flag.
+@@ -3904,18 +3890,6 @@
+ 		ERR_FAIL_COND_V_MSG(res, VK_NULL_HANDLE, "vkCreateDescriptorPool failed with error " + itos(res) + ".");
+ 	}
+ 
+-	// Bookkeep.
+-
+-	if (!pool_sets_it) {
+-		if (linear_pool) {
+-			pool_sets_it = linear_descriptor_set_pools[p_linear_pool_index].insert(p_key, HashMap<VkDescriptorPool, uint32_t>());
+-		} else {
+-			pool_sets_it = descriptor_set_pools.insert(p_key, HashMap<VkDescriptorPool, uint32_t>());
+-		}
+-	}
+-	HashMap<VkDescriptorPool, uint32_t> &pool_rcs = pool_sets_it->value;
+-	pool_rcs.insert(vk_pool, 0);
+-	*r_pool_sets_it = pool_sets_it;
+ 	return vk_pool;
+ }
+ 
+@@ -3950,13 +3924,16 @@
+ 		vk_writes[writes_amount].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+ 
+ 		uint32_t num_descriptors = 1;
++		bool add_write = true;
+ 
+ 		switch (uniform.type) {
+ 			case UNIFORM_TYPE_SAMPLER: {
++				num_descriptors = uniform.ids.size();
+ 				if (uniform.immutable_sampler && immutable_samplers_enabled) {
+-					continue; // Skipping immutable samplers.
++					// No descriptor update, but these still consume pool capacity.
++					add_write = false;
++					break;
+ 				}
+-				num_descriptors = uniform.ids.size();
+ 				VkDescriptorImageInfo *vk_img_infos = ALLOCA_ARRAY(VkDescriptorImageInfo, num_descriptors);
+ 
+ 				for (uint32_t j = 0; j < num_descriptors; j++) {
+@@ -4106,34 +4083,60 @@
+ 			}
+ 		}
+ 
+-		vk_writes[writes_amount].dstBinding = uniform.binding;
+-		vk_writes[writes_amount].descriptorCount = num_descriptors;
+-
+-		ERR_FAIL_COND_V_MSG(pool_key.uniform_type[uniform.type] == MAX_UNIFORM_POOL_ELEMENT, UniformSetID(),
++		ERR_FAIL_COND_V_MSG(num_descriptors > MAX_UNIFORM_POOL_ELEMENT - pool_key.uniform_type[uniform.type], UniformSetID(),
+ 				"Uniform set reached the limit of bindings for the same type (" + itos(MAX_UNIFORM_POOL_ELEMENT) + ").");
+ 		pool_key.uniform_type[uniform.type] += num_descriptors;
+-		writes_amount++;
++		if (add_write) {
++			vk_writes[writes_amount].dstBinding = uniform.binding;
++			vk_writes[writes_amount].descriptorCount = num_descriptors;
++			writes_amount++;
++		}
+ 	}
+ 
+-	// Need a descriptor pool.
+-	DescriptorSetPools::Iterator pool_sets_it;
+-	VkDescriptorPool vk_pool = _descriptor_set_pool_find_or_create(pool_key, &pool_sets_it, p_linear_pool_index);
+-	DEV_ASSERT(vk_pool);
+-	pool_sets_it->value[vk_pool]++;
+-
+-	VkDescriptorSetAllocateInfo descriptor_set_allocate_info = {};
+-	descriptor_set_allocate_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+-	descriptor_set_allocate_info.descriptorPool = vk_pool;
+-	descriptor_set_allocate_info.descriptorSetCount = 1;
++	const bool linear_pool = p_linear_pool_index >= 0;
++	DescriptorSetPools &pools = linear_pool ? linear_descriptor_set_pools[p_linear_pool_index] : descriptor_set_pools;
++	DescriptorSetPools::Iterator pool_sets_it = pools.find(pool_key);
+ 	const ShaderInfo *shader_info = (const ShaderInfo *)p_shader.id;
+-	descriptor_set_allocate_info.pSetLayouts = &shader_info->vk_descriptor_set_layouts[p_set_index];
+-
++	VkDescriptorSetAllocateInfo info = {};
++	info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
++	info.descriptorSetCount = 1;
++	info.pSetLayouts = &shader_info->vk_descriptor_set_layouts[p_set_index];
++	VkDescriptorPool vk_pool = VK_NULL_HANDLE;
+ 	VkDescriptorSet vk_descriptor_set = VK_NULL_HANDLE;
+ 
+-	VkResult res = vkAllocateDescriptorSets(vk_device, &descriptor_set_allocate_info, &vk_descriptor_set);
+-	if (res) {
+-		_descriptor_set_pool_unreference(pool_sets_it, vk_pool, p_linear_pool_index);
+-		ERR_FAIL_V_MSG(UniformSetID(), "Cannot allocate descriptor sets, error " + itos(res) + ".");
++	// A non-full pool can still be fragmented. Never change a pool's live
++	// count on failure: its other sets remain valid and may later be freed.
++	if (pool_sets_it) {
++		for (KeyValue<VkDescriptorPool, uint32_t> &entry : pool_sets_it->value) {
++			if (entry.value >= max_descriptor_sets_per_pool) {
++				continue;
++			}
++			info.descriptorPool = entry.key;
++			VkResult res = vkAllocateDescriptorSets(vk_device, &info, &vk_descriptor_set);
++			if (res == VK_SUCCESS) {
++				vk_pool = entry.key;
++				entry.value++;
++				break;
++			}
++			ERR_FAIL_COND_V_MSG(res != VK_ERROR_FRAGMENTED_POOL && res != VK_ERROR_OUT_OF_POOL_MEMORY,
++					UniformSetID(), "Cannot allocate descriptor sets, error " + itos(res) + ".");
++		}
++	}
++
++	// Try at most one fresh pool. Publish it only after the first allocation.
++	if (vk_pool == VK_NULL_HANDLE) {
++		vk_pool = _descriptor_set_pool_create(pool_key, linear_pool);
++		ERR_FAIL_COND_V(vk_pool == VK_NULL_HANDLE, UniformSetID());
++		info.descriptorPool = vk_pool;
++		VkResult res = vkAllocateDescriptorSets(vk_device, &info, &vk_descriptor_set);
++		if (res != VK_SUCCESS) {
++			vkDestroyDescriptorPool(vk_device, vk_pool, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_DESCRIPTOR_POOL));
++			ERR_FAIL_V_MSG(UniformSetID(), "Cannot allocate descriptor sets, error " + itos(res) + ".");
++		}
++		if (!pool_sets_it) {
++			pool_sets_it = pools.insert(pool_key, HashMap<VkDescriptorPool, uint32_t>());
++		}
++		pool_sets_it->value.insert(vk_pool, 1);
+ 	}
+ 
+ 	for (uint32_t i = 0; i < writes_amount; i++) {
+@@ -4162,9 +4165,7 @@
+ 		// Nothing to do. All sets are freed at once using vkResetDescriptorPool.
+ 		//
+ 		// We can NOT decrease the reference count (i.e. call _descriptor_set_pool_unreference())
+-		// because the pool is linear (i.e. the freed set can't be recycled) and further calls to
+-		// _descriptor_set_pool_find_or_create() need usi->pool_sets_it->value to stay so that we can
+-		// tell if the pool has ran out of space and we need to create a new pool.
++		// because the pool is linear: capacity is recovered only on reset.
+ 	} else {
+ 		vkFreeDescriptorSets(vk_device, usi->vk_descriptor_pool, 1, &usi->vk_descriptor_set);
+ 		_descriptor_set_pool_unreference(usi->pool_sets_it, usi->vk_descriptor_pool, -1);
+diff --git a/servers/rendering/rendering_device.cpp b/servers/rendering/rendering_device.cpp
+--- a/servers/rendering/rendering_device.cpp
++++ b/servers/rendering/rendering_device.cpp
+@@ -4780,8 +4780,7 @@
+ 		if (draw_list.state.sets[i].pipeline_expected_format != draw_list.state.sets[i].uniform_set_format) {
+ 			if (draw_list.state.sets[i].uniform_set_format == 0) {
+ 				ERR_FAIL_MSG("Uniforms were never supplied for set (" + itos(i) + ") at the time of drawing, which are required by the pipeline.");
+-			} else if (uniform_set_owner.owns(draw_list.state.sets[i].uniform_set)) {
+-				UniformSet *us = uniform_set_owner.get_or_null(draw_list.state.sets[i].uniform_set);
++			} else if (UniformSet *us = uniform_set_owner.get_or_null(draw_list.state.sets[i].uniform_set)) {
+ 				ERR_FAIL_MSG("Uniforms supplied for set (" + itos(i) + "):\n" + _shader_uniform_debug(us->shader_id, us->shader_set) + "\nare not the same format as required by the pipeline shader. Pipeline shader requires the following bindings:\n" + _shader_uniform_debug(draw_list.state.pipeline_shader));
+ 			} else {
+ 				ERR_FAIL_MSG("Uniforms supplied for set (" + itos(i) + ", which was just freed) are not the same format as required by the pipeline shader. Pipeline shader requires the following bindings:\n" + _shader_uniform_debug(draw_list.state.pipeline_shader));
+@@ -4796,15 +4795,21 @@
+ 	uint32_t first_set_index = 0;
+ 	uint32_t last_set_index = 0;
+ 	bool found_first_set = false;
++	UniformSet *pending_sets[MAX_UNIFORM_SETS];
+ 
+ 	for (uint32_t i = 0; i < draw_list.state.set_count; i++) {
+ 		if (draw_list.state.sets[i].pipeline_expected_format == 0) {
+ 			continue; // Nothing expected by this pipeline.
+ 		}
+ 
+-		if (!draw_list.state.sets[i].bound && !found_first_set) {
+-			first_set_index = i;
+-			found_first_set = true;
++		if (!draw_list.state.sets[i].bound) {
++			// Reject a missing set before marking any part of this batch bound.
++			pending_sets[i] = uniform_set_owner.get_or_null(draw_list.state.sets[i].uniform_set);
++			ERR_FAIL_NULL(pending_sets[i]);
++			if (!found_first_set) {
++				first_set_index = i;
++				found_first_set = true;
++			}
+ 		}
+ 		// Prepare descriptor sets if the API doesn't use pipeline barriers.
+ 		if (!driver->api_trait_get(RDD::API_TRAIT_HONORS_PIPELINE_BARRIERS)) {
+@@ -4835,7 +4840,7 @@
+ 					valid_set_count++;
+ 				}
+ 
+-				UniformSet *uniform_set = uniform_set_owner.get_or_null(draw_list.state.sets[i].uniform_set);
++				UniformSet *uniform_set = pending_sets[i];
+ 				_uniform_set_update_shared(uniform_set);
+ 				draw_graph.add_draw_list_usages(uniform_set->draw_trackers, uniform_set->draw_trackers_usage);
+ 				draw_list.state.sets[i].bound = true;
+@@ -4944,8 +4949,7 @@
+ 		if (draw_list.state.sets[i].pipeline_expected_format != draw_list.state.sets[i].uniform_set_format) {
+ 			if (draw_list.state.sets[i].uniform_set_format == 0) {
+ 				ERR_FAIL_MSG(vformat("Uniforms were never supplied for set (%d) at the time of drawing, which are required by the pipeline.", i));
+-			} else if (uniform_set_owner.owns(draw_list.state.sets[i].uniform_set)) {
+-				UniformSet *us = uniform_set_owner.get_or_null(draw_list.state.sets[i].uniform_set);
++			} else if (UniformSet *us = uniform_set_owner.get_or_null(draw_list.state.sets[i].uniform_set)) {
+ 				ERR_FAIL_MSG(vformat("Uniforms supplied for set (%d):\n%s\nare not the same format as required by the pipeline shader. Pipeline shader requires the following bindings:\n%s", i, _shader_uniform_debug(us->shader_id, us->shader_set), _shader_uniform_debug(draw_list.state.pipeline_shader)));
+ 			} else {
+ 				ERR_FAIL_MSG(vformat("Uniforms supplied for set (%s, which was just freed) are not the same format as required by the pipeline shader. Pipeline shader requires the following bindings:\n%s", i, _shader_uniform_debug(draw_list.state.pipeline_shader)));
+@@ -4972,10 +4976,9 @@
+ 			continue; // Nothing expected by this pipeline.
+ 		}
+ 		if (!draw_list.state.sets[i].bound) {
+-			// All good, see if this requires re-binding.
+-			draw_graph.add_draw_list_bind_uniform_set(draw_list.state.pipeline_shader_driver_id, draw_list.state.sets[i].uniform_set_driver_id, i);
+-
+ 			UniformSet *uniform_set = uniform_set_owner.get_or_null(draw_list.state.sets[i].uniform_set);
++			ERR_FAIL_NULL(uniform_set);
++			draw_graph.add_draw_list_bind_uniform_set(draw_list.state.pipeline_shader_driver_id, draw_list.state.sets[i].uniform_set_driver_id, i);
+ 			_uniform_set_update_shared(uniform_set);
+ 
+ 			draw_graph.add_draw_list_usages(uniform_set->draw_trackers, uniform_set->draw_trackers_usage);

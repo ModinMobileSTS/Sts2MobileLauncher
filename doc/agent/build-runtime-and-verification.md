@@ -59,6 +59,7 @@
    - `noise-jobs.patch` 只在支持线程的 Android 游戏模板上异步生成原生 FastNoiseLite 纹理。不可后台读取共享可变资源，不能在析构或消息队列中等待未完成任务。主线程保留 RID、合并变更、丢弃过期结果；脚本和私有加载队列不能误走该分支。检查首次加载、重入修改、离树释放和关闭。
    - `tree-trace.patch` 只细分性能记录，不逐节点发 ATrace。单节点计时不跨子树递归，复用原生独占栈；`sts2_trace_tree_v1` 缺失时保留外层。按 ObjectID 仅为新最慢样本取详情，不持有节点、不读动态名称。跑 `test-frame-trace.c`，真机核对深树、Ready 内同步挂载、重入和退树、关闭记录；[字段口径](../build/adb-automation-debugging.md#performance-recording)。
 
+   - `vulkan-descriptors.patch` 仅在碎片化或池容量不足时换同类池，最多再建一个；真实内存不足和设备丢失直接返回。不可变采样器计容量但不写入。故障注入覆盖有活跃集合时换池、首次分配失败回收、新池创建失败、普通池释放和线性池重置；检查缺失集合不提交绘制。真机用 Mali 连续跨战斗，分开记录 `-12` 与退出栈。
    - `deferred-release.patch` 不改变 GodotSharp 回调表。只接收 Mono 终结线程转交的有所有权的 Variant，或最后一个非脚本包装器解除对应弱绑定后的原生引用；不得暂存失效指针、GCHandle 或推迟脚本解绑。队满同步退回，析构不得持队列锁，关闭入队后在清理绑定前排空。跑 `test-deferred-release.cpp` 和 `AndroidRuntimeEnvironmentTest`；真机对照看[GC 实验](../build/adb-automation-debugging.md#gc-trials)，覆盖切后台、跨房、退出和 MOD 重入。
 
    - `gc-schedule.patch` 仅在无显式堆预算的并发并行 SGen 上复用成功的分配型小回收。保留最低增长额度、强制、溢出与退化分支；仅在恢复世界后发事件。跑 `test-gc-schedule.c`、`test-frame-trace.c`、`PerformanceRecordingSettingsTest`。启动试验不覆盖已有 `MONO_GC_PARAMS`；不能用 `GetTotalAllocatedBytes(true)` 或逐帧 `GetTotalMemory` 做采样。
