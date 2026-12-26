@@ -23,7 +23,8 @@ esac
 patches+=(text-fallback.patch mod-pack-scope.patch canvas-primitive.patch material-remap.patch power-saving.patch
           spine-atlas.patch spine-mesh.patch spine-stream-cache.patch card-direct.patch alpha-geometry.patch
           particle-draw.patch canvas-static.patch canvas-replay.patch clear-transition.patch astc-bounds.patch canvas-coverage.patch
-          frame-work.patch canvas-idle.patch)
+          frame-work.patch canvas-idle.patch selection-clip.patch dock-mask.patch particle-lifetime.patch
+          particle-alpha.patch reduced-coverage.patch card-ripple.patch group-clear.patch)
 patches+=(powervr-cache.patch vulkan-descriptors.patch)
 bash "$here/apply-series.sh" "${patches[@]/#/$here/}"
 archive="$root/godot-swappy.zip"
