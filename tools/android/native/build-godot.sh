@@ -24,6 +24,7 @@ patches+=(text-fallback.patch mod-pack-scope.patch canvas-primitive.patch materi
           spine-atlas.patch spine-mesh.patch spine-stream-cache.patch card-direct.patch alpha-geometry.patch
           particle-draw.patch canvas-static.patch canvas-replay.patch clear-transition.patch astc-bounds.patch canvas-coverage.patch
           frame-work.patch canvas-idle.patch)
+patches+=(vulkan-descriptors.patch)
 bash "$here/apply-series.sh" "${patches[@]/#/$here/}"
 archive="$root/godot-swappy.zip"
 if [[ ! -f $archive ]]; then
