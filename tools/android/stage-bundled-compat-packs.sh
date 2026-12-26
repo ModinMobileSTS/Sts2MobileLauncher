@@ -205,6 +205,7 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/BionicSteamApi.cs" \
     "STS2AndroidPortCompat/Patches/BionicSteamMultiplayer.cs" \
     "STS2AndroidPortCompat/Patches/LanMultiplayerBootstrapPatches.cs" \
+    "STS2AndroidPortCompat/Patches/LanLobbyCapacity.cs" \
     "STS2AndroidPortCompat/Patches/LanMultiplayerPatches.cs" \
     "STS2AndroidPortCompat/Patches/ExtendedMultiplayerRoomPatches.cs" \
     "STS2AndroidPortCompat/Patches/MobileTooltipPatches.cs" \

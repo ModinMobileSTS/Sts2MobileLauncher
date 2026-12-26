@@ -68,6 +68,7 @@
 - **`LanMultiplayerPatches`**：
   - 受 `lan_multiplayer_enabled` 主开关控制；延迟到主菜单后应用；检测到普通 MOD 已加载 `sts2_lan_connect` / STS2 Game Lobby 时整组自动跳过。
   - **协议红线**：只接管 Android 必需的 transport/UI/settings/player/save 兼容，**严禁** patch `MessageTypes.ToId`、`MessageTypes.TryGetMessageType`、`NetMessageBus.TryDeserializeMessage` 或维护 Android 固定消息表。v0.110 仅保留 `GetGameplayRelevantModNameList` postfix 自然进入 `PeerVersionInfo.LocalDefault`；v0.111+ 构造 host/client service 传 `PeerVersionInfo.LocalDefault()` 后完全交由原版 `HandshakeManager` 校验；v0.113+ 直接复用原版 `NJoinFriendScreen.JoinGameAsync` 并保留模式语义及 `IsCustomGame`。
+  - 内置 LAN 新局：`StartRunLobby` 单人不能开局；`ClientLobbyJoinResponseMessage` 和 `LobbyBeginRunMessage` 均用 3 位写入含房主的名单长度。`LanLobbyCapacity` 统一设置显示、ENet 与新大厅容量（2–7，关闭或每日挑战为 4），让原版在写入前拒绝满员加入。禁止全局改写设置、限制加入端或裁剪旧存档；续局用独立的 `ClientLoadJoinResponseMessage`，按存档名单保留连接数。新版本放宽前须同时核对两条新局消息的读写及大厅流程。
   - 多人读档玩家 ID 对齐：`RunSaveManager.LoadAndCanonicalizeMultiplayerRunSave()` 优先当前 ID，其次隐藏 Android-only 字段 `lan_multiplayer_save_player_id`（须保留在 merge 列表）、旧自动 LAN peer ID 或单玩家唯一 `NetId`。
 - **`ExtendedMultiplayerRoomPatches`**（`max_multiplayer_players > 4` 实验容量）：只补已确认的四槽断点——宝箱按同步器遗物数动态建/排 holder、保第五人焦点并分散奖励/猜拳手势（v113 保留 1–6 预置与 Large reveal，仅更大容量补布局），休息点在原版 `_Ready()` 按玩家索引前建有序角色容器；不改宝箱生成、投票、归属、玩法或协议。回归：`port-mod/tools/test-extended-multiplayer-rooms.sh`。
 - **原版 Steam 联机（`BionicSteam`）**：

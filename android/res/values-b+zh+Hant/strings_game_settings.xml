@@ -391,8 +391,8 @@
     <string name="lan_custom_player_id_help">預設關閉。可輸入數字、英文，也可輸入中文等其他文字。遊戲會把上面的內容自動對映成穩定的內部玩家 ID，適合重連或排查 ID 衝突時使用。</string>
     <string name="show_mobile_emoji_button_switch">顯示連線表情按鈕</string>
     <string name="show_mobile_emoji_button_help">控制手機版連線時是否顯示懸浮表情按鈕。想要介面更乾淨時可以關閉。</string>
-    <string name="max_multiplayer_enabled_switch">啟用自訂連線人數上限</string>
-    <string name="max_multiplayer_enabled_help">開啟後，遊戲內設定的連線人數上限才會生效。超過 4 人仍屬實驗功能：相容包已動態擴充寶箱遺物槽和休息點角色槽，但其他原版介面仍可能存在四人假設。關閉後恢復原版 4 人上限，並降低潛在 MOD 衝突。</string>
+    <string name="max_multiplayer_enabled_switch">自訂區域網路房間人數上限</string>
+    <string name="max_multiplayer_enabled_help">使用內建區域網路連線建立房間時，房主可在遊戲內設定 2–7 人上限（含房主）。原版協定無法讓第 8 人加入，超過 4 人仍屬實驗功能。每日挑戰或關閉此選項後建立的房間上限為 4 人。</string>
     <string name="quick_sl_enabled_switch">啟用快速 SL（重打按鈕）</string>
     <string name="quick_sl_enabled_help">開啟後，單人遊戲暫停選單中會新增一個"重打"按鈕，可以重新載入上一次自動存檔。關閉可避免潛在的 mod 衝突。</string>
     <string name="section_scale">縮放</string>
