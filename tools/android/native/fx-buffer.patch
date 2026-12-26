@@ -1,0 +1,489 @@
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -52,6 +52,8 @@
+ #include <GLES3/gl31.h>
+ #include "storage/sts2_canvas_static.h"
+ #include "storage/sts2_particle_contour.h"
++#include "platform/android/sts2_fx_policy.h"
++#include "storage/sts2_fx_buffer.h"
+ #include "storage/sts2_spine_stream.h"
+ #endif
+ 
+@@ -125,6 +127,11 @@
+ 	reset_canvas();
+ 
+ #ifdef ANDROID_ENABLED
++	if (state.fx_buffer && ((state.fx_buffer->target && RSG::rasterizer->get_frame_number() - state.fx_buffer->last_frame > 2) ||
++			!Sts2PowerSaving::stock_layers.load(std::memory_order_relaxed))) {
++		memdelete(state.fx_buffer);
++		state.fx_buffer = nullptr;
++	}
+ 	// An empty layer never enters _render_items (including canvas_begin).
+ 	// Keep the viewport/reset boundary, but don't reserve a slot, upload a
+ 	// state UBO or insert a fence for a layer with no GPU consumers.
+@@ -433,6 +440,12 @@
+ 	Item *canvas_group_owner = nullptr;
+ #ifdef ANDROID_ENABLED
+ 	const auto *target = texture_storage->get_render_target(p_to_render_target);
++	// The direct-window projection is allowed too. Don't use clip_alpha:
++	// its positive-Y requirement is for cutting canvas geometry, not raster size.
++	state.fx_window = Sts2Fx::main_target == p_to_render_target.get_id() && Sts2PowerSaving::stock_layers.load(std::memory_order_relaxed) &&
++			!p_light_list && !p_directional_light_list && !p_snap_2d_vertices_to_pixel && !target->is_transparent &&
++			!target->hdr && !target->direct_to_screen && !target->overridden.is_overridden && target->view_count == 1 &&
++			target->msaa == RS::VIEWPORT_MSAA_DISABLED && !target->render_region.has_area();
+ 	const bool direct_clips = state.clip_alpha && !p_light_list && !p_directional_light_list &&
+ 			p_modulate == Color(1, 1, 1, 1) && !target->direct_to_screen && !target->is_transparent &&
+ 			!target->hdr && !target->overridden.is_overridden && target->view_count == 1;
+@@ -806,6 +819,10 @@
+ 	GLuint quad_array = 0;
+ 
+ 	const uint64_t base_specialization = GLES3::Config::get_singleton()->float_texture_supported ? 0 : CanvasShaderGLES3::USE_RGBA_SHADOWS;
++#ifdef ANDROID_ENABLED
++	uint32_t fx_end = 0;
++	bool fx_active = false;
++#endif
+ 
+ 	for (uint32_t i = 0; i <= state.current_batch_index; i++) {
+ 		// Skipping when there is no instances.
+@@ -1007,8 +1024,42 @@
+ 				continue;
+ 			}
+ 		}
++		// Start only after a successful shader bind. A run has one compiled
++		// specialization and blend mode, so no bind failure can bypass its end.
++		if (batch.fx_pixels > 0 && i >= fx_end) {
++			float pixels = batch.fx_pixels;
++			fx_end = i + 1;
++			while (fx_end <= state.current_batch_index) {
++				const Batch &next = state.canvas_instance_batches[fx_end];
++				if (!next.instance_count || !(next.fx_pixels > 0) || next.blend_mode != blend_mode || next.specialization != batch.specialization ||
++						next.material_data->shader_data->version != shader_version) break;
++				pixels += next.fx_pixels;
++				++fx_end;
++			}
++			const Size2i size = GLES3::TextureStorage::get_singleton()->render_target_get_size(p_to_render_target);
++			if (Sts2Fx::worthwhile(pixels, size.x, size.y)) {
++				if (!state.fx_buffer) state.fx_buffer = memnew(Sts2FxBuffer);
++				fx_active = state.fx_buffer->begin(size.x, size.y, blend_mode == GLES3::CanvasShaderData::BLEND_MODE_ADD, RSG::rasterizer->get_frame_number());
++			}
++		}
+ #endif
+ 		_render_batch(quad_array, i, r_render_info);
++#ifdef ANDROID_ENABLED
++		if (fx_active && i + 1 == fx_end) {
++			state.fx_buffer->composite();
++			fx_active = false;
++			last_batch = nullptr;
++			quad_array = 0;
++			state.current_tex = RID();
++			state.diffuse_unit_active = true;
++			if (r_render_info) {
++				r_render_info->info[RS::VIEWPORT_RENDER_INFO_TYPE_CANVAS][RS::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME]++;
++				r_render_info->info[RS::VIEWPORT_RENDER_INFO_TYPE_CANVAS][RS::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME]++;
++			}
++			static unsigned passes = 0;
++			if (passes < 120 && ++passes == 120) print_line("Canvas GLES: 120 half-resolution cloud passes");
++		}
++#endif
+ 	}
+ 
+ 	if (quad_array) {
+@@ -1826,6 +1877,25 @@
+ 				state.canvas_instance_batches[state.current_batch_index].command_type = c->type;
+ 
+ 				(void)_prepare_canvas_texture(r_index);
++#ifdef ANDROID_ENABLED
++				if (c->type == Item::Command::TYPE_PARTICLES && state.fx_window && state.reduce_spine && !state.transparent_render_target &&
++						c == p_item->commands && !c->next && !p_item->material_owner && !p_item->use_canvas_group && !p_item->canvas_group &&
++						!p_item->copy_back_buffer && !p_item->distance_field && !p_item->repeat_source_item && p_item->repeat_size == Point2()) {
++					Batch &batch = state.canvas_instance_batches[state.current_batch_index];
++					const auto *tex = batch.direct_texture;
++					// ZERO_ALPHA already requires a valid, unlit mix/add program.
++					if (tex && tex->sts2_alpha.fx_sheet && (batch.flags & Sts2ParticleDraw::ZERO_ALPHA) && !batch.clip &&
++							batch.material_data && batch.material_data->shader_data->sts2_particle_flipbook &&
++							batch.filter == RS::CANVAS_ITEM_TEXTURE_FILTER_LINEAR && batch.repeat == RS::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED &&
++							tex->active && !tex->is_proxy && !tex->is_from_native_handle && !tex->render_target && !tex->redraw_if_visible &&
++							tex->canvas_texture->texture_filter == RS::CANVAS_ITEM_TEXTURE_FILTER_DEFAULT &&
++							tex->canvas_texture->texture_repeat == RS::CANVAS_ITEM_TEXTURE_REPEAT_DEFAULT) {
++						batch.fx_pixels = GLES3::ParticlesStorage::get_singleton()->particles_fx_area(
++								static_cast<const Item::CommandParticles *>(c)->particles, batch.material, tex->sts2_alpha.fx_sheet,
++								blend_mode == GLES3::CanvasShaderData::BLEND_MODE_ADD, p_item->final_transform.determinant());
++					}
++				}
++#endif
+ 
+ 				state.instance_data_array[r_index].modulation[0] = base_color.r * modulate.r;
+ 				state.instance_data_array[r_index].modulation[1] = base_color.g * modulate.g;
+@@ -2296,6 +2366,7 @@
+ 	new_batch.instance_count = 0;
+ #ifdef ANDROID_ENABLED
+ 	new_batch.spine_count = 0;
++	new_batch.fx_pixels = 0;
+ 	new_batch.clip_child = nullptr;
+ 	new_batch.card_ripple = nullptr;
+ 	new_batch.specialization &= ~(CanvasShaderGLES3::STS2_BAR | CanvasShaderGLES3::STS2_ICON_MASK);
+@@ -3750,6 +3821,9 @@
+ 	if (data.sts2_contour_vertices) {
+ 		glDeleteBuffers(1, &data.sts2_contour_vertices);
+ 	}
++	if (state.fx_buffer) {
++		memdelete(state.fx_buffer);
++	}
+ #endif
+ 	singleton = nullptr;
+ 	for (uint32_t i = 0; i < polygon_buffers.retired_count; ++i) {
+--- a/drivers/gles3/rasterizer_canvas_gles3.h
++++ b/drivers/gles3/rasterizer_canvas_gles3.h
+@@ -43,6 +43,7 @@
+ 
+ #ifdef ANDROID_ENABLED
+ struct Sts2CanvasInstanceCache;
++struct Sts2FxBuffer;
+ namespace Sts2Spine {
+ struct Stream;
+ }
+@@ -302,6 +303,7 @@
+ 		uint16_t spine_first = 0;
+ 		uint16_t spine_count = 0;
+ 		uint16_t spine_slots = 0;
++		float fx_pixels = 0;
+ 		const Item *clip_child = nullptr;
+ 		const Item *card_ripple = nullptr;
+ #endif
+@@ -375,6 +377,8 @@
+ #ifdef ANDROID_ENABLED
+ 		bool clip_alpha = false;
+ 		bool plain_canvas = false;
++		bool fx_window = false;
++		Sts2FxBuffer *fx_buffer = nullptr;
+ 		const Item *dock_mask = nullptr;
+ #endif
+ 	} state;
+--- a/drivers/gles3/storage/particles_storage.cpp
++++ b/drivers/gles3/storage/particles_storage.cpp
+@@ -37,6 +37,7 @@
+ 
+ #ifdef ANDROID_ENABLED
+ #include "platform/android/sts2_power_saving.h"
++#include "platform/android/sts2_fx_policy.h"
+ #endif
+ 
+ #include "config.h"
+@@ -1016,6 +1017,29 @@
+ 			});
+ }
+ 
++float ParticlesStorage::particles_fx_area(RID p_particles, RID p_canvas_material, uint8_t p_sheet, bool p_add, float p_det) const {
++	const Particles *p = particles_owner.get_or_null(p_particles);
++	if (!p || p->mode != RS::PARTICLES_MODE_2D || !p->use_local_coords || p->inactive || !p->emitting || p->amount < 16 ||
++			p->amount_ratio != 1 || p->one_shot || p->explosiveness || p->trails_enabled || p->has_subemitter ||
++			p->has_collision_cache || p->has_sdf_collision || !p->collisions.is_empty() || p->userdata_count ||
++			p->draw_passes.size() != 1 || p->draw_order != RS::PARTICLES_DRAW_ORDER_INDEX ||
++			p->transform_align != RS::PARTICLES_TRANSFORM_ALIGN_DISABLED || !p->back_instance_buffer) return 0;
++
++	auto *storage = MaterialStorage::get_singleton();
++	const auto *data = static_cast<ParticleProcessMaterialData *>(storage->material_get_data(p->process_material, RS::SHADER_PARTICLES));
++	const auto *shader = data ? data->shader_data : nullptr;
++	if (!shader || !shader->valid || !shader->version.is_valid() || shader->uses_collision || !shader->uniforms.has(SNAME("_motion_flags")) ||
++			!shader->code.begins_with("// NOTE: Shader automatically converted from " GODOT_VERSION_NAME " " GODOT_VERSION_FULL_CONFIG "'s ParticleProcessMaterial.\n\nshader_type particles;\nrender_mode disable_velocity;\n")) return 0;
++	const auto &params = storage->get_material(p->process_material)->params;
++	const auto &canvas = storage->get_material(p_canvas_material)->params;
++	const Variant *lo = params.getptr(SNAME("scale_min")), *hi = params.getptr(SNAME("scale_max"));
++	const Variant *cols = canvas.getptr(SNAME("particles_anim_h_frames")), *rows = canvas.getptr(SNAME("particles_anim_v_frames"));
++	const Variant *loop = canvas.getptr(SNAME("particles_anim_loop"));
++	const Variant *curves = params.getptr(SNAME("_display_curves"));
++	if (!lo || !hi || !cols || !rows || !loop || bool(*loop) || !curves || (int(*curves) & 4) || shader->uniforms.has(SNAME("scale_over_velocity_curve"))) return 0;
++	return Sts2Fx::area(Sts2Fx::Sheet(p_sheet), int(*cols), int(*rows), p_add, p->amount, p->lifetime, float(*lo), float(*hi), p_det);
++}
++
+ bool ParticlesStorage::particles_prepare_canvas_draw(RID p_particles, bool p_compatible, float &r_remainder) {
+ 	Particles *particles = particles_owner.get_or_null(p_particles);
+ 	ERR_FAIL_NULL_V(particles, false);
+--- a/drivers/gles3/storage/particles_storage.h
++++ b/drivers/gles3/storage/particles_storage.h
+@@ -329,6 +329,7 @@
+ 	String warmup_copy_2d() { return particles_shader.copy_shader.warmup_version(particles_shader.copy_shader_version, 0); }
+ 	String copy_cache_key() const { return particles_shader.copy_shader.cache_key(); }
+ 	bool particles_prepare_canvas_draw(RID p_particles, bool p_compatible, float &r_remainder);
++	float particles_fx_area(RID p_particles, RID p_canvas_material, uint8_t p_sheet, bool p_add, float p_det) const;
+ 	GLuint particles_get_velocity_buffer(RID p_particles) const { return particles_owner.get_or_null(p_particles)->canvas_draw.velocity_buffer; }
+ #endif
+ 
+--- a/drivers/gles3/storage/sts2_alpha_geometry.h
++++ b/drivers/gles3/storage/sts2_alpha_geometry.h
+@@ -65,6 +65,7 @@
+ 	// The SDF is not ordinary alpha coverage. Invalidate its fingerprint on
+ 	// the same writes, proxy creation and native access as the bounds.
+ 	bool card_sdf = false;
++	uint8_t fx_sheet = 0;
+ 
+ 	bool active() const { return Bounds::active() || !bands.empty(); }
+ 
+--- /dev/null
++++ b/drivers/gles3/storage/sts2_fx_buffer.h
+@@ -0,0 +1,141 @@
++#pragma once
++
++#include <GLES3/gl3.h>
++#include <cstdint>
++
++// Owned by the canvas renderer. The existing canvas shader keeps the full
++// projection (including the direct-window sign); only raster density changes.
++struct Sts2FxBuffer {
++	GLuint program = 0;
++	GLuint color = 0;
++	GLuint target = 0;
++	GLint destination = 0;
++	int width = 0, height = 0;
++	uint64_t last_frame = 0;
++	bool additive = false;
++
++	void release() {
++		if (target) glDeleteFramebuffers(1, &target);
++		if (color) glDeleteTextures(1, &color);
++		target = color = 0;
++	}
++
++	~Sts2FxBuffer() {
++		release();
++		if (program) glDeleteProgram(program);
++	}
++
++	static GLuint compile(GLenum type, const char *source) {
++		GLuint shader = glCreateShader(type);
++		if (!shader) return 0;
++		glShaderSource(shader, 1, &source, nullptr);
++		glCompileShader(shader);
++		GLint ok = 0;
++		glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
++		if (ok) return shader;
++		glDeleteShader(shader);
++		return 0;
++	}
++
++	bool link() {
++		const GLuint vertex = compile(GL_VERTEX_SHADER, R"(#version 300 es
++out highp vec2 uv;
++void main() {
++	uv = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
++	gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
++})");
++		if (!vertex) return false;
++		const GLuint fragment = compile(GL_FRAGMENT_SHADER, R"(#version 300 es
++in highp vec2 uv;
++uniform mediump sampler2D layer;
++out mediump vec4 result;
++void main() { result = texture(layer, uv); }
++)");
++		if (fragment) program = glCreateProgram();
++		GLint ok = 0;
++		if (program) {
++			glAttachShader(program, vertex);
++			glAttachShader(program, fragment);
++			glLinkProgram(program);
++			glGetProgramiv(program, GL_LINK_STATUS, &ok);
++			glDetachShader(program, vertex);
++			glDetachShader(program, fragment);
++			if (!ok) {
++				glDeleteProgram(program);
++				program = 0;
++			}
++		}
++		glDeleteShader(vertex);
++		if (fragment) glDeleteShader(fragment);
++		return ok;
++	}
++
++	bool allocate() {
++		release();
++		glGenFramebuffers(1, &target);
++		glGenTextures(1, &color);
++		if (!target || !color) {
++			release();
++			return false;
++		}
++		GLint previous;
++		glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
++		glBindTexture(GL_TEXTURE_2D, color);
++		glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, (width + 1) / 2, (height + 1) / 2);
++		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++		glBindTexture(GL_TEXTURE_2D, previous);
++		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target);
++		glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
++		if (glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
++			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, destination);
++			release();
++			return false;
++		}
++		return true;
++	}
++
++	// Only called after the normal opaque canvas mix/add state is established.
++	// Never touch READ_FRAMEBUFFER: the direct-window path may keep a separate one.
++	bool begin(int w, int h, bool add, uint64_t frame) {
++		if (!target && last_frame && frame - last_frame < 120) return false;
++		GLint samples = 0;
++		glGetIntegerv(GL_SAMPLES, &samples);
++		if (samples) return false;
++		last_frame = frame;
++		if (!program && !link()) return false;
++		glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &destination);
++		if (!target || w != width || h != height) {
++			width = w;
++			height = h;
++			if (!allocate()) return false;
++		} else {
++			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target);
++		}
++		glViewport(0, 0, (w + 1) / 2, (h + 1) / 2);
++		constexpr GLfloat clear[4] = {};
++		glClearBufferfv(GL_COLOR, 0, clear);
++		additive = add;
++		if (!add) glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
++		return true;
++	}
++
++	void composite() const {
++		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, destination);
++		glViewport(0, 0, width, height);
++		glBindVertexArray(0);
++		glUseProgram(program);
++		glActiveTexture(GL_TEXTURE0);
++		glBindTexture(GL_TEXTURE_2D, color);
++		// Mix has accumulated premultiplied RGB and coverage. Add contains
++		// the already weighted sum. Preserve the opaque target's alpha in both.
++		const GLenum dst = additive ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA;
++		glBlendFuncSeparate(GL_ONE, dst, GL_ZERO, GL_ONE);
++		glDrawArrays(GL_TRIANGLES, 0, 3);
++		glBlendFuncSeparate(GL_SRC_ALPHA, dst, GL_ZERO, GL_ONE);
++		glBindTexture(GL_TEXTURE_2D, 0);
++		glUseProgram(0);
++	}
++};
+--- a/drivers/gles3/storage/texture_storage.cpp
++++ b/drivers/gles3/storage/texture_storage.cpp
+@@ -1689,6 +1689,11 @@
+ 			} else if (compressed && (real_format == Image::FORMAT_ASTC_4x4 || real_format == Image::FORMAT_ASTC_8x8)) {
+ 				texture->sts2_alpha = Sts2Alpha::measure_astc(read.ptr(), read.size(), w, h, real_format == Image::FORMAT_ASTC_4x4 ? 4 : 8, pixels);
+ 			}
++			// Keep the import tag only for a first, private upload. The normal
++			// coverage invalidations also clear it on a write, proxy or native use.
++			if ((w == 800 || w == 2472 || w == 1236 || w == 250 || w == 252) && p_image->has_meta(SNAME("_sts2_fx_sheet"))) {
++				texture->sts2_alpha.fx_sheet = int(p_image->get_meta(SNAME("_sts2_fx_sheet")));
++			}
+ 		}
+ 	}
+ #endif
+--- /dev/null
++++ b/platform/android/sts2_fx_policy.h
+@@ -0,0 +1,54 @@
++#pragma once
++
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++
++namespace Sts2Fx {
++// Written and consumed only by the render thread, scoped to a mono draw.
++inline uint64_t main_target = 0;
++enum Sheet : uint8_t { NONE, SAND, FOG, CLOUD };
++
++// The verified main pack already indexes both PC and Android imports by
++// digest. No additional pixel scan or decompression at load time.
++inline Sheet identify(int w, int h, const uint8_t *hash) {
++	if (!hash) return NONE;
++	auto matches = [hash](const char *pc, const char *android) {
++		return !std::memcmp(hash, pc, 16) || !std::memcmp(hash, android, 16);
++	};
++	if (w == 800 && h == 200 && matches("\x1e\x60\x67\x57\x8b\x95\x64\xf3\xe4\xde\x43\x7e\x33\x8c\x92\xbe",
++			"\x85\x63\xb2\x58\x90\x4e\xea\x5d\x2c\xd6\xf8\x30\x38\xca\xff\xd0")) return SAND;
++	if (w == 2472 && h == 3316 && matches("\x91\x42\xaf\x8f\x4c\xaa\xd4\xf3\x46\xd1\x66\x35\x3a\xe0\xcf\xe7",
++			"\x9e\x1d\x08\x8f\xc6\xef\x1a\xf0\xc9\x00\xdc\xaa\x4a\x04\x6d\x8e")) return FOG;
++	if ((w == 250 || w == 252) && h == 700 && matches("\x16\xc5\x67\xea\xad\x32\x23\x68\x99\xf9\xd2\x0d\xf1\x29\x6b\x39",
++			"\xb4\x2b\x3a\x73\xe7\x17\x8e\xe5\xba\x00\x83\x64\xda\x43\xfb\xab")) return CLOUD;
++	return NONE;
++}
++
++// Expected raster area of the authored uniform random scale distribution.
++// Use live counts after the compat pack's density adjustment. In particular,
++// the two-particle mist and small spray groups are cheaper left untouched.
++inline float area(Sheet sheet, int columns, int rows, bool add, int count, double lifetime, float lo, float hi, float det) {
++	if (count < 16 || !std::isfinite(det)) return 0;
++	float pixels;
++	if (sheet == SAND && !add && columns == 4 && rows == 1 &&
++			((lifetime == 20 && lo == 0.5f && hi == 1.25f) || (lifetime == 5 && lo == 0.3f && hi == 1) ||
++			(lifetime == 1 && lo == 0.1f && hi == 0.3f))) {
++		pixels = 200 * 200;
++	} else if (sheet == FOG && add && columns == 1 && rows == 3 && lifetime == 120 && lo == 0.3f && hi == 0.4f) {
++		pixels = 2472 * 3316 / 3.f;
++	} else if (sheet == CLOUD && add && columns == 1 && rows == 7 && lifetime == 400 &&
++			((lo == 2 && hi == 2.4f) || (lo == 1.8f && hi == 2))) {
++		pixels = 252 * 100;
++	} else {
++		return 0;
++	}
++	return pixels * std::abs(det) * count * (lo * lo + lo * hi + hi * hi) / 3;
++}
++
++inline bool worthwhile(float pixels, int width, int height) {
++	// A tile resolve, reload and full-screen composite must be amortized.
++	return width >= 640 && height >= 360 && width <= 4096 && height <= 4096 &&
++			((width + 1) / 2) * ((height + 1) / 2) <= 1536 * 1024 && pixels >= 2.5f * width * height;
++}
++} // namespace Sts2Fx
+--- a/scene/resources/compressed_texture.cpp
++++ b/scene/resources/compressed_texture.cpp
+@@ -33,6 +33,7 @@
+ #include "scene/resources/bit_map.h"
+ #ifdef ANDROID_ENABLED
+ #include "core/io/file_access_pack.h"
++#include "platform/android/sts2_fx_policy.h"
+ #include "platform/android/sts2_power_saving.h"
+ #include "platform/android/sts2_spine_atlas.h"
+ #endif
+@@ -150,6 +151,14 @@
+ 	}
+ 
+ #ifdef ANDROID_ENABLED
++	if (Sts2PowerSaving::textures.load(std::memory_order_relaxed) &&
++			((lw == 800 && lh == 200 && p_original_path == "res://images/vfx/monsters/the_insatiable/sand_cloud.png") ||
++			(lw == 2472 && lh == 3316 && p_original_path == "res://images/vfx/fog_sheet_1.png") ||
++			((lw == 250 || lw == 252) && lh == 700 && p_original_path == "res://images/vfx/fog_sheet_2.png")) &&
++			PackedData::gles_input_owner(p_path) == 1 && PackedData::gles_input_owner(p_original_path + ".import") == 1) {
++		const auto sheet = Sts2Fx::identify(lw, lh, PackedData::get_singleton()->get_file_hash(p_path));
++		if (sheet != Sts2Fx::NONE) image->set_meta(SNAME("_sts2_fx_sheet"), int(sheet));
++	}
+ 	// Resize the private import image before upload. Keep the file's logical lw/lh
+ 	// below, so Sprite2D geometry and source rectangles do not change. Never read
+ 	// textures back from the GPU or expand a device-native compressed format.
+--- a/servers/rendering/renderer_viewport.cpp
++++ b/servers/rendering/renderer_viewport.cpp
+@@ -37,6 +37,9 @@
+ #include "renderer_scene_cull.h"
+ #include "rendering_server_globals.h"
+ #include "storage/texture_storage.h"
++#ifdef ANDROID_ENABLED
++#include "platform/android/sts2_fx_policy.h"
++#endif
+ 
+ #ifndef XR_DISABLED
+ #include "servers/xr/xr_interface.h"
+@@ -882,7 +885,15 @@
+ 			RSG::scene->set_debug_draw_mode(vp->debug_draw);
+ 
+ 			// render standard mono camera
++#ifdef ANDROID_ENABLED
++			if (vp->viewport_to_screen == DisplayServer::MAIN_WINDOW_ID && !vp->transparent_bg && !vp->use_xr && vp->view_count == 1) {
++				Sts2Fx::main_target = vp->render_target.get_id();
++			}
++#endif
+ 			_draw_viewport(vp);
++#ifdef ANDROID_ENABLED
++			Sts2Fx::main_target = 0;
++#endif
+ 
+ 			if (vp->viewport_to_screen != DisplayServer::INVALID_WINDOW_ID && (!vp->viewport_render_direct_to_screen || !RSG::rasterizer->is_low_end())) {
+ 				//copy to screen if set as such

@@ -207,6 +207,21 @@ for test in spine-stream card-direct alpha-geometry particle-draw canvas-static;
     "tools/android/native/test-$test.cpp" -lEGL -lGLESv2 -o "$STS2_NATIVE_ROOT/test-$test" || exit 1
   EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 "$STS2_NATIVE_ROOT/test-$test" "$STS2_NATIVE_ROOT/godot/drivers/gles3/shaders" || exit 1
 done
+# 可选：实际图集、卡图和云雾。V115_PROJECT 为本地解包工程，V115_PCK 为合法持有的 PC PCK。
+# Linux 桌面用 EGL/GLES3、libpng、libwebp 和 OpenSSL 3 libcrypto，不随 APK 新增这些库。
+if [[ -n ${V115_PROJECT:-} && -f ${V115_PCK:-} ]]; then
+  g="$STS2_NATIVE_ROOT/godot"
+  for test in direct-window opaque-tiles adaptive-mips fx-buffer particle-contour spine-contour; do
+    case "$test" in
+      direct-window|opaque-tiles) args=("$g/drivers/gles3/shaders");;
+      adaptive-mips|fx-buffer) args=("$V115_PCK");;
+      *) args=("$V115_PROJECT");;
+    esac
+    c++ -std=c++17 -O2 -I"$g" -I"$g/platform/android" -I"$g/drivers/gles3/storage" \
+      "tools/android/native/test-$test.cpp" -lEGL -lGLESv2 -lwebp -lpng -l:libcrypto.so.3 -o "$STS2_NATIVE_ROOT/test-$test" || exit 1
+    EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 "$STS2_NATIVE_ROOT/test-$test" "${args[@]}" || exit 1
+  done
+fi
 python3 tools/debug/test_native_frames.py
 export DOTNET_ROOT="$(dirname "$(realpath "$DOTNET_BIN")")"
 ref=$(sts2_compat_reference_dir_for_flavor original-v0.115.0)

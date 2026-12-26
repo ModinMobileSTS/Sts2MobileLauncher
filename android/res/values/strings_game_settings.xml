@@ -962,7 +962,7 @@
     <string name="fps_unlimited">Unlimited</string>
     <string name="font_scale">Font size</string>
     <string name="power_saving_mode_switch">Power saving mode (experimental)</string>
-    <string name="power_saving_mode_hint">Reduces ambient particles, lighting and some screen effects. Some textures use a lower resolution and may look blurry. The FPS cap stays the same. Takes effect the next time you start the game.</string>
+    <string name="power_saving_mode_hint">Simplifies lighting and particles. Some effects and textures may look softer. Distant scenery can update less often, and backgrounds may pause behind menus. The FPS cap stays the same. Takes effect on the next game launch.</string>
     <string name="shader_compatibility_switch">Shader compatibility</string>
     <string name="shader_compatibility_hint">Use simpler mobile-safe shader variants where available.</string>
     <string name="gles_cache_disable_title">Disable OpenGL shader cache</string>

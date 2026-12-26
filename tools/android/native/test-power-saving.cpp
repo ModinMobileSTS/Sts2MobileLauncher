@@ -7,7 +7,12 @@ int main() {
     using namespace Sts2PowerSaving;
     constexpr auto room = U"res://images/rooms/hive/hive_00.png";
     assert(!reduce_texture(room, 2048, 1024));
+    enable_stock_layers();
+    assert(!stock_layers);
     enable_textures();
+    assert(!stock_layers); // General texture savings also run with mods.
+    enable_stock_layers();
+    assert(stock_layers);
     assert(reduce_texture(room, 2048, 1024));
     assert(reduce_texture(U"res://images/vfx/fog_sheet_1.png", 512, 512));
     assert(reduce_texture(U"res://images/events/room.png", 1024, 256));

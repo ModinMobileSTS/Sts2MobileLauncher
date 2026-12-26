@@ -118,6 +118,9 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/PowerSavingEffects.cs" \
     "STS2AndroidPortCompat/Patches/PowerMapDrawings.cs" \
     "STS2AndroidPortCompat/Patches/PowerCardIntent.cs" \
+    "STS2AndroidPortCompat/Patches/PowerWorldLayers.cs" \
+    "STS2AndroidPortCompat/Patches/PowerCardFaces.cs" \
+    "STS2AndroidPortCompat/Patches/PowerUnderlay.cs" \
     "STS2AndroidPortCompat/Patches/PowerSavingArt.cs" \
     "STS2AndroidPortCompat/Patches/PowerSavingScreens.cs" \
     "STS2AndroidPortCompat/Patches/PowerSavingUi.cs" \

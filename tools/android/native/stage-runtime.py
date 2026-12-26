@@ -139,6 +139,8 @@ def stage(out, mode):
                     'canvas-idle.patch', 'selection-clip.patch', 'dock-mask.patch', 'particle-lifetime.patch',
                     'particle-alpha.patch', 'reduced-coverage.patch', 'card-ripple.patch', 'group-clear.patch'])
     patches.extend(['powervr-cache.patch', 'vulkan-descriptors.patch'])
+    patches.extend(['stock-layers.patch', 'spine-contour.patch', 'particle-contour.patch', 'fx-buffer.patch',
+                    'opaque-tiles.patch', 'direct-window.patch', 'adaptive-mips.patch'])
     check_build(engine, {ENGINE}, [*patches, 'apply-series.sh', 'build-godot.sh', 'PatchGodotSwap.java'])
     root = out.parent
     notices = {
@@ -151,7 +153,8 @@ def stage(out, mode):
         if {f.name for f in spine.glob('*.so')} != {SPINE}:
             raise ValueError('Rebuild the dual Spine extension with tools/android/native/build-spine.sh')
         check_manifest(spine / 'recipe.sha256', HERE, ['build-spine.sh', 'spine-profile.json', 'spine-skinning.patch',
-                                                     'spine-pose.patch', 'spine-empty.patch', 'spine-retain.patch', 'spine-skinning.h'])
+                                                     'spine-pose.patch', 'spine-empty.patch', 'spine-retain.patch',
+                                                     'spine-balance.patch', 'spine-skinning.h'])
         check_manifest(spine / 'SHA256SUMS', spine, [SPINE, 'Spine-Runtimes.txt', 'godot-cpp.txt'])
         notices.update({name: spine / name for name in ('Spine-Runtimes.txt', 'godot-cpp.txt')})
     if has_coreclr:

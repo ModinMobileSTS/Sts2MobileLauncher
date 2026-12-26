@@ -1,0 +1,362 @@
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -51,6 +51,7 @@
+ #include "platform/android/sts2_power_saving.h"
+ #include <GLES3/gl31.h>
+ #include "storage/sts2_canvas_static.h"
++#include "storage/sts2_particle_contour.h"
+ #include "storage/sts2_spine_stream.h"
+ #endif
+ 
+@@ -1892,6 +1893,42 @@
+ 	return (p_indices - subtractor[p_primitive]) / divisor[p_primitive];
+ }
+ 
++#ifdef ANDROID_ENABLED
++// Only positions and UVs differ. Keep a separate VAO with the owning surface
++// so it cannot pin an emitter's instance buffers after leaving the room.
++static GLuint sts2_contour_vao(GLuint &vertices, GLES3::Mesh::Surface &surface) {
++	if (surface.sts2_contour_array) {
++		return surface.sts2_contour_array;
++	}
++	using namespace Sts2ParticleContour;
++	if (!vertices) {
++		glGenBuffers(1, &vertices);
++		if (!vertices) {
++			return 0;
++		}
++		glBindBuffer(GL_ARRAY_BUFFER, vertices);
++		glBufferData(GL_ARRAY_BUFFER, sizeof(strip), strip, GL_STATIC_DRAW);
++		GLint size = 0;
++		glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &size);
++		if (size != GLint(sizeof(strip))) {
++			glDeleteBuffers(1, &vertices);
++			vertices = 0;
++			return 0;
++		}
++	}
++	glGenVertexArrays(1, &surface.sts2_contour_array);
++	if (surface.sts2_contour_array) {
++		glBindVertexArray(surface.sts2_contour_array);
++		glBindBuffer(GL_ARRAY_BUFFER, vertices);
++		glEnableVertexAttribArray(RS::ARRAY_VERTEX);
++		glVertexAttribPointer(RS::ARRAY_VERTEX, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), nullptr);
++		glEnableVertexAttribArray(RS::ARRAY_TEX_UV);
++		glVertexAttribPointer(RS::ARRAY_TEX_UV, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), CAST_INT_TO_UCHAR_PTR(offsetof(Vertex, u)));
++	}
++	return surface.sts2_contour_array;
++}
++#endif
++
+ void RasterizerCanvasGLES3::_render_batch(GLuint &r_quad_array, uint32_t p_index, RenderingMethod::RenderInfo *r_render_info) {
+ 	const Batch &batch = state.canvas_instance_batches[p_index];
+ 	ERR_FAIL_NULL(batch.command);
+@@ -2106,7 +2143,25 @@
+ 				RS::PrimitiveType primitive = mesh_storage->mesh_surface_get_primitive(surface);
+ 				ERR_CONTINUE(primitive < 0 || primitive >= RS::PRIMITIVE_MAX);
+ 
+-				const GLuint index_array_gl = mesh_storage->mesh_surface_get_index_buffer(surface, 0);
++				GLuint contour_array = 0;
++#ifdef ANDROID_ENABLED
++				const GLES3::Texture *sheet = batch.direct_texture;
++				if (batch.command_type == Item::Command::TYPE_PARTICLES && surface->sts2_particle_quad && mesh_data->surface_count == 1 &&
++						state.clip_alpha && state.reduce_spine && (batch.flags & Sts2ParticleDraw::ZERO_ALPHA) &&
++						(batch.specialization & CanvasShaderGLES3::DISABLE_LIGHTING) && batch.material_data &&
++						sheet && sheet->target == GL_TEXTURE_2D && Sts2ParticleContour::sampleable(*sheet,
++								batch.filter == RS::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, batch.repeat == RS::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED) &&
++						sheet->canvas_texture && sheet->canvas_texture->texture_filter == RS::CANVAS_ITEM_TEXTURE_FILTER_DEFAULT &&
++						sheet->canvas_texture->texture_repeat == RS::CANVAS_ITEM_TEXTURE_REPEAT_DEFAULT && batch.material_data->sts2_four_frame_particles()) {
++					contour_array = sts2_contour_vao(data.sts2_contour_vertices, *surface);
++					if (contour_array) {
++						primitive = RS::PRIMITIVE_TRIANGLE_STRIP;
++						static unsigned hits = 0;
++						if (hits < 120 && ++hits == 120) print_line("Canvas GLES: 120 particle contours");
++					}
++				}
++#endif
++				const GLuint index_array_gl = contour_array ? 0 : mesh_storage->mesh_surface_get_index_buffer(surface, 0);
+ 				const bool use_index_buffer = index_array_gl != 0;
+ 				const bool fixed_layout = plain_canvas && (surface->format & RS::ARRAY_FLAG_USE_2D_VERTICES);
+ 				if (fixed_layout) {
+@@ -2125,10 +2180,10 @@
+ 					}
+ 					_bind_instance_attributes(batch, false);
+ 				} else {
+-					GLuint vertex_array_gl = 0;
++					GLuint vertex_array_gl = contour_array;
+ 					if (mesh_instance.is_valid()) {
+ 						mesh_storage->mesh_instance_surface_get_vertex_arrays_and_format(mesh_instance, j, batch.vertex_input_mask, vertex_array_gl);
+-					} else {
++					} else if (!contour_array) {
+ 						mesh_storage->mesh_surface_get_vertex_arrays_and_format(surface, batch.vertex_input_mask, vertex_array_gl);
+ 					}
+ 					glBindVertexArray(vertex_array_gl);
+@@ -2172,7 +2227,7 @@
+ 
+ 				GLenum primitive_gl = prim[int(primitive)];
+ 
+-				uint32_t vertex_count = mesh_storage->mesh_surface_get_vertices_drawn_count(surface);
++				uint32_t vertex_count = contour_array ? 8 : mesh_storage->mesh_surface_get_vertices_drawn_count(surface);
+ 
+ 				if (use_index_buffer) {
+ 					glDrawElementsInstanced(primitive_gl, vertex_count, mesh_storage->mesh_surface_get_index_type(surface), nullptr, instance_count);
+@@ -3691,6 +3746,11 @@
+ }
+ 
+ RasterizerCanvasGLES3::~RasterizerCanvasGLES3() {
++#ifdef ANDROID_ENABLED
++	if (data.sts2_contour_vertices) {
++		glDeleteBuffers(1, &data.sts2_contour_vertices);
++	}
++#endif
+ 	singleton = nullptr;
+ 	for (uint32_t i = 0; i < polygon_buffers.retired_count; ++i) {
+ 		_delete_polygon_buffers(polygon_buffers.retired[i]);
+--- a/drivers/gles3/rasterizer_canvas_gles3.h
++++ b/drivers/gles3/rasterizer_canvas_gles3.h
+@@ -269,6 +269,7 @@
+ 		uint32_t max_instance_buffer_size = 16384 * 128;
+ #ifdef ANDROID_ENABLED
+ 		bool vertex_attrib_binding = false;
++		GLuint sts2_contour_vertices = 0;
+ #endif
+ 	} data;
+ 
+--- a/drivers/gles3/storage/material_storage.cpp
++++ b/drivers/gles3/storage/material_storage.cpp
+@@ -34,6 +34,7 @@
+ #include "core/version.h"
+ #ifdef ANDROID_ENABLED
+ #include "platform/android/sts2_power_saving.h"
++#include "sts2_particle_contour.h"
+ #endif
+ 
+ #include "config.h"
+@@ -2715,6 +2716,13 @@
+ }
+ 
+ #ifdef ANDROID_ENABLED
++bool CanvasMaterialData::sts2_four_frame_particles() const {
++	return shader_data->sts2_particle_flipbook && shader_data->valid && shader_data->version.is_valid() && uniform_buffer &&
++			shader_data->ubo_size == 16 && shader_data->ubo_offsets.size() == 3 && shader_data->ubo_offsets[0] == 0 &&
++			shader_data->ubo_offsets[1] == 4 && shader_data->ubo_offsets[2] == 8 && shader_data->texture_uniforms.is_empty() &&
++			Sts2ParticleContour::four_frames(ubo_data.ptr(), ubo_data.size());
++}
++
+ bool CanvasMaterialData::sts2_identity_tint() const {
+ 	return shader_data->sts2_hsv && Sts2PowerSaving::identity_tint(ubo_data.ptr(), ubo_data.size());
+ }
+--- a/drivers/gles3/storage/material_storage.h
++++ b/drivers/gles3/storage/material_storage.h
+@@ -195,6 +195,7 @@
+ #ifdef ANDROID_ENABLED
+ 	bool sts2_transition_clear() const;
+ 	bool sts2_identity_tint() const;
++	bool sts2_four_frame_particles() const;
+ 	Sts2CardRipple::Draw sts2_prepare_ripple(const float (&p_color)[4]) const;
+ #endif
+ 
+--- a/drivers/gles3/storage/mesh_storage.cpp
++++ b/drivers/gles3/storage/mesh_storage.cpp
+@@ -36,6 +36,7 @@
+ #include "utilities.h"
+ #ifdef ANDROID_ENABLED
+ #include "platform/android/sts2_spine.h"
++#include "sts2_particle_contour.h"
+ #endif
+ 
+ using namespace GLES3;
+@@ -272,6 +273,14 @@
+ 		s->index_buffer_size = new_surface.index_data.size();
+ 
+ #ifdef ANDROID_ENABLED
++		// GPUParticles2D's ordinary full-sheet quad, not a trail, atlas region
++		// or arbitrary draw-pass mesh. The material can change independently.
++		constexpr uint64_t particle_format = RS::ARRAY_FLAG_FORMAT_CURRENT_VERSION | RS::ARRAY_FLAG_USE_2D_VERTICES |
++				RS::ARRAY_FORMAT_VERTEX | RS::ARRAY_FORMAT_TEX_UV | RS::ARRAY_FORMAT_INDEX;
++		s->sts2_particle_quad = s->format == particle_format && s->primitive == RS::PRIMITIVE_TRIANGLES &&
++				!mesh->blend_shape_count && new_surface.lods.is_empty() && s->vertex_count == 4 && s->index_count == 6 &&
++				s->vertex_buffer_size == 32 && s->attribute_buffer_size == 32 && s->index_buffer_size == 12 &&
++				Sts2ParticleContour::stock_quad(new_surface.vertex_data.ptr(), new_surface.attribute_data.ptr(), new_surface.index_data.ptr());
+ 		// Only accept Spine's private xy / RGBA8+UV / u16 triangle layout. Share
+ 		// the existing bounded snapshots, not a second per-frame copy of the mesh.
+ 		constexpr uint64_t slot_format = RS::ARRAY_FLAG_FORMAT_CURRENT_VERSION | RS::ARRAY_FLAG_USE_DYNAMIC_UPDATE |
+@@ -493,6 +502,9 @@
+ 	cached_vertex_bytes -= s.last_2d_vertices.size();
+ 	cached_attribute_bytes -= s.last_2d_attributes.size();
+ #ifdef ANDROID_ENABLED
++	if (s.sts2_contour_array) {
++		glDeleteVertexArrays(1, &s.sts2_contour_array);
++	}
+ 	spine_index_bytes -= s.spine_indices.size();
+ #endif
+ 	if (s.attribute_buffer != 0) {
+@@ -617,6 +629,7 @@
+ 		return;
+ 	}
+ #ifdef ANDROID_ENABLED
++	s.sts2_particle_quad = false;
+ 	if (!s.spine_indices.is_empty()) {
+ 		s.spine_position_dirty = true;
+ 		return;
+@@ -645,6 +658,7 @@
+ 		return;
+ 	}
+ #ifdef ANDROID_ENABLED
++	s.sts2_particle_quad = false;
+ 	if (!s.spine_indices.is_empty()) {
+ 		s.spine_invisible = Sts2Spine::transparent(s.last_2d_attributes.ptr(), s.vertex_count);
+ 		s.spine_attribute_dirty = true;
+@@ -685,6 +699,7 @@
+ 	// Spine replaces the surface when topology changes. An in-place index
+ 	// write means another owner: retire the fast path before the first edit.
+ 	Mesh::Surface &s = *mesh->surfaces[p_surface];
++	s.sts2_particle_quad = false;
+ 	if (!s.spine_indices.is_empty()) {
+ 		s.flush_spine();
+ 		spine_index_bytes -= s.spine_indices.size();
+--- a/drivers/gles3/storage/mesh_storage.h
++++ b/drivers/gles3/storage/mesh_storage.h
+@@ -72,6 +72,8 @@
+ #ifdef ANDROID_ENABLED
+ 		Vector<uint8_t> spine_indices;
+ 		bool spine_invisible = false;
++		bool sts2_particle_quad = false;
++		GLuint sts2_contour_array = 0;
+ 		bool spine_position_dirty = false;
+ 		bool spine_attribute_dirty = false;
+ 		void flush_spine();
+--- /dev/null
++++ b/drivers/gles3/storage/sts2_particle_contour.h
+@@ -0,0 +1,57 @@
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++
++namespace Sts2ParticleContour {
++// Only two audited 800x200 sheets. The first digest is over unpacked RGBA8,
++// the second over ETC2 RGBA8 blocks, never over the import path or container.
++inline bool known(const uint8_t *digest, bool etc2) {
++	static constexpr uint8_t sand[32] = {
++		0xdf, 0xe8, 0x2e, 0x2b, 0xed, 0x48, 0x70, 0xf4, 0x1d, 0x55, 0x38, 0x6d, 0xac, 0x05, 0x6a, 0xc7,
++		0x3a, 0xe9, 0x2f, 0x94, 0xdf, 0x2f, 0x03, 0x1f, 0x19, 0x6b, 0x7a, 0x3d, 0xec, 0x84, 0x20, 0x7d
++	};
++	static constexpr uint8_t fire[32] = {
++		0xcb, 0xd7, 0xf2, 0xfc, 0x64, 0x40, 0xab, 0x70, 0xeb, 0x21, 0xa7, 0x93, 0x50, 0xa1, 0x98, 0xbf,
++		0x2c, 0xd2, 0x29, 0xd4, 0x5d, 0xfd, 0xb7, 0xaa, 0x9f, 0x54, 0x25, 0x17, 0x08, 0x7b, 0x2d, 0x42
++	};
++	return memcmp(digest, etc2 ? fire : sand, sizeof(sand)) == 0;
++}
++
++inline bool stock_quad(const void *xy, const void *uv, const void *indices) {
++	static constexpr float positions[] = { -400, -100, 400, -100, 400, 100, -400, 100 };
++	static constexpr float coords[] = { 0, 0, 1, 0, 1, 1, 0, 1 };
++	static constexpr uint16_t order[] = { 0, 1, 2, 0, 2, 3 };
++	return !memcmp(xy, positions, sizeof(positions)) && !memcmp(uv, coords, sizeof(coords)) && !memcmp(indices, order, sizeof(order));
++}
++
++// Called after resolving the actual diffuse texture. Updates, proxy aliasing,
++// native access and render-target takeover clear the upload proof permanently.
++template <class Texture>
++inline bool sampleable(const Texture &sheet, bool linear, bool clamp) {
++	return sheet.sts2_particle_shape && sheet.active && !sheet.redraw_if_visible && !sheet.is_proxy &&
++			!sheet.is_render_target && !sheet.render_target && !sheet.is_from_native_handle &&
++			sheet.width == 800 && sheet.height == 200 && sheet.alloc_width == 800 && sheet.alloc_height == 200 &&
++			sheet.mipmaps == 1 && linear && clamp;
++}
++
++inline bool four_frames(const void *ubo, size_t size) {
++	static constexpr int32_t grid[] = { 4, 1 };
++	return size == 16 && !memcmp(ubo, grid, sizeof(grid));
++}
++
++// Across all four frames, nearest possible nonzero alpha starts at x+y=47
++// texels from any corner (52 for ETC2, treating any nonzero EAC block as
++// solid). Cut at 43.75, retaining bilinear neighbors and a precision margin.
++// Dyadic UVs keep the original affine map exact before interpolation.
++struct Vertex {
++	float x, y, u, v;
++	constexpr Vertex(float p_u, float p_v) : x((p_u - 0.5f) * 800), y((p_v - 0.5f) * 200), u(p_u), v(p_v) {}
++};
++inline constexpr float cut = 7.0f / 32.0f;
++inline constexpr Vertex strip[] = {
++	{ cut, 0 }, { 1 - cut, 0 }, { 0, cut }, { 1, cut },
++	{ 0, 1 - cut }, { 1, 1 - cut }, { cut, 1 }, { 1 - cut, 1 }
++};
++} // namespace Sts2ParticleContour
+--- a/drivers/gles3/storage/texture_storage.cpp
++++ b/drivers/gles3/storage/texture_storage.cpp
+@@ -40,6 +40,7 @@
+ 
+ #ifdef ANDROID_ENABLED
+ #include "core/crypto/crypto_core.h"
++#include "sts2_particle_contour.h"
+ #include "platform/android/sts2_power_saving.h"
+ #define glFramebufferTextureMultiviewOVR GLES3::Config::get_singleton()->eglFramebufferTextureMultiviewOVR
+ #endif
+@@ -962,6 +963,7 @@
+ 	ERR_FAIL_NULL(texture);
+ #ifdef ANDROID_ENABLED
+ 	// A proxy can alias the same GL storage on subsequent writes.
++	texture->sts2_particle_shape = false;
+ 	texture->sts2_alpha = {};
+ 	texture->sts2_spine_bounds.reset();
+ #endif
+@@ -1064,6 +1066,7 @@
+ #ifdef ANDROID_ENABLED
+ 	proxy_to->sts2_alpha = {};
+ 	proxy_to->sts2_spine_bounds.reset();
++	proxy_to->sts2_particle_shape = false;
+ #endif
+ 	*tex = *proxy_to;
+ 
+@@ -1564,6 +1567,7 @@
+ 	ERR_FAIL_NULL_V(texture, 0);
+ #ifdef ANDROID_ENABLED
+ 	// Once a native consumer can write the texture, its alpha is unknown.
++	texture->sts2_particle_shape = false;
+ 	texture->sts2_alpha = {};
+ 	texture->sts2_spine_bounds.reset();
+ #endif
+@@ -1647,6 +1651,7 @@
+ 	// Drop stale bounds on updates; never rescan a streaming image each frame.
+ 	if (texture->target == GL_TEXTURE_2D) {
+ 		if (texture->stored_cube_sides) {
++			texture->sts2_particle_shape = false;
+ 			texture->sts2_alpha = {};
+ 			texture->sts2_spine_bounds.reset();
+ 		} else if (Sts2PowerSaving::textures.load(std::memory_order_relaxed) && !texture->is_proxy && !texture->is_from_native_handle &&
+@@ -1659,6 +1664,13 @@
+ 					texture->sts2_spine_bounds = Sts2Spine::Contour::measure(read.ptr(), read.size(), w, h, side);
+ 				}
+ 			}
++			if (w == 800 && h == 200 && mipmaps == 1 &&
++					((!compressed && real_format == Image::FORMAT_RGBA8 && read.size() == 640000) ||
++							(compressed && real_format == Image::FORMAT_ETC2_RGBA8 && read.size() == 160000))) {
++				uint8_t digest[32];
++				texture->sts2_particle_shape = CryptoCore::sha256(read.ptr(), read.size(), digest) == OK &&
++						Sts2ParticleContour::known(digest, compressed);
++			}
+ 			// Only imports close to the cutoff may need a pre-shrink size.
+ 			const int pixels = w >= h && w >= 512 && w * h < 1024 * 1024 ? int(p_image->get_meta(SNAME("_sts2_large_art_pixels"), 0)) : 0;
+ 			if (!compressed && real_format == Image::FORMAT_RGBA8) {
+@@ -2392,6 +2404,7 @@
+ 
+ #ifdef ANDROID_ENABLED
+ 		// Includes an image taken over as a viewport override, even after detach.
++		texture->sts2_particle_shape = false;
+ 		texture->sts2_alpha = {};
+ 		texture->sts2_spine_bounds.reset();
+ #endif
+--- a/drivers/gles3/storage/texture_storage.h
++++ b/drivers/gles3/storage/texture_storage.h
+@@ -169,6 +169,7 @@
+ #ifdef ANDROID_ENABLED
+ 	Sts2Alpha::Coverage sts2_alpha;
+ 	std::shared_ptr<Sts2Spine::Contour> sts2_spine_bounds;
++	bool sts2_particle_shape = false;
+ #endif
+ 	Image::Format format = Image::FORMAT_R8;
+ 	Image::Format real_format = Image::FORMAT_R8;

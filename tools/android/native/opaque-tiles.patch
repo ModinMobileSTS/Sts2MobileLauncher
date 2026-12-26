@@ -1,0 +1,529 @@
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -449,6 +449,8 @@
+ 	const bool direct_clips = state.clip_alpha && !p_light_list && !p_directional_light_list &&
+ 			p_modulate == Color(1, 1, 1, 1) && !target->direct_to_screen && !target->is_transparent &&
+ 			!target->hdr && !target->overridden.is_overridden && target->view_count == 1;
++	state.sts2_opaque_size = direct_clips && !p_canvas_transform[0].y && !p_canvas_transform[1].x ? target->size : Size2i();
++	state.sts2_opaque_canvas = p_canvas_transform;
+ #endif
+ 	bool skip_item = false;
+ 
+@@ -824,6 +826,48 @@
+ 	bool fx_active = false;
+ #endif
+ 
++#ifdef ANDROID_ENABLED
++	// Work on the final recorded rows, not scene-tree bounds. Canvas groups and
++	// backbuffer copies split passes. A rollover's earlier rows are no longer
++	// resident on the CPU, so leave those batches entirely alone.
++	Sts2Opaque::Sweep sweep;
++	if (state.reduce_spine && !p_to_backbuffer && state.sts2_opaque_size.x && index > 1 && state.current_batch_index) {
++		const auto &canvas = state.sts2_opaque_canvas;
++		const Sts2Opaque::View view = { state.sts2_opaque_size.x, state.sts2_opaque_size.y,
++				float(canvas[0].x), float(canvas[1].y), float(canvas[2].x), float(canvas[2].y) };
++		for (uint32_t k = state.current_batch_index + 1; k && !sweep.full();) {
++			const Batch &b = state.canvas_instance_batches[--k];
++			if (b.instance_buffer_index != state.current_instance_buffer_index) {
++				break;
++			}
++			const auto *t = b.direct_texture;
++			if (!b.sts2_single_rect || !b.instance_count || b.clip || b.clip_child || b.material.is_valid() || b.material_data ||
++					b.command_type != Item::Command::TYPE_RECT || b.blend_mode != GLES3::CanvasShaderData::BLEND_MODE_MIX ||
++					b.specialization != (CanvasShaderGLES3::DISABLE_LIGHTING | CanvasShaderGLES3::STS2_PLAIN_RECT) ||
++					b.repeat != RS::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED ||
++					(b.filter != RS::CANVAS_ITEM_TEXTURE_FILTER_LINEAR && b.filter != RS::CANVAS_ITEM_TEXTURE_FILTER_NEAREST) ||
++					(b.tex.is_valid() && (!t || !t->active || !t->tex_id || t->target != GL_TEXTURE_2D || t->redraw_if_visible ||
++						t->is_proxy || t->is_from_native_handle || t->render_target || t->is_render_target || !t->canvas_texture ||
++						t->canvas_texture->texture_filter != RS::CANVAS_ITEM_TEXTURE_FILTER_DEFAULT ||
++						t->canvas_texture->texture_repeat != RS::CANVAS_ITEM_TEXTURE_REPEAT_DEFAULT))) {
++				sweep.barrier();
++				continue;
++			}
++			// ColorRect samples the renderer's white texture. An adaptive chain
++			// may still be a victim, but its base-level proof is no longer valid.
++			static constexpr Sts2Opaque::Tiles white = { { { 0, 0, Sts2Opaque::GRID, Sts2Opaque::GRID } }, 1 };
++			const Sts2Opaque::Tiles *tiles = t ? (t->mipmaps == 1 ? &t->sts2_opaque : nullptr) : &white;
++#ifdef STS2_CANVAS_MINIFY
++			if (b.sts2_minify) {
++				tiles = nullptr;
++			}
++#endif
++			sweep.record(k, view, state.instance_data_array + (b.start - state.last_item_index), b.instance_count,
++					tiles, t ? t->alloc_width : 1, t ? t->alloc_height : 1);
++		}
++	}
++#endif
++
+ 	for (uint32_t i = 0; i <= state.current_batch_index; i++) {
+ 		// Skipping when there is no instances.
+ 		if (state.canvas_instance_batches[i].instance_count == 0) {
+@@ -831,6 +875,14 @@
+ 		}
+ 
+ 		const Batch &batch = state.canvas_instance_batches[i];
++#ifdef ANDROID_ENABLED
++		const auto *cut = sweep.take(i);
++		if (cut && cut->hidden()) {
++			static unsigned skipped = 0;
++			if (skipped < 120 && ++skipped == 120) print_line("Canvas GLES: 120 opaque-covered rectangles");
++			continue;
++		}
++#endif
+ 		if (current_clip != batch.clip) {
+ 			if (batch.clip) {
+ 				if (!current_clip) {
+@@ -1005,6 +1057,19 @@
+ 		}
+ 
+ #ifdef ANDROID_ENABLED
++		if (cut) {
++			// Scissor the original triangles: unchanged sparse bands, derivatives,
++			// nearest ties, atlas sampling, instance ordering and VBO cache keys.
++			glEnable(GL_SCISSOR_TEST);
++			cut->draw([&](int x, int y, int w, int h) {
++				glScissor(x, y, w, h);
++				_render_batch(quad_array, i, r_render_info);
++			});
++			glDisable(GL_SCISSOR_TEST);
++			static unsigned cropped = 0;
++			if (cropped < 120 && ++cropped == 120) print_line("Canvas GLES: 120 opaque-tile crops");
++			continue;
++		}
+ 		// Only an isolated draw without an inherited clip may borrow scissor.
+ 		// A sibling sharing even this exact material keeps its original batch.
+ 		if (batch.card_ripple && batch.instance_count == 1 && !batch.clip) {
+@@ -1428,6 +1493,12 @@
+ 				const Size2 texpixel_size = _prepare_canvas_texture(r_index);
+ 
+ #ifdef ANDROID_ENABLED
++				Batch &candidate = state.canvas_instance_batches[state.current_batch_index];
++				candidate.sts2_single_rect = state.plain_canvas && !candidate.instance_count && !c->next && c == p_item->commands &&
++						!(rect->flags & ~(CANVAS_RECT_REGION | CANVAS_RECT_FLIP_H | CANVAS_RECT_FLIP_V)) &&
++						!p_item->material_owner && p_item->material.is_null() && !p_item->canvas_group && !p_item->use_canvas_group &&
++						!p_item->copy_back_buffer && !p_item->distance_field && !p_item->skeleton.is_valid() &&
++						!p_item->repeat_source_item && p_item->repeat_size == Point2() && !p_item->final_clip_owner;
+ 				// Only replay after the live clip, blend, texture and sampler have
+ 				// been prepared. Never omit a command that could break the batch.
+ 				if (state.static_instances && c == p_item->commands && c->next && c->next->next && lights_disabled &&
+@@ -2369,6 +2440,7 @@
+ 	new_batch.fx_pixels = 0;
+ 	new_batch.clip_child = nullptr;
+ 	new_batch.card_ripple = nullptr;
++	new_batch.sts2_single_rect = false;
+ 	new_batch.specialization &= ~(CanvasShaderGLES3::STS2_BAR | CanvasShaderGLES3::STS2_ICON_MASK);
+ #endif
+ 	new_batch.start = state.canvas_instance_batches[state.current_batch_index].start + state.canvas_instance_batches[state.current_batch_index].instance_count;
+--- a/drivers/gles3/rasterizer_canvas_gles3.h
++++ b/drivers/gles3/rasterizer_canvas_gles3.h
+@@ -306,6 +306,7 @@
+ 		float fx_pixels = 0;
+ 		const Item *clip_child = nullptr;
+ 		const Item *card_ripple = nullptr;
++		bool sts2_single_rect = false;
+ #endif
+ 		uint32_t flags = 0;
+ 		uint32_t specular_shininess = 0;
+@@ -379,6 +380,8 @@
+ 		bool plain_canvas = false;
+ 		bool fx_window = false;
+ 		Sts2FxBuffer *fx_buffer = nullptr;
++		Transform2D sts2_opaque_canvas;
++		Size2i sts2_opaque_size;
+ 		const Item *dock_mask = nullptr;
+ #endif
+ 	} state;
+--- /dev/null
++++ b/drivers/gles3/storage/sts2_opaque_tiles.h
+@@ -0,0 +1,295 @@
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++
++namespace Sts2Opaque {
++// A tile is a range of level-zero texels. Only the four largest disjoint
++// rectangles survive upload; neither the grid nor a CPU image is retained.
++constexpr int GRID = 32;
++struct Tiles {
++	struct Span {
++		uint8_t x0, y0, x1, y1;
++	};
++	Span spans[4] = {};
++	uint8_t count = 0;
++};
++
++// ASTC LDR: accept only unrestricted UNORM16 constants and endpoint modes
++// whose two alpha endpoints are implicitly 1 in *every* partition. The small
++// weight grids below are legal in both 4x4 and 8x8 footprints. No endpoints,
++// interpolation weights or pixels are decompressed.
++inline bool solid_block(const uint8_t *block) {
++	const unsigned head = block[0] | (block[1] << 8) | (block[2] << 16) | (unsigned(block[3]) << 24);
++	if ((head & 511) == 508) {
++		static constexpr uint8_t full[] = { 252, 253, 255, 255, 255, 255, 255, 255 };
++		return block[14] == 255 && block[15] == 255 && !std::memcmp(block, full, sizeof(full));
++	}
++	const int parts = 1 + ((head >> 11) & 3);
++	const int dual = (head >> 10) & 1;
++	const int rows = 2 + ((head >> 5) & 3);
++	const int cols = (head & 0x10c) == 0x10c ? 2 + ((head >> 7) & 1) : 4;
++	if (!(head & 3) || rows > 4 || (cols == 4 && (head & 0x18c)) || (dual && parts == 4)) {
++		return false;
++	}
++	// Bits per weight in fifteenths (integer, trit and quint sequences).
++	static constexpr int bits[] = { 15, 24, 30, 35, 39, 45, 50, 54, 60, 65, 69, 75 };
++	const int q = 6 * ((head >> 9) & 1) + 2 * (head & 3) + ((head >> 4) & 1) - 2;
++	const int weights = (rows * cols * (1 + dual) * bits[q] + 14) / 15;
++	if (weights < 24 || weights > 96) {
++		return false;
++	}
++	const unsigned cem = (head >> 23) & 63;
++	const int mixed = parts > 1 && (cem & 3) ? 3 * parts - 4 : 0;
++	int values = 0;
++	if (mixed) {
++		// The high endpoint-mode bits are packed just below the weights.
++		const int pos = 128 - weights - mixed;
++		const uint8_t *p = block + pos / 8;
++		const unsigned modes = cem | (((p[0] | (p[1] << 8)) >> (pos % 8)) << 6);
++		for (int i = 0; i < parts; ++i) {
++			const unsigned cls = (cem & 3) - 1 + ((modes >> (2 + i)) & 1);
++			const unsigned mode = 4 * cls + ((modes >> (2 + parts + 2 * i)) & 3);
++			if (!((1u << mode) & 0x343)) { // L, L-delta, RGB-scale, RGB, RGB-delta.
++				return false;
++			}
++			values += 2 + 2 * cls;
++		}
++	} else {
++		const unsigned mode = parts == 1 ? (head >> 13) & 15 : cem >> 2;
++		if (!((1u << mode) & 0x343)) {
++			return false;
++		}
++		values = parts * (2 + 2 * (mode >> 2));
++	}
++	// Reject illegal encodings (minimum color quantization is six levels).
++	return values <= 18 && (values * 13 + 4) / 5 + weights + mixed + dual * 2 <= (parts == 1 ? 111 : 99);
++}
++
++inline Tiles measure(const uint8_t *data, int64_t bytes, int w, int h, int side, bool rgb = false) {
++	if (w < 128 || h < 128 || w > 4096 || h > 4096 || w * h < 256 * 256 ||
++			(side != 1 && side != 4 && side != 8)) {
++		return {};
++	}
++	const int width = (w + side - 1) / side, height = (h + side - 1) / side;
++	const int stride = side == 1 ? (rgb ? 3 : 4) : 16;
++	if (!data || bytes < width * height * stride) {
++		return {};
++	}
++	if (rgb) {
++		return { { { 0, 0, GRID, GRID } }, 1 };
++	}
++	uint32_t rows[GRID] = {};
++	for (int j = 0; j < GRID; ++j) {
++		const int bottom = (h * (j + 1) / GRID + side - 1) / side;
++		for (int i = 0; i < GRID; ++i) {
++			const int left = w * i / GRID / side, right = (w * (i + 1) / GRID + side - 1) / side;
++			bool solid = true;
++			for (int y = h * j / GRID / side; y < bottom && solid; ++y) {
++				const uint8_t *p = data + (y * width + left) * stride;
++				for (int x = left; x < right; ++x, p += stride) {
++					if (side == 1 ? p[3] != 255 : !solid_block(p)) {
++						solid = false;
++						break;
++					}
++				}
++			}
++			rows[j] |= uint32_t(solid) << i;
++		}
++	}
++
++	Tiles result;
++	for (auto &span : result.spans) {
++		// Maximal rectangle of a row histogram, then erase its columns.
++		int best = 0, heights[GRID + 1] = {}, stack[GRID + 1];
++		for (int y = 0; y < GRID; ++y) {
++			int n = 0;
++			for (int x = 0; x <= GRID; ++x) {
++				heights[x] = x < GRID && (rows[y] & (1u << x)) ? heights[x] + 1 : 0;
++				while (n && heights[stack[n - 1]] > heights[x]) {
++					const int size = heights[stack[--n]], start = n ? stack[n - 1] + 1 : 0;
++					if ((x - start) * size > best) {
++						best = (x - start) * size;
++						span = { uint8_t(start), uint8_t(y + 1 - size), uint8_t(x), uint8_t(y + 1) };
++					}
++				}
++				stack[n++] = x;
++			}
++		}
++		if (best < 8) {
++			break;
++		}
++		++result.count;
++		const uint32_t mask = (~0u << span.x0) & (~0u >> (GRID - span.x1));
++		for (int y = span.y0; y < span.y1; ++y) {
++			rows[y] &= ~mask;
++		}
++	}
++	return result;
++}
++
++struct View {
++	int width, height;
++	float sx, sy, tx, ty;
++};
++
++struct Box {
++	int l, b, r, t;
++	int area() const { return std::max(r - l, 0) * std::max(t - b, 0); }
++	Box intersect(Box a) const {
++		return { std::max(l, a.l), std::max(b, a.b), std::min(r, a.r), std::min(t, a.t) };
++	}
++};
++
++struct Cut {
++	uint32_t batch;
++	Box visible, hole;
++	bool hidden() const { return visible.area() == hole.area(); }
++
++	template <typename Draw>
++	void draw(Draw submit) const {
++		if (hole.b > visible.b) submit(visible.l, visible.b, visible.r - visible.l, hole.b - visible.b);
++		if (hole.t < visible.t) submit(visible.l, hole.t, visible.r - visible.l, visible.t - hole.t);
++		if (hole.l > visible.l) submit(visible.l, hole.b, hole.l - visible.l, hole.t - hole.b);
++		if (hole.r < visible.r) submit(hole.r, hole.b, visible.r - hole.r, hole.t - hole.b);
++	}
++};
++
++struct Axis {
++	float start, length, uv, extent;
++
++	bool setup(float base, float size, float scale, float offset, float canvas, float shift, float source, float span) {
++		// Bound each summand to exclude cancellation in extreme transforms.
++		const float a = base * scale * canvas, b = offset * canvas;
++		length = size * scale * canvas;
++		if (!(scale > 0 && canvas > 0 && length >= 32 && length <= 16384 &&
++				std::abs(a) <= 16384 && std::abs(b) <= 16384 && std::abs(shift) <= 16384 &&
++				std::abs(base) <= 65536 && size <= 65536 && scale <= 256 && canvas <= 256 &&
++				source >= 0 && source + std::abs(span) <= 1 && std::abs(span) >= 1.0f / 4096)) {
++			return false;
++		}
++		start = a + b + shift;
++		uv = source;
++		extent = std::abs(span);
++		if (span < 0) {
++			start += length;
++			length = -length;
++		}
++		return true;
++	}
++
++	// Single-sample pixel centers. Round out for victims, in for occluders;
++	// leave a quarter pixel for highp vertex math and subpixel rasterization.
++	void pixels(int &lo, int &hi, float u0, float u1, float guard) const {
++		float a = start + length * u0, b = start + length * u1;
++		if (length < 0) std::swap(a, b);
++		lo = int(std::ceil(a - 0.5f + guard));
++		hi = int(std::floor(b - 0.5f - guard)) + 1;
++	}
++
++	void cover(int &lo, int &hi, int first, int end, int size) const {
++		// Only real image edges benefit from clamp-to-edge. Inset every
++		// interior edge by two uploaded texels before clipping to the UVs.
++		const float a = first ? float(first * size / GRID + 2) / size : 0;
++		const float b = end == GRID ? 1 : float(end * size / GRID - 2) / size;
++		pixels(lo, hi, std::clamp((a - uv) / extent, 0.f, 1.f), std::clamp((b - uv) / extent, 0.f, 1.f), 0.25f);
++	}
++};
++
++// Per-pass stack storage. Keep only a handful of proven screen rectangles,
++// and remove at most one hole per batch to bound the extra draw calls.
++class Sweep {
++	static constexpr int MIN_AREA = 128 * 128;
++	Box covers[8];
++	Cut cuts[32];
++	int covered = 0, used = 0;
++
++	void insert(Box box) {
++		if (box.area() < MIN_AREA) return;
++		for (int i = 0; i < covered; ++i) {
++			Box &a = covers[i];
++			const int overlap = a.intersect(box).area();
++			if (overlap == box.area()) return;
++			if (overlap == a.area()) {
++				a = box;
++				return;
++			}
++			if (a.b == box.b && a.t == box.t && a.r >= box.l && a.l <= box.r) {
++				a.l = std::min(a.l, box.l);
++				a.r = std::max(a.r, box.r);
++				return;
++			}
++			if (a.l == box.l && a.r == box.r && a.t >= box.b && a.b <= box.t) {
++				a.b = std::min(a.b, box.b);
++				a.t = std::max(a.t, box.t);
++				return;
++			}
++		}
++		if (covered < 8) covers[covered++] = box;
++	}
++
++public:
++	void barrier() { covered = 0; }
++	bool full() const { return used == 32; }
++	const Cut *take(uint32_t batch) { return used && cuts[used - 1].batch == batch ? &cuts[--used] : nullptr; }
++
++	template <typename Instance>
++	void record(uint32_t batch, const View &v, const Instance *rows, uint32_t count, const Tiles *tiles, int w, int h) {
++		const auto &r = *rows;
++		if ((!covered && (!tiles || !tiles->count)) || full()) return;
++		Axis x, y;
++		if (r.world[1] || r.world[2] ||
++				!x.setup(r.dst_rect[0], r.dst_rect[2], r.world[0], r.world[4], v.sx, v.tx, r.src_rect[0], r.src_rect[2]) ||
++				!y.setup(r.dst_rect[1], r.dst_rect[3], r.world[3], r.world[5], v.sy, v.ty, r.src_rect[1], r.src_rect[3])) {
++			return;
++		}
++		const Box screen = { 0, 0, v.width, v.height };
++		Box visible;
++		x.pixels(visible.l, visible.r, 0, 1, -0.25f);
++		y.pixels(visible.b, visible.t, 0, 1, -0.25f);
++		visible = visible.intersect(screen);
++		if (visible.area() < MIN_AREA) return;
++		int best = 0;
++		Box hole = {};
++		for (int i = 0; i < covered; ++i) {
++			const Box cut = covers[i].intersect(visible);
++			if (cut.area() == visible.area()) {
++				cuts[used++] = { batch, visible, cut };
++				return;
++			}
++			if (cut.area() < MIN_AREA || cut.area() <= best) continue;
++			int saved = cut.area();
++			if (r.msdf[3] > 0) {
++				// A sparse background already avoids transparent margins. Charge
++				// only pixels actually reached by its original band instances.
++				saved = 0;
++				for (uint32_t j = 0; j < count; ++j) {
++					const auto &s = rows[j].msdf;
++					Box piece;
++					x.pixels(piece.l, piece.r, s[0], s[2], 0.25f);
++					y.pixels(piece.b, piece.t, s[1], s[3], 0.25f);
++					saved += piece.intersect(cut).area();
++				}
++			}
++			if (saved >= MIN_AREA && saved > best) {
++				best = saved;
++				hole = cut;
++			}
++		}
++		if (best) cuts[used++] = { batch, visible, hole };
++		// The single recorded quad may have expanded into sparse bands.
++		// Those preserve every nonzero texel (including all opaque spans)
++		// and the original mapping. A bounds trim updates both src and dst.
++		if (!tiles || r.modulation[3] != 1.f) return;
++		for (int i = 0; i < tiles->count; ++i) {
++			const auto &s = tiles->spans[i];
++			Box box;
++			x.cover(box.l, box.r, s.x0, s.x1, w);
++			y.cover(box.b, box.t, s.y0, s.y1, h);
++			insert(box.intersect(screen));
++		}
++	}
++};
++} // namespace Sts2Opaque
+--- a/drivers/gles3/storage/texture_storage.cpp
++++ b/drivers/gles3/storage/texture_storage.cpp
+@@ -963,9 +963,7 @@
+ 	ERR_FAIL_NULL(texture);
+ #ifdef ANDROID_ENABLED
+ 	// A proxy can alias the same GL storage on subsequent writes.
+-	texture->sts2_particle_shape = false;
+-	texture->sts2_alpha = {};
+-	texture->sts2_spine_bounds.reset();
++	texture->invalidate_canvas_coverage();
+ #endif
+ 	Texture proxy_tex;
+ 	proxy_tex.copy_from(*texture);
+@@ -1064,9 +1062,7 @@
+ 	}
+ 
+ #ifdef ANDROID_ENABLED
+-	proxy_to->sts2_alpha = {};
+-	proxy_to->sts2_spine_bounds.reset();
+-	proxy_to->sts2_particle_shape = false;
++	proxy_to->invalidate_canvas_coverage();
+ #endif
+ 	*tex = *proxy_to;
+ 
+@@ -1567,9 +1563,7 @@
+ 	ERR_FAIL_NULL_V(texture, 0);
+ #ifdef ANDROID_ENABLED
+ 	// Once a native consumer can write the texture, its alpha is unknown.
+-	texture->sts2_particle_shape = false;
+-	texture->sts2_alpha = {};
+-	texture->sts2_spine_bounds.reset();
++	texture->invalidate_canvas_coverage();
+ #endif
+ 
+ 	return texture->tex_id;
+@@ -1651,9 +1645,7 @@
+ 	// Drop stale bounds on updates; never rescan a streaming image each frame.
+ 	if (texture->target == GL_TEXTURE_2D) {
+ 		if (texture->stored_cube_sides) {
+-			texture->sts2_particle_shape = false;
+-			texture->sts2_alpha = {};
+-			texture->sts2_spine_bounds.reset();
++			texture->invalidate_canvas_coverage();
+ 		} else if (Sts2PowerSaving::textures.load(std::memory_order_relaxed) && !texture->is_proxy && !texture->is_from_native_handle &&
+ 				w == texture->alloc_width && h == texture->alloc_height) {
+ 			if (mipmaps == 1 && p_image->has_meta(SNAME("_sts2_spine_page"))) {
+@@ -1671,6 +1663,13 @@
+ 				texture->sts2_particle_shape = CryptoCore::sha256(read.ptr(), read.size(), digest) == OK &&
+ 						Sts2ParticleContour::known(digest, compressed);
+ 			}
++			if (mipmaps == 1 && !texture->sts2_spine_bounds && !texture->sts2_particle_shape) {
++				if (!compressed && (real_format == Image::FORMAT_RGB8 || real_format == Image::FORMAT_RGBA8)) {
++					texture->sts2_opaque = Sts2Opaque::measure(read.ptr(), read.size(), w, h, 1, real_format == Image::FORMAT_RGB8);
++				} else if (compressed && (real_format == Image::FORMAT_ASTC_4x4 || real_format == Image::FORMAT_ASTC_8x8)) {
++					texture->sts2_opaque = Sts2Opaque::measure(read.ptr(), read.size(), w, h, real_format == Image::FORMAT_ASTC_4x4 ? 4 : 8);
++				}
++			}
+ 			// Only imports close to the cutoff may need a pre-shrink size.
+ 			const int pixels = w >= h && w >= 512 && w * h < 1024 * 1024 ? int(p_image->get_meta(SNAME("_sts2_large_art_pixels"), 0)) : 0;
+ 			if (!compressed && real_format == Image::FORMAT_RGBA8) {
+@@ -2409,9 +2408,7 @@
+ 
+ #ifdef ANDROID_ENABLED
+ 		// Includes an image taken over as a viewport override, even after detach.
+-		texture->sts2_particle_shape = false;
+-		texture->sts2_alpha = {};
+-		texture->sts2_spine_bounds.reset();
++		texture->invalidate_canvas_coverage();
+ #endif
+ 		texture->is_render_target = true;
+ 		texture->render_target = rt;
+--- a/drivers/gles3/storage/texture_storage.h
++++ b/drivers/gles3/storage/texture_storage.h
+@@ -46,6 +46,7 @@
+ #ifdef ANDROID_ENABLED
+ #include "sts2_alpha_geometry.h"
+ #include "sts2_spine_contour.h"
++#include "sts2_opaque_tiles.h"
+ #endif
+ 
+ namespace GLES3 {
+@@ -170,6 +171,14 @@
+ 	Sts2Alpha::Coverage sts2_alpha;
+ 	std::shared_ptr<Sts2Spine::Contour> sts2_spine_bounds;
+ 	bool sts2_particle_shape = false;
++	Sts2Opaque::Tiles sts2_opaque;
++
++	void invalidate_canvas_coverage() {
++		sts2_alpha = {};
++		sts2_spine_bounds.reset();
++		sts2_particle_shape = false;
++		sts2_opaque = {};
++	}
+ #endif
+ 	Image::Format format = Image::FORMAT_R8;
+ 	Image::Format real_format = Image::FORMAT_R8;

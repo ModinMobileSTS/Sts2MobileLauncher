@@ -962,7 +962,7 @@
     <string name="fps_unlimited">不限制</string>
     <string name="font_scale">字体大小</string>
     <string name="power_saving_mode_switch">省电模式(实验)</string>
-    <string name="power_saving_mode_hint">减少环境粒子、光效和部分屏幕特效，降低部分材质的分辨率。细节可能变模糊，帧率上限不变。下次启动游戏生效。</string>
+    <string name="power_saving_mode_hint">简化光效和粒子。部分背景和特效可能变模糊，远景更新较慢，打开菜单时背景可能静止。帧率上限不变，下次启动游戏生效。</string>
     <string name="shader_compatibility_switch">着色器兼容</string>
     <string name="shader_compatibility_hint">尽量使用更保守的移动端兼容着色器。</string>
     <string name="gles_cache_disable_title">禁用 OpenGL 着色器缓存</string>

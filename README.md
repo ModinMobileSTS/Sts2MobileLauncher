@@ -32,6 +32,8 @@ Power saving also reduces particle density in waterfalls, sand, mist, combat bur
 
 On supported OpenGL ES builds, power saving skips hidden hand highlights, clips visible highlights without changing their animation, and avoids extra passes for ordinary character selection icons. It also reuses more of the Overgrowth scenery while leaving fog in motion. In the Underdocks, simplified reflections now cover two more boss encounters. Unchanged map drawings and hidden multiplayer card previews no longer need continuous redrawing in recognized unmodded scenes.
 
+With the matching engine and pack, distant water and fog in regular Underdocks fights can update at 24 Hz at three-quarters resolution on OpenGL ES. Dense sand clouds may also look softer. This does not slow down the hand, characters or UI. In single-player, the paused room can appear still behind the map or a menu. Closing the overlay restores the live room. Stationary cards in supported grids can reuse artwork and frames; costs, descriptions and highlights stay live.
+
 Optional [source-built Android engine and runtime](doc/build/building-and-packaging.md#native-perf): [Godot 4.5.1](https://github.com/godotengine/godot/tree/4.5.1-stable), [Swappy](https://github.com/godotengine/godot-swappy) and [Mono 9.0.7](https://github.com/dotnet/runtime/tree/v9.0.7). The GLES build submits the frame before waiting for the FPS cap, batches card cleanup in Godot on v0.115.0, and pairs with Mono to prepare frequently compiled methods during loading. Keep the matching signed template APK to roll back native libraries without deleting data.
 
 On OpenGL ES, the matching local build prepares a shared particle program for treasure gold and related effects in v0.114.0 and v0.115.0. With GLES preparation and learning enabled, it can also prepare previously missed particle and canvas programs on the next launch. This can add startup work; [performance records](doc/build/adb-automation-debugging.md#performance-recording) distinguish compilation from loading a cached program.
@@ -199,6 +201,8 @@ The creation of this project relies heavily on the explorations of the open-sour
   Detects encrypted ZIP entries and reads ZipCrypto and AES data for local imports. It does not change background downloads or signed updates.
 - **[Godot Engine / Godot.NET.Sdk](https://github.com/godotengine/godot)**
   Provides the engine and Android template. The test-only Godot.NET.Sdk 4.5.1 harness also exercises native resource preparation and shader lifecycle behavior using synthetic scenes, without commercial game data or additional APK dependencies.
+- **[libpng](https://www.libpng.org/), [libwebp](https://developers.google.com/speed/webp) and [OpenSSL](https://openssl-library.org/)**
+  The optional desktop graphics regressions use these libraries to check local texture samples. They add no APK dependency.
 - **[Spine Runtimes / spine-godot](https://github.com/EsotericSoftware/spine-runtimes/tree/4.2/spine-godot)**
   Combat animation warmup constructs a fresh native Spine sprite instead of duplicating and stripping its mesh children. The [native regression](doc/runtime/compat-pack-loading-flow.md) uses an independently supplied official extension and synthetic artwork; it adds no APK dependency. Spine's own runtime/editor licensing applies, not MIT.
 - **[.NET / Mono](https://github.com/dotnet/runtime) / [Ekyso StS2-Launcher](https://github.com/Ekyso/StS2-Launcher)**

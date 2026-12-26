@@ -26,6 +26,8 @@ patches+=(text-fallback.patch mod-pack-scope.patch canvas-primitive.patch materi
           frame-work.patch canvas-idle.patch selection-clip.patch dock-mask.patch particle-lifetime.patch
           particle-alpha.patch reduced-coverage.patch card-ripple.patch group-clear.patch)
 patches+=(powervr-cache.patch vulkan-descriptors.patch)
+patches+=(stock-layers.patch spine-contour.patch particle-contour.patch fx-buffer.patch
+          opaque-tiles.patch direct-window.patch adaptive-mips.patch)
 bash "$here/apply-series.sh" "${patches[@]/#/$here/}"
 archive="$root/godot-swappy.zip"
 if [[ ! -f $archive ]]; then

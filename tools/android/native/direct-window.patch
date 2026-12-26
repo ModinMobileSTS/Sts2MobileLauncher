@@ -1,0 +1,709 @@
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -48,6 +48,7 @@
+ #include <iterator>
+ 
+ #ifdef ANDROID_ENABLED
++#include "platform/android/sts2_direct_window.h"
+ #include "platform/android/sts2_power_saving.h"
+ #include <GLES3/gl31.h>
+ #include "storage/sts2_canvas_static.h"
+@@ -374,6 +375,7 @@
+ 		state_buffer.time = state.time;
+ 		state_buffer.use_pixel_snap = p_snap_2d_vertices_to_pixel;
+ #ifdef ANDROID_ENABLED
++		state_buffer.pad1 = ssize.height; // Exact pixel height for window SCREEN_UV.
+ 		// Snapping newly cut vertices changes interpolation. Keep the original
+ 		// geometry for such passes and for multisample or XR targets.
+ 		state.clip_alpha = Sts2PowerSaving::textures.load(std::memory_order_relaxed) &&
+@@ -439,9 +441,7 @@
+ 	Item *ci = p_item_list;
+ 	Item *canvas_group_owner = nullptr;
+ #ifdef ANDROID_ENABLED
+-	const auto *target = texture_storage->get_render_target(p_to_render_target);
+-	// The direct-window projection is allowed too. Don't use clip_alpha:
+-	// its positive-Y requirement is for cutting canvas geometry, not raster size.
++	auto *target = texture_storage->get_render_target(p_to_render_target);
+ 	state.fx_window = Sts2Fx::main_target == p_to_render_target.get_id() && Sts2PowerSaving::stock_layers.load(std::memory_order_relaxed) &&
+ 			!p_light_list && !p_directional_light_list && !p_snap_2d_vertices_to_pixel && !target->is_transparent &&
+ 			!target->hdr && !target->direct_to_screen && !target->overridden.is_overridden && target->view_count == 1 &&
+@@ -479,6 +479,16 @@
+ 			}
+ 			GLES3::CanvasMaterialData *md = last_data;
+ 			if (md && md->shader_data->valid) {
++#ifdef ANDROID_ENABLED
++				if (target->sts2_window_active && md->shader_data->sts2_needs_texture_origin) {
++					// Pending items have not been submitted. Resume on the original
++					// texture with only the already drawn prefix, not the group FBO.
++					if (!target->clear_requested) {
++						Sts2DirectWindow::copy(target->fbo, target->size.y, 0, 0, target->size.x, target->size.y);
++					}
++					target->sts2_window_active = false;
++				}
++#endif
+ 				if (md->shader_data->uses_screen_texture && canvas_group_owner == nullptr) {
+ 					if (!material_screen_texture_cached) {
+ 						backbuffer_copy = true;
+@@ -814,6 +824,11 @@
+ 	state.default_maps_bound = false;
+ 	state.diffuse_unit_active = false;
+ 
++#ifdef ANDROID_ENABLED
++	const auto *window_rt = GLES3::TextureStorage::get_singleton()->get_render_target(p_to_render_target);
++	const int window_height = !p_to_backbuffer && window_rt->sts2_window_active ? window_rt->size.y : 0;
++#endif
++
+ 	// Scoped to this pass: backbuffer copies, groups and viewport changes can
+ 	// all bind other programs, textures and vertex arrays between passes.
+ 	const Batch *last_batch = nullptr;
+@@ -889,7 +904,11 @@
+ 					glEnable(GL_SCISSOR_TEST);
+ 				}
+ 				const Rect2 &rect = batch.clip->final_clip_rect;
++#ifdef ANDROID_ENABLED
++				glScissor(rect.position.x, Sts2DirectWindow::scissor_y(window_height, rect.position.y, rect.size.y), rect.size.x, rect.size.y);
++#else
+ 				glScissor(rect.position.x, rect.position.y, rect.size.x, rect.size.y);
++#endif
+ 			} else {
+ 				glDisable(GL_SCISSOR_TEST);
+ 			}
+@@ -939,7 +958,8 @@
+ 			last_shader_version = shader_version;
+ 		}
+ #ifdef ANDROID_ENABLED
+-		material_storage->shaders.canvas_shader.set_canvas_state(CanvasShaderGLES3::BATCH_FLAGS, batch.flags,
++		const uint32_t flags = batch.flags | (window_height ? Sts2DirectWindow::BATCH_FLAG : 0);
++		material_storage->shaders.canvas_shader.set_canvas_state(CanvasShaderGLES3::BATCH_FLAGS, flags,
+ 				CanvasShaderGLES3::SPECULAR_SHININESS_IN, batch.specular_shininess);
+ #else
+ 		if (shader_changed || batch.flags != last_batch->flags) {
+@@ -1062,7 +1082,7 @@
+ 			// nearest ties, atlas sampling, instance ordering and VBO cache keys.
+ 			glEnable(GL_SCISSOR_TEST);
+ 			cut->draw([&](int x, int y, int w, int h) {
+-				glScissor(x, y, w, h);
++				glScissor(x, Sts2DirectWindow::scissor_y(window_height, y, h), w, h);
+ 				_render_batch(quad_array, i, r_render_info);
+ 			});
+ 			glDisable(GL_SCISSOR_TEST);
+@@ -1081,7 +1101,7 @@
+ 			Sts2CardRipple::Scissor box;
+ 			if (Sts2CardRipple::scissor(center.x, center.y, x.x, x.y, y.x, y.y, box)) {
+ 				glEnable(GL_SCISSOR_TEST);
+-				glScissor(box.x, box.y, box.w, box.h);
++				glScissor(box.x, Sts2DirectWindow::scissor_y(window_height, box.y, box.h), box.w, box.h);
+ 				_render_batch(quad_array, i, r_render_info);
+ 				glDisable(GL_SCISSOR_TEST);
+ 				static unsigned cropped = 0;
+@@ -3106,7 +3126,11 @@
+ 		GLES3::Texture *tex = texture_storage->get_texture(texture_storage->texture_gl_get_default(GLES3::DEFAULT_GL_TEXTURE_WHITE));
+ 		glBindTexture(GL_TEXTURE_2D, tex->tex_id);
+ 	} else {
++#ifdef ANDROID_ENABLED
++		glBindFramebuffer(GL_FRAMEBUFFER, render_target->sts2_window_active ? 0 : render_target->fbo);
++#else
+ 		glBindFramebuffer(GL_FRAMEBUFFER, render_target->fbo);
++#endif
+ 		glActiveTexture(GL_TEXTURE0 + config->max_texture_image_units - 4);
+ 		glBindTexture(GL_TEXTURE_2D, render_target->backbuffer);
+ 		if (render_target->backbuffer != 0) {
+@@ -3822,6 +3846,7 @@
+ 	global_defines += "#define MAX_LIGHTS " + itos(data.max_lights_per_render) + "\n";
+ #ifdef ANDROID_ENABLED
+ 	global_defines += "#define STS2_PARTICLE_DRAW\n";
++	global_defines += "#define STS2_DIRECT_WINDOW\n";
+ #endif
+ 
+ 	GLES3::MaterialStorage::get_singleton()->shaders.canvas_shader.initialize(global_defines, 1);
+--- a/drivers/gles3/rasterizer_gles3.cpp
++++ b/drivers/gles3/rasterizer_gles3.cpp
+@@ -84,6 +84,7 @@
+ 
+ #include "platform_gl.h"
+ #ifdef ANDROID_ENABLED
++#include "platform/android/sts2_direct_window.h"
+ #include "platform/android/sts2_present.h"
+ #endif
+ 
+@@ -390,6 +391,18 @@
+ 
+ 	ERR_FAIL_NULL(rt);
+ 
++#ifdef ANDROID_ENABLED
++	if (Sts2DirectWindow::present(*rt, p_blit.render_target.get_id())) {
++		// Already rendered to EGL. Leave gl_end_frame (including Android's
++		// present handoff) intact; only this final copy is unnecessary.
++		static unsigned direct = 0;
++		if (direct < 120 && ++direct == 120) {
++			print_line("Canvas GLES: 120 direct EGL frames");
++		}
++		return;
++	}
++#endif
++
+ 	// We normally render to the render target upside down, so flip Y when blitting to the screen.
+ 	bool flip_y = true;
+ 	bool linear_to_srgb = false;
+--- a/drivers/gles3/shaders/canvas.glsl
++++ b/drivers/gles3/shaders/canvas.glsl
+@@ -283,6 +283,11 @@
+ 	uv_interp = uv;
+ 
+ 	gl_Position = screen_transform * vec4(vertex, 0.0, 1.0);
++#ifdef STS2_DIRECT_WINDOW
++	if (bool(batch_flags & uint(1 << 14))) {
++		gl_Position.y = -gl_Position.y;
++	}
++#endif
+ 
+ #ifdef USE_POINT_SIZE
+ 	gl_PointSize = point_size;
+@@ -725,6 +730,11 @@
+ 
+ #if defined(SCREEN_UV_USED)
+ 	vec2 screen_uv = gl_FragCoord.xy * screen_pixel_size;
++#ifdef STS2_DIRECT_WINDOW
++	if (bool(batch_flags & uint(1 << 14))) {
++		screen_uv.y = (float(pad1) - gl_FragCoord.y) * screen_pixel_size.y;
++	}
++#endif
+ #else
+ 	vec2 screen_uv = vec2(0.0);
+ #endif
+--- a/drivers/gles3/storage/material_storage.cpp
++++ b/drivers/gles3/storage/material_storage.cpp
+@@ -2617,6 +2617,10 @@
+ 	sts2_character_transition = false;
+ 	sts2_hsv = false;
+ 	sts2_card_ripple = false;
++	// SCREEN_UV is transformed in the template. Raw raster coordinates,
++	// point sprites and signed derivatives need the original GL origin.
++	sts2_needs_texture_origin = code.contains("FRAGCOORD") || code.contains("POINT_COORD") ||
++			code.contains("dFdy") || code.contains("FRONT_FACING");
+ #endif
+ 
+ 	uses_screen_texture = false;
+--- a/drivers/gles3/storage/material_storage.h
++++ b/drivers/gles3/storage/material_storage.h
+@@ -169,6 +169,7 @@
+ 	bool sts2_character_transition = false;
+ 	bool sts2_hsv = false;
+ 	bool sts2_card_ripple = false;
++	bool sts2_needs_texture_origin = false;
+ #endif
+ 	bool uses_screen_texture;
+ 	bool uses_screen_texture_mipmaps;
+--- a/drivers/gles3/storage/texture_storage.cpp
++++ b/drivers/gles3/storage/texture_storage.cpp
+@@ -41,6 +41,7 @@
+ #ifdef ANDROID_ENABLED
+ #include "core/crypto/crypto_core.h"
+ #include "sts2_particle_contour.h"
++#include "platform/android/sts2_direct_window.h"
+ #include "platform/android/sts2_power_saving.h"
+ #define glFramebufferTextureMultiviewOVR GLES3::Config::get_singleton()->eglFramebufferTextureMultiviewOVR
+ #endif
+@@ -2576,6 +2577,10 @@
+ 	}
+ }
+ void TextureStorage::_clear_render_target(RenderTarget *rt) {
++#ifdef ANDROID_ENABLED
++	rt->sts2_window_active = false;
++	rt->sts2_window_dirty = false;
++#endif
+ 	// there is nothing else to clear when DIRECT_TO_SCREEN is used
+ 	if (rt->direct_to_screen) {
+ 		return;
+@@ -2973,6 +2978,9 @@
+ void TextureStorage::render_target_request_clear(RID p_render_target, const Color &p_clear_color) {
+ 	RenderTarget *rt = render_target_owner.get_or_null(p_render_target);
+ 	ERR_FAIL_NULL(rt);
++#ifdef ANDROID_ENABLED
++	rt->sts2_window_dirty = false;
++#endif
+ 	rt->clear_requested = true;
+ 	rt->clear_color = p_clear_color;
+ }
+@@ -3000,7 +3008,11 @@
+ 	if (!rt->clear_requested) {
+ 		return;
+ 	}
++#ifdef ANDROID_ENABLED
++	glBindFramebuffer(GL_FRAMEBUFFER, rt->sts2_window_active ? 0 : rt->fbo);
++#else
+ 	glBindFramebuffer(GL_FRAMEBUFFER, rt->fbo);
++#endif
+ 
+ 	glClearBufferfv(GL_COLOR, 0, rt->clear_color.components);
+ 	rt->clear_requested = false;
+@@ -3371,14 +3383,21 @@
+ 	}
+ 
+ 	glDisable(GL_BLEND);
+-	// Single texture copy for backbuffer.
+-	glBindFramebuffer(GL_FRAMEBUFFER, rt->backbuffer_fbo);
+-	glActiveTexture(GL_TEXTURE0);
+-	glBindTexture(GL_TEXTURE_2D, rt->color);
+-	Rect2 normalized_region = region;
+-	normalized_region.position = normalized_region.position / Size2(rt->size);
+-	normalized_region.size = normalized_region.size / Size2(rt->size);
+-	GLES3::CopyEffects::get_singleton()->copy_to_and_from_rect(normalized_region);
++#ifdef ANDROID_ENABLED
++	if (rt->sts2_window_active) {
++		Sts2DirectWindow::copy(rt->backbuffer_fbo, rt->size.y, region.position.x, region.position.y, region.size.x, region.size.y);
++	} else
++#endif
++	{
++		// Single texture copy for backbuffer.
++		glBindFramebuffer(GL_FRAMEBUFFER, rt->backbuffer_fbo);
++		glActiveTexture(GL_TEXTURE0);
++		glBindTexture(GL_TEXTURE_2D, rt->color);
++		Rect2 normalized_region = region;
++		normalized_region.position = normalized_region.position / Size2(rt->size);
++		normalized_region.size = normalized_region.size / Size2(rt->size);
++		GLES3::CopyEffects::get_singleton()->copy_to_and_from_rect(normalized_region);
++	}
+ 
+ 	if (p_gen_mipmaps) {
+ 		GLES3::CopyEffects::get_singleton()->gaussian_blur(rt->backbuffer, rt->mipmap_count, region, rt->size);
+--- a/drivers/gles3/storage/texture_storage.h
++++ b/drivers/gles3/storage/texture_storage.h
+@@ -386,6 +386,11 @@
+ 
+ 	bool is_transparent = false;
+ 	bool direct_to_screen = false;
++#ifdef ANDROID_ENABLED
++	bool sts2_window_exposed = true;
++	bool sts2_window_active = false;
++	bool sts2_window_dirty = false;
++#endif
+ 
+ 	bool used_in_frame = false;
+ 	RS::ViewportMSAA msaa = RS::VIEWPORT_MSAA_DISABLED;
+--- a/platform/android/java_godot_lib_jni.cpp
++++ b/platform/android/java_godot_lib_jni.cpp
+@@ -42,6 +42,9 @@
+ #include "net_socket_android.h"
+ #include "os_android.h"
+ #include "sts2_swap_work.h"
++#ifdef GLES3_ENABLED
++#include "sts2_direct_window.h"
++#endif
+ #include "core/os/sts2_trace.h"
+ #include <EGL/egl.h>
+ #include <sys/system_properties.h>
+@@ -352,6 +355,9 @@
+ 	DisplayServerAndroid::get_singleton()->process_magnetometer(magnetometer);
+ 	DisplayServerAndroid::get_singleton()->process_gyroscope(gyroscope);
+ 
++#ifdef GLES3_ENABLED
++	Sts2DirectWindow::Step window_step;
++#endif
+ 	bool should_swap_buffers = false;
+ 	if (os_android->main_loop_iterate(&should_swap_buffers)) {
+ 		_terminate(env, false);
+--- /dev/null
++++ b/platform/android/sts2_direct_window.h
+@@ -0,0 +1,129 @@
++#pragma once
++
++#include <EGL/egl.h>
++#include <GLES3/gl3.h>
++#include <cstdint>
++
++namespace Sts2DirectWindow {
++// This is a *draw* flag, never part of cached instance data. The same
++// program can alternate between a group FBO and the window in one canvas.
++constexpr uint32_t BATCH_FLAG = 1u << 14;
++
++inline int scissor_y(int height, int y, int h) {
++	return height ? height - y - h : y;
++}
++
++// The Java GLThread swaps after GodotLib.step returns. Never read a window
++// back buffer across that boundary, even if the EGLSurface handle is reused.
++struct Step {
++	static inline thread_local Step *current = nullptr;
++	uint64_t candidate = 0;
++	uint64_t pending = 0;
++	EGLSurface surface = EGL_NO_SURFACE;
++	EGLContext context = EGL_NO_CONTEXT;
++
++	Step() { current = this; }
++	~Step() { current = nullptr; }
++};
++
++template <typename Viewport>
++inline bool eligible(const Viewport &vp, bool enabled, int main_window, int clear_always, int no_msaa) {
++	return enabled && vp.viewport_to_screen == main_window && vp.parent.is_null() && !vp.use_xr &&
++			!vp.viewport_render_direct_to_screen && !vp.transparent_bg && !vp.use_hdr_2d && vp.view_count == 1 &&
++			vp.clear_mode == clear_always && vp.msaa_2d == no_msaa && vp.msaa_3d == no_msaa && vp.scaling_3d_scale == 1.0f &&
++			vp.viewport_to_screen_rect.position.x == 0 && vp.viewport_to_screen_rect.position.y == 0 &&
++			vp.viewport_to_screen_rect.size.x == vp.size.x && vp.viewport_to_screen_rect.size.y == vp.size.y;
++}
++
++inline bool current_size(EGLSurface surface, int width, int height) {
++	const EGLDisplay display = eglGetCurrentDisplay();
++	EGLint w, h;
++	return display != EGL_NO_DISPLAY && surface != EGL_NO_SURFACE && surface == eglGetCurrentSurface(EGL_READ) &&
++			eglQuerySurface(display, surface, EGL_WIDTH, &w) && eglQuerySurface(display, surface, EGL_HEIGHT, &h) &&
++			w == width && h == height;
++}
++
++// Check the actual default framebuffer, not the requested EGLConfig. Android
++// may override samples, and the compositor can resize before Window catches up.
++inline bool begin(Step &step, int width, int height) {
++	step.pending = 0;
++	step.context = eglGetCurrentContext();
++	step.surface = eglGetCurrentSurface(EGL_DRAW);
++	if (step.context == EGL_NO_CONTEXT || !current_size(step.surface, width, height)) {
++		return false;
++	}
++	GLint old_read, old_draw;
++	glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &old_read);
++	glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &old_draw);
++	glBindFramebuffer(GL_FRAMEBUFFER, 0);
++	GLint samples, red, green, blue, encoding, read_buffer, draw_buffer;
++	glGetIntegerv(GL_SAMPLE_BUFFERS, &samples);
++	glGetIntegerv(GL_RED_BITS, &red);
++	glGetIntegerv(GL_GREEN_BITS, &green);
++	glGetIntegerv(GL_BLUE_BITS, &blue);
++	glGetIntegerv(GL_READ_BUFFER, &read_buffer);
++	glGetIntegerv(GL_DRAW_BUFFER0, &draw_buffer);
++	glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_BACK, GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING, &encoding);
++	if (!samples && red >= 8 && green >= 8 && blue >= 8 && encoding == GL_LINEAR && read_buffer == GL_BACK &&
++			draw_buffer == GL_BACK && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
++		return true;
++	}
++	glBindFramebuffer(GL_READ_FRAMEBUFFER, old_read);
++	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, old_draw);
++	return false;
++}
++
++template <typename Target>
++inline bool present(Target &rt, uint64_t id) {
++	if (!rt.sts2_window_active) {
++		return false;
++	}
++	rt.sts2_window_active = false;
++	rt.sts2_window_dirty = true;
++	Step::current->pending = id;
++	glBindFramebuffer(GL_FRAMEBUFFER, 0);
++	return true;
++}
++
++// Rects and every texture (including the group backbuffer) remain in Godot
++// orientation. Only the window has a bottom-left origin. No CPU readback.
++inline void copy(GLuint dst, int height, int x, int y, int w, int h) {
++	glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
++	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dst);
++	glBlitFramebuffer(x, height - y, x + w, height - y - h, x, y, x + w, y + h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
++	glBindFramebuffer(GL_READ_FRAMEBUFFER, dst);
++}
++
++inline bool snapshot(uint64_t id, GLuint dst, int width, int height) {
++	Step *step = Step::current;
++	if (!step || step->pending != id || step->context != eglGetCurrentContext() ||
++			step->surface != eglGetCurrentSurface(EGL_DRAW) || !current_size(step->surface, width, height)) {
++		return false;
++	}
++	GLint old_read, old_draw;
++	glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &old_read);
++	glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &old_draw);
++	const bool clipped = glIsEnabled(GL_SCISSOR_TEST);
++	if (clipped) glDisable(GL_SCISSOR_TEST);
++	copy(dst, height, 0, 0, width, height);
++	if (clipped) glEnable(GL_SCISSOR_TEST);
++	glBindFramebuffer(GL_READ_FRAMEBUFFER, old_read);
++	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, old_draw);
++	step->pending = 0;
++	return true;
++}
++
++// An exported RID (even a scene-local proxy) can outlive its caller. Never
++// replace it or resume direct drawing based on last frame's usage bit.
++template <typename Target, typename Repaint>
++inline void expose(Target &rt, uint64_t id, Repaint repaint) {
++	rt.sts2_window_exposed = true;
++	if (!rt.sts2_window_dirty || eglGetCurrentContext() == EGL_NO_CONTEXT) {
++		return;
++	}
++	rt.sts2_window_dirty = false;
++	if (!snapshot(id, rt.fbo, rt.size.x, rt.size.y)) {
++		repaint();
++	}
++}
++} // namespace Sts2DirectWindow
+--- a/scene/main/viewport.cpp
++++ b/scene/main/viewport.cpp
+@@ -49,6 +49,10 @@
+ #include "scene/resources/world_2d.h"
+ #include "servers/audio_server.h"
+ #include "servers/rendering/rendering_server_globals.h"
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++#include "servers/rendering/renderer_compositor.h"
++#include "servers/rendering/renderer_viewport.h"
++#endif
+ 
+ #ifndef _3D_DISABLED
+ #include "scene/3d/audio_listener_3d.h"
+@@ -201,6 +205,11 @@
+ 	vp->viewport_textures.insert(this);
+ 
+ 	ERR_FAIL_NULL(RenderingServer::get_singleton());
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++	if (!vp->is_sub_viewport()) {
++		RS::get_singleton()->viewport_get_texture(vp->get_viewport_rid());
++	}
++#endif
+ 	if (proxy_ph.is_valid()) {
+ 		RS::get_singleton()->texture_proxy_update(proxy, vp->texture_rid);
+ 		RS::get_singleton()->free(proxy_ph);
+@@ -1381,6 +1390,11 @@
+ 
+ Ref<ViewportTexture> Viewport::get_texture() const {
+ 	ERR_READ_THREAD_GUARD_V(Ref<ViewportTexture>());
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++	if (!is_sub_viewport()) {
++		RS::get_singleton()->viewport_get_texture(viewport);
++	}
++#endif
+ 	return default_texture;
+ }
+ 
+@@ -5336,7 +5350,15 @@
+ 	world_2d->register_viewport(this);
+ 
+ 	viewport = RenderingServer::get_singleton()->viewport_create();
+-	texture_rid = RenderingServer::get_singleton()->viewport_get_texture(viewport);
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++	// Preparing the scene's own default proxy is not a texture consumer.
++	if (!RSG::threaded && Thread::is_main_thread() && RS::get_singleton()->is_on_render_thread() && RSG::rasterizer->is_opengl()) {
++		texture_rid = RSG::viewport->sts2_initial_texture(viewport);
++	} else
++#endif
++	{
++		texture_rid = RenderingServer::get_singleton()->viewport_get_texture(viewport);
++	}
+ 
+ 	default_texture.instantiate();
+ 	default_texture->vp = this;
+--- a/servers/rendering/renderer_viewport.cpp
++++ b/servers/rendering/renderer_viewport.cpp
+@@ -41,6 +41,12 @@
+ #include "platform/android/sts2_fx_policy.h"
+ #endif
+ 
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++#include "drivers/gles3/storage/texture_storage.h"
++#include "platform/android/sts2_direct_window.h"
++#include "platform/android/sts2_power_saving.h"
++#endif
++
+ #ifndef XR_DISABLED
+ #include "servers/xr/xr_interface.h"
+ #endif // XR_DISABLED
+@@ -321,8 +327,8 @@
+ #endif // _3D_DISABLED
+ }
+ 
+-void RendererViewport::_draw_viewport(Viewport *p_viewport) {
+-	if (p_viewport->measure_render_time) {
++void RendererViewport::_draw_viewport(Viewport *p_viewport, bool p_canvas_snapshot) {
++	if (!p_canvas_snapshot && p_viewport->measure_render_time) {
+ 		String rt_id = "vp_begin_" + itos(p_viewport->self.get_id());
+ 		RSG::utilities->capture_timestamp(rt_id);
+ 		timestamp_vp_map[rt_id] = p_viewport->self;
+@@ -346,7 +352,7 @@
+ 		}
+ 	}
+ 
+-	if (RSG::scene->is_scenario(p_viewport->scenario)) {
++	if (!p_canvas_snapshot && RSG::scene->is_scenario(p_viewport->scenario)) {
+ 		RID environment = RSG::scene->scenario_get_environment(p_viewport->scenario);
+ 		if (RSG::scene->is_environment(environment)) {
+ 			if (can_draw_2d && !viewport_is_environment_disabled(p_viewport)) {
+@@ -359,8 +365,22 @@
+ 		}
+ 	}
+ 
+-	bool can_draw_3d = RSG::scene->is_camera(p_viewport->camera) && !p_viewport->disable_3d;
++	bool can_draw_3d = !p_canvas_snapshot && RSG::scene->is_camera(p_viewport->camera) && !p_viewport->disable_3d;
+ 
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++	auto *step = Sts2DirectWindow::Step::current;
++	if (!p_canvas_snapshot && step && step->candidate == p_viewport->self.get_id() && can_draw_2d && !can_draw_3d &&
++			!scenario_draw_canvas_bg && !force_clear_render_target && !p_viewport->sdf_active && !GLES3::TextureStorage::system_fbo) {
++		auto *rt = GLES3::TextureStorage::get_singleton()->get_render_target(p_viewport->render_target);
++		if (!rt->sts2_window_exposed && rt->fbo && rt->color && !rt->direct_to_screen && !rt->hdr && !rt->is_transparent &&
++				rt->color_internal_format == GL_RGB10_A2 && rt->view_count == 1 && !rt->overridden.is_overridden &&
++				!rt->reattach_textures && rt->msaa == RS::VIEWPORT_MSAA_DISABLED && rt->render_region == Rect2i() &&
++				rt->size == p_viewport->size && rt->size.x > 40 && rt->size.y > 40) {
++			rt->sts2_window_active = Sts2DirectWindow::begin(*step, rt->size.x, rt->size.y);
++		}
++	}
++#endif
++
+ 	if ((scenario_draw_canvas_bg || can_draw_3d) && !p_viewport->render_buffers.is_valid()) {
+ 		//wants to draw 3D but there is no render buffer, create
+ 		p_viewport->render_buffers = RSG::scene->render_buffers_create();
+@@ -370,9 +390,9 @@
+ 
+ 	Color bgcolor = p_viewport->transparent_bg ? Color(0, 0, 0, 0) : RSG::texture_storage->get_default_clear_color();
+ 
+-	if (p_viewport->clear_mode != RS::VIEWPORT_CLEAR_NEVER) {
++	if (p_canvas_snapshot || p_viewport->clear_mode != RS::VIEWPORT_CLEAR_NEVER) {
+ 		RSG::texture_storage->render_target_request_clear(p_viewport->render_target, bgcolor);
+-		if (p_viewport->clear_mode == RS::VIEWPORT_CLEAR_ONLY_NEXT_FRAME) {
++		if (!p_canvas_snapshot && p_viewport->clear_mode == RS::VIEWPORT_CLEAR_ONLY_NEXT_FRAME) {
+ 			p_viewport->clear_mode = RS::VIEWPORT_CLEAR_NEVER;
+ 		}
+ 	}
+@@ -726,7 +746,7 @@
+ 		RSG::texture_storage->render_target_do_msaa_resolve(p_viewport->render_target);
+ 	}
+ 
+-	if (p_viewport->measure_render_time) {
++	if (!p_canvas_snapshot && p_viewport->measure_render_time) {
+ 		String rt_id = "vp_end_" + itos(p_viewport->self.get_id());
+ 		RSG::utilities->capture_timestamp(rt_id);
+ 		timestamp_vp_map[rt_id] = p_viewport->self;
+@@ -761,6 +781,13 @@
+ 
+ 	//determine what is visible
+ 	draw_viewports_pass++;
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++	auto *step = Sts2DirectWindow::Step::current;
++	int windows = 0;
++	if (step) {
++		step->pending = 0;
++	}
++#endif
+ 
+ 	for (int i = sorted_active_viewports.size() - 1; i >= 0; i--) { //to compute parent dependency, must go in reverse draw order
+ 
+@@ -814,6 +841,9 @@
+ 
+ 		if (visible) {
+ 			vp->last_pass = draw_viewports_pass;
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++			windows += vp->viewport_to_screen != DisplayServer::INVALID_WINDOW_ID;
++#endif
+ 		}
+ 	}
+ 
+@@ -884,6 +914,15 @@
+ 		{
+ 			RSG::scene->set_debug_draw_mode(vp->debug_draw);
+ 
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++			if (step && p_swap_buffers && windows == 1 && vp->viewport_to_screen == DisplayServer::MAIN_WINDOW_ID &&
++					!RSG::threaded && Thread::is_main_thread() && RSG::rasterizer->is_opengl() &&
++					Sts2DirectWindow::eligible(*vp, Sts2PowerSaving::textures.load(std::memory_order_relaxed) &&
++							Sts2PowerSaving::stock_layers.load(std::memory_order_relaxed), DisplayServer::MAIN_WINDOW_ID,
++							RS::VIEWPORT_CLEAR_ALWAYS, RS::VIEWPORT_MSAA_DISABLED)) {
++				step->candidate = vp->self.get_id();
++			}
++#endif
+ 			// render standard mono camera
+ #ifdef ANDROID_ENABLED
+ 			if (vp->viewport_to_screen == DisplayServer::MAIN_WINDOW_ID && !vp->transparent_bg && !vp->use_xr && vp->view_count == 1) {
+@@ -893,7 +932,12 @@
+ 			_draw_viewport(vp);
+ #ifdef ANDROID_ENABLED
+ 			Sts2Fx::main_target = 0;
++#ifdef GLES3_ENABLED
++			if (step) {
++				step->candidate = 0;
++			}
+ #endif
++#endif
+ 
+ 			if (vp->viewport_to_screen != DisplayServer::INVALID_WINDOW_ID && (!vp->viewport_render_direct_to_screen || !RSG::rasterizer->is_low_end())) {
+ 				//copy to screen if set as such
+@@ -1104,6 +1148,11 @@
+ 	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+ 	ERR_FAIL_NULL(viewport);
+ 
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++	if (p_clear_mode != RS::VIEWPORT_CLEAR_ALWAYS) {
++		_sts2_expose_window(viewport); // A retaining frame needs the previous pixels.
++	}
++#endif
+ 	viewport->clear_mode = p_clear_mode;
+ }
+ 
+@@ -1171,16 +1220,46 @@
+ 	return viewport->update_mode;
+ }
+ 
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++RID RendererViewport::sts2_initial_texture(RID p_viewport) {
++	Viewport *vp = viewport_owner.get_or_null(p_viewport);
++	ERR_FAIL_NULL_V(vp, RID());
++	auto *rt = GLES3::TextureStorage::get_singleton()->get_render_target(vp->render_target);
++	rt->sts2_window_exposed = false;
++	return RSG::texture_storage->render_target_get_texture(vp->render_target);
++}
++
++void RendererViewport::_sts2_expose_window(Viewport *vp) {
++	if (!RSG::rasterizer->is_opengl() || RSG::threaded) {
++		return;
++	}
++	auto *rt = GLES3::TextureStorage::get_singleton()->get_render_target(vp->render_target);
++	Sts2DirectWindow::expose(*rt, vp->render_target.get_id(), [this, vp]() {
++		// The last EGL buffer has been handed off. Repaint just this 2D
++		// viewport into its original texture at the existing renderer time.
++		// No recursive frame, callbacks, simulation, swap or child updates.
++		RSG::canvas->update();
++		_draw_viewport(vp, true);
++	});
++}
++#endif
++
+ RID RendererViewport::viewport_get_render_target(RID p_viewport) const {
+-	const Viewport *viewport = viewport_owner.get_or_null(p_viewport);
++	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+ 	ERR_FAIL_NULL_V(viewport, RID());
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++	RSG::viewport->_sts2_expose_window(viewport);
++#endif
+ 
+ 	return viewport->render_target;
+ }
+ 
+ RID RendererViewport::viewport_get_texture(RID p_viewport) const {
+-	const Viewport *viewport = viewport_owner.get_or_null(p_viewport);
++	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+ 	ERR_FAIL_NULL_V(viewport, RID());
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++	RSG::viewport->_sts2_expose_window(viewport);
++#endif
+ 
+ 	return RSG::texture_storage->render_target_get_texture(viewport->render_target);
+ }
+--- a/servers/rendering/renderer_viewport.h
++++ b/servers/rendering/renderer_viewport.h
+@@ -206,7 +206,10 @@
+ 	void _viewport_set_force_motion_vectors(Viewport *p_viewport, bool p_force_motion_vectors);
+ 	void _configure_3d_render_buffers(Viewport *p_viewport);
+ 	void _draw_3d(Viewport *p_viewport);
+-	void _draw_viewport(Viewport *p_viewport);
++	void _draw_viewport(Viewport *p_viewport, bool p_canvas_snapshot = false);
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++	void _sts2_expose_window(Viewport *p_viewport);
++#endif
+ 
+ 	int occlusion_rays_per_thread = 512;
+ 
+@@ -215,6 +218,9 @@
+ public:
+ 	RID viewport_allocate();
+ 	void viewport_initialize(RID p_rid);
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++	RID sts2_initial_texture(RID p_viewport);
++#endif
+ 
+ 	void viewport_set_use_xr(RID p_viewport, bool p_use_xr);
+ 

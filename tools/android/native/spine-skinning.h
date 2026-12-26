@@ -7,6 +7,7 @@
 #include <memory>
 
 #include <godot_cpp/classes/array_mesh.hpp>
+#include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/shader.hpp>
 #include <godot_cpp/classes/shader_material.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
@@ -26,6 +27,10 @@ inline Ref<Shader> shader;
 inline bool logged = false;
 inline void enable() {
     if (shader.is_valid() || RenderingServer::get_singleton()->get_current_rendering_method() != "gl_compatibility") return;
+#ifdef __ANDROID__
+    // The ordinary mesh stream is part of the paired power-saving renderer.
+    if (!Engine::get_singleton()->has_method("_sts2_reduce_art_textures")) return;
+#endif
     shader.instantiate();
     shader->set_code(R"SHADER(shader_type canvas_item;
 uniform highp vec4 pose[24];
@@ -59,6 +64,11 @@ struct Binding {
     PaletteBone palette[PALETTE];
     int count = 0;
     Color tint;
+    // ShaderMaterial retains its last array. Alternate two private buffers so
+    // a moving pose normally writes into unique storage instead of copying it.
+    PackedVector4Array poses[2];
+    int next_pose = 0;
+    const StringName pose_name{"pose"};
 
     // Three strongest influences fit XY + two vec4 channels without any
     // quantization of local coordinates. Refuse rather than truncate joints
@@ -149,6 +159,7 @@ struct Binding {
         if (!mesh->get_surface_count()) return false;
         material.instantiate();
         material->set_shader(shader);
+        for (auto &pose : poses) pose.resize(PALETTE * 2);
         if (!logged) {
             UtilityFunctions::print("Spine GPU skinning: first weighted attachment vertices=", n, " bones=", count);
             logged = true;
@@ -158,8 +169,7 @@ struct Binding {
 
     bool update(spine::Skeleton &skeleton) {
         auto &bones = skeleton.getBones();
-        PackedVector4Array rows;
-        rows.resize(PALETTE * 2);
+        auto &rows = poses[next_pose];
         auto *out = rows.ptrw();
         Rect2 bounds;
         for (int k = 0; k < count; k++) {
@@ -175,7 +185,8 @@ struct Binding {
             Rect2 current = transform.xform(palette[k].bounds);
             bounds = k ? bounds.merge(current) : current;
         }
-        material->set_shader_parameter("pose", rows);
+        material->set_shader_parameter(pose_name, rows);
+        next_pose ^= 1;
         bounds = bounds.grow(1);
         mesh->set_custom_aabb(AABB(Vector3(bounds.position.x, bounds.position.y, -1), Vector3(bounds.size.x, bounds.size.y, 2)));
         return true;
@@ -185,18 +196,66 @@ struct Binding {
 struct Slot {
     std::unique_ptr<Binding> binding;
     int attachment_id = -1;
+    int gain = 0;
     bool active = false;
 
-    bool prepare(spine::MeshAttachment &attachment, spine::Skeleton &skeleton) {
+    // Relative work, not timings: the CPU packs one XY per vertex and applies
+    // every influence. The GPU path pays a fixed 24-vec4 uniform submission,
+    // two affine rows and a transformed AABB per bone, plus a material break
+    // for each CPU stream edge lost. Count the source palette conservatively;
+    // build() independently checks the actual three-influence representation.
+    static constexpr int SUBMIT = 128, BONE = 8, EDGE = 56;
+    static int estimate(spine::MeshAttachment &attachment) {
+        const auto length = attachment.getWorldVerticesLength();
+        if (length < MIN_VERTICES * 2 || length > MAX_VERTICES * 2 || length % 2) return 0;
+        auto &bones = attachment.getBones();
+        // Spine encodes one count followed by that vertex's bone indices.
+        if (bones.size() > length / 2 * 33) return 0;
+        int work = int(bones.size()) - SUBMIT;
+        if (work <= BONE) return 0;
+        if (work > PALETTE * BONE + 2 * EDGE) return work - PALETTE * BONE;
+        int seen[PALETTE], count = 0;
+        for (size_t cursor = 0; cursor < bones.size();) {
+            int influences = bones[cursor++];
+            if (influences < 1 || influences > 32 || cursor + influences > bones.size()) return 0;
+            for (int j = 0; j < influences; j++) {
+                int bone = bones[cursor++];
+                if (std::find(seen, seen + count, bone) != seen + count) continue;
+                seen[count++] = bone;
+                work -= BONE;
+                if (work <= 0 || count == PALETTE) return work;
+            }
+        }
+        return work;
+    }
+
+    template <typename Adjacent>
+    bool worthwhile(spine::MeshAttachment &attachment, Adjacent adjacent) {
         if (attachment_id != attachment.getId()) {
             attachment_id = attachment.getId();
             binding.reset();
-            auto length = attachment.getWorldVerticesLength();
-            if (length < MIN_VERTICES * 2 || length > MAX_VERTICES * 2 || length % 2) return false;
-            binding = std::make_unique<Binding>();
-            if (!binding->build(attachment, skeleton.getBones().size())) binding.reset();
+            gain = estimate(attachment);
         }
-        active = binding && binding->update(skeleton);
+        if (gain <= 0) return false;
+        // Re-price only marginal meshes against this pose's draw order. A
+        // temporary CPU choice must not destroy a reusable GPU binding.
+        if (gain <= 2 * EDGE) {
+            const int remaining = gain - (adjacent(-1) ? EDGE : 0);
+            if (remaining <= 0 || (remaining <= EDGE && adjacent(1))) return false;
+        }
+        return true;
+    }
+
+    bool prepare(spine::MeshAttachment &attachment, spine::Skeleton &skeleton) {
+        if (!binding) {
+            binding = std::make_unique<Binding>();
+            if (!binding->build(attachment, skeleton.getBones().size())) {
+                binding.reset();
+                gain = 0;
+                return false;
+            }
+        }
+        active = binding->update(skeleton);
         return active;
     }
 };

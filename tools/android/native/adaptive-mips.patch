@@ -1,0 +1,649 @@
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -55,6 +55,7 @@
+ #include "storage/sts2_particle_contour.h"
+ #include "platform/android/sts2_fx_policy.h"
+ #include "storage/sts2_fx_buffer.h"
++#include "storage/sts2_minify_gl.h"
+ #include "storage/sts2_spine_stream.h"
+ #endif
+ 
+@@ -678,6 +679,8 @@
+ 	state.prepared.texture = RID();
+ #ifdef ANDROID_ENABLED
+ 	state.reduce_spine = Sts2PowerSaving::textures.load(std::memory_order_relaxed);
++	state.sts2_minify = state.plain_canvas && !p_to_backbuffer && Sts2PowerSaving::stock_layers.load(std::memory_order_relaxed) &&
++			!GLES3::TextureStorage::get_singleton()->render_target_is_using_hdr(p_to_render_target);
+ 	if (state.reduce_spine && !state.static_instances) {
+ 		state.static_instances = memnew(Sts2CanvasInstanceCache);
+ 		// Commands need not fill unused attributes. Define those bytes once
+@@ -872,11 +875,9 @@
+ 			// may still be a victim, but its base-level proof is no longer valid.
+ 			static constexpr Sts2Opaque::Tiles white = { { { 0, 0, Sts2Opaque::GRID, Sts2Opaque::GRID } }, 1 };
+ 			const Sts2Opaque::Tiles *tiles = t ? (t->mipmaps == 1 ? &t->sts2_opaque : nullptr) : &white;
+-#ifdef STS2_CANVAS_MINIFY
+ 			if (b.sts2_minify) {
+ 				tiles = nullptr;
+ 			}
+-#endif
+ 			sweep.record(k, view, state.instance_data_array + (b.start - state.last_item_index), b.instance_count,
+ 					tiles, t ? t->alloc_width : 1, t ? t->alloc_height : 1);
+ 		}
+@@ -1377,6 +1378,36 @@
+ }
+ #endif
+ 
++#ifdef ANDROID_ENABLED
++GLuint RasterizerCanvasGLES3::_sts2_minify(const Item *p_item, const Item::CommandRect *p_rect, const Batch &p_batch) const {
++	const GLES3::Texture *tex = p_batch.direct_texture;
++	if (!state.sts2_minify || !tex || !tex->sts2_minify || !tex->active || tex->redraw_if_visible ||
++			tex->width != tex->alloc_width || tex->height != tex->alloc_height || p_item->commands != p_rect || p_rect->next ||
++			p_item->material.is_valid() || p_item->canvas_group || p_item->use_canvas_group || p_item->copy_back_buffer ||
++			p_item->distance_field || p_item->repeat_source_item || p_item->repeat_size != Point2() || p_item->skeleton.is_valid() ||
++			p_batch.filter != RS::CANVAS_ITEM_TEXTURE_FILTER_LINEAR || p_batch.repeat != RS::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED ||
++			p_batch.blend_mode != GLES3::CanvasShaderData::BLEND_MODE_MIX || !p_rect->rect.has_area()) {
++		return 0;
++	}
++	if ((p_batch.material.is_valid() || p_item->material_owner) &&
++			(!p_item->material_owner || p_item->material_owner != Sts2Minify::portrait_owner ||
++					p_batch.material.get_id() != Sts2Minify::portrait_material || !p_batch.material_data || !p_batch.material_data->shader_data->valid)) {
++		return 0;
++	}
++	const bool page = tex->sts2_minify == Sts2Minify::PAGE;
++	if (p_rect->flags != (page ? CANVAS_RECT_REGION : 0)) return 0;
++	const Rect2 src = page ? p_rect->source : Rect2(0, 0, tex->width, tex->height);
++	if (!(src.position.x >= 0 && src.position.y >= 0 && src.size.x > 0 && src.size.y > 0 &&
++			src.get_end().x <= tex->width && src.get_end().y <= tex->height)) return 0;
++	const Sts2Minify::Region r{ int(src.position.x), int(src.position.y), int(src.size.x), int(src.size.y) };
++	if (src != Rect2(r.x, r.y, r.w, r.h) || !r.allowed(tex->sts2_minify, tex->width, tex->height)) return 0;
++	const Vector2 x = p_item->final_transform[0] * p_rect->rect.size.x;
++	const Vector2 y = p_item->final_transform[1] * p_rect->rect.size.y;
++	if (!r.reduced(x.x, x.y, y.x, y.y)) return 0;
++	return Sts2Minify::cache.request(RSG::rasterizer->get_frame_number(), tex->tex_id, r);
++}
++#endif
++
+ void RasterizerCanvasGLES3::_record_item_commands(const Item *p_item, RID p_render_target, const Transform2D &p_canvas_transform_inverse, Item *&current_clip, GLES3::CanvasShaderData::BlendMode p_blend_mode, Light *p_lights, uint32_t &r_index, bool &r_batch_broken, bool &r_sdf_used, const Point2 &p_repeat_offset) {
+ 	RenderingServer::CanvasItemTextureFilter texture_filter = p_item->texture_filter == RS::CANVAS_ITEM_TEXTURE_FILTER_DEFAULT ? state.default_filter : p_item->texture_filter;
+ 	const uint64_t specialization_command_mask = ~(CanvasShaderGLES3::USE_NINEPATCH | CanvasShaderGLES3::USE_PRIMITIVE | CanvasShaderGLES3::USE_ATTRIBUTES | CanvasShaderGLES3::USE_INSTANCING | CanvasShaderGLES3::STS2_PLAIN_RECT);
+@@ -1513,6 +1544,17 @@
+ 				const Size2 texpixel_size = _prepare_canvas_texture(r_index);
+ 
+ #ifdef ANDROID_ENABLED
++				// A selected region has a different texture AND a private 0..1 UV
++				// domain. Split both ways, even for the same RID in the next item.
++				const Batch &prepared = state.canvas_instance_batches[state.current_batch_index];
++				if (prepared.direct_texture && prepared.direct_texture->sts2_minify) {
++					const GLuint mip = _sts2_minify(p_item, rect, prepared);
++					if (mip != prepared.sts2_minify) {
++						_new_batch(r_batch_broken);
++						state.canvas_instance_batches[state.current_batch_index].sts2_minify = mip;
++						state.canvas_instance_batches[state.current_batch_index].command = c;
++					}
++				}
+ 				Batch &candidate = state.canvas_instance_batches[state.current_batch_index];
+ 				candidate.sts2_single_rect = state.plain_canvas && !candidate.instance_count && !c->next && c == p_item->commands &&
+ 						!(rect->flags & ~(CANVAS_RECT_REGION | CANVAS_RECT_FLIP_H | CANVAS_RECT_FLIP_V)) &&
+@@ -1641,6 +1683,10 @@
+ 
+ #ifdef ANDROID_ENABLED
+ 				Batch &batch = state.canvas_instance_batches[state.current_batch_index];
++				if (batch.sts2_minify) {
++					// The private texture already contains only this atlas cell.
++					Sts2Minify::use_region_uv(state.instance_data_array[r_index].src_rect);
++				}
+ 				if (batch.blend_mode == GLES3::CanvasShaderData::BLEND_MODE_ADD && state.plain_canvas &&
+ 						!state.transparent_render_target && lights_disabled && batch.material_data && !rect->flags &&
+ 						batch.direct_texture && batch.direct_texture->sts2_alpha.card_sdf &&
+@@ -1672,7 +1718,7 @@
+ 				} else if (!batch.instance_count) {
+ 					batch.specialization |= CanvasShaderGLES3::STS2_PLAIN_RECT;
+ 				}
+-				if (state.clip_alpha && lights_disabled && !(rect->flags & ~(CANVAS_RECT_REGION | CANVAS_RECT_CLIP_UV | CANVAS_RECT_FLIP_H | CANVAS_RECT_FLIP_V))) {
++				if (state.clip_alpha && !batch.sts2_minify && lights_disabled && !(rect->flags & ~(CANVAS_RECT_REGION | CANVAS_RECT_CLIP_UV | CANVAS_RECT_FLIP_H | CANVAS_RECT_FLIP_V))) {
+ 					const GLES3::Texture *texture = batch.direct_texture;
+ 					// Direct textures have no CanvasTexture sampler overrides. A logical
+ 					// pixel must be no wider than a physical one for the UV clamp guard.
+@@ -2097,7 +2143,21 @@
+ 	// Used by Polygon and Mesh.
+ 	static const GLenum prim[5] = { GL_POINTS, GL_LINES, GL_LINE_STRIP, GL_TRIANGLES, GL_TRIANGLE_STRIP };
+ 
+-	_bind_canvas_texture(batch.tex, batch.filter, batch.repeat, batch.direct_texture);
++#ifdef ANDROID_ENABLED
++	if (batch.sts2_minify) {
++		// The private texture owns its sampler state. Invalidate the normal
++		// diffuse binding so even a same-RID zoom immediately uses level 0.
++		if (!state.diffuse_unit_active) glActiveTexture(GL_TEXTURE0);
++		glBindTexture(GL_TEXTURE_2D, batch.sts2_minify);
++		state.diffuse_unit_active = true;
++		state.current_tex = RID();
++		static unsigned draws = 0;
++		if (draws < 120 && ++draws == 120) print_line("Canvas GLES: 120 adaptive mip draws");
++	} else
++#endif
++	{
++		_bind_canvas_texture(batch.tex, batch.filter, batch.repeat, batch.direct_texture);
++	}
+ 
+ #ifdef ANDROID_ENABLED
+ 	if (batch.clip_child) {
+@@ -2461,6 +2521,7 @@
+ 	new_batch.clip_child = nullptr;
+ 	new_batch.card_ripple = nullptr;
+ 	new_batch.sts2_single_rect = false;
++	new_batch.sts2_minify = 0;
+ 	new_batch.specialization &= ~(CanvasShaderGLES3::STS2_BAR | CanvasShaderGLES3::STS2_ICON_MASK);
+ #endif
+ 	new_batch.start = state.canvas_instance_batches[state.current_batch_index].start + state.canvas_instance_batches[state.current_batch_index].instance_count;
+--- a/drivers/gles3/rasterizer_canvas_gles3.h
++++ b/drivers/gles3/rasterizer_canvas_gles3.h
+@@ -307,6 +307,7 @@
+ 		const Item *clip_child = nullptr;
+ 		const Item *card_ripple = nullptr;
+ 		bool sts2_single_rect = false;
++		GLuint sts2_minify = 0;
+ #endif
+ 		uint32_t flags = 0;
+ 		uint32_t specular_shininess = 0;
+@@ -382,6 +383,7 @@
+ 		Sts2FxBuffer *fx_buffer = nullptr;
+ 		Transform2D sts2_opaque_canvas;
+ 		Size2i sts2_opaque_size;
++		bool sts2_minify = false;
+ 		const Item *dock_mask = nullptr;
+ #endif
+ 	} state;
+@@ -391,6 +393,7 @@
+ 	bool _can_draw_bar(const Item *p_first) const;
+ 	bool _can_draw_icon(const Item *p_icon, const GLES3::CanvasMaterialData *p_material) const;
+ 	bool _can_trim_dock_mask(const Item *p_first) const;
++	GLuint _sts2_minify(const Item *p_item, const Item::CommandRect *p_rect, const Batch &p_batch) const;
+ #endif
+ 
+ 	RID default_canvas_texture;
+--- a/drivers/gles3/rasterizer_gles3.cpp
++++ b/drivers/gles3/rasterizer_gles3.cpp
+@@ -86,6 +86,8 @@
+ #ifdef ANDROID_ENABLED
+ #include "platform/android/sts2_direct_window.h"
+ #include "platform/android/sts2_present.h"
++#include "platform/android/sts2_power_saving.h"
++#include "storage/sts2_minify_gl.h"
+ #endif
+ 
+ #if defined(MINGW_ENABLED) || defined(_MSC_VER)
+@@ -117,6 +119,12 @@
+ }
+ 
+ void RasterizerGLES3::end_frame(bool p_swap_buffers) {
++#ifdef ANDROID_ENABLED
++	if (!Sts2Minify::cache.finish(frame, Sts2PowerSaving::textures.load(std::memory_order_relaxed) &&
++			Sts2PowerSaving::stock_layers.load(std::memory_order_relaxed))) {
++		WARN_PRINT_ONCE("Canvas GLES: adaptive mip generation unavailable; keeping original textures.");
++	}
++#endif
+ 	GLES3::Utilities *utils = GLES3::Utilities::get_singleton();
+ 	utils->capture_timestamps_end();
+ }
+--- /dev/null
++++ b/drivers/gles3/storage/sts2_minify_gl.h
+@@ -0,0 +1,233 @@
++#pragma once
++
++#include "platform/android/sts2_minify.h"
++#include <GLES3/gl3.h>
++
++namespace Sts2Minify {
++// A private chain per *region*, not per texture. Reading the already uploaded
++// image also works with native BC7/ASTC; there is no CPU copy or readback.
++struct Generator {
++	GLuint program = 0, fbo = 0, sampler = 0;
++	GLint origin = -1, grid = -1;
++
++	bool init() {
++		program = glCreateProgram();
++		if (!program) return false;
++		auto attach = [&](GLenum type, const char *text) {
++			GLuint shader = glCreateShader(type);
++			if (!shader) return false;
++			glShaderSource(shader, 1, &text, nullptr);
++			glCompileShader(shader);
++			GLint ok = 0;
++			glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
++			if (ok) glAttachShader(program, shader);
++			glDeleteShader(shader);
++			return ok != 0;
++		};
++		// Four exact taps. For the aligned 5:4 reduction each interval
++		// covers two texels with weights cycling in fifths. Subsequent
++		// levels use 2:1 boxes. The GLES canvas samples UNORM (not sRGB);
++		// filter premultiplied, then return straight alpha to BLEND_MIX.
++		if (!attach(GL_VERTEX_SHADER, R"(#version 300 es
++void main() {
++	gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0);
++})") || !attach(GL_FRAGMENT_SHADER, R"(#version 300 es
++precision highp float;
++precision highp int;
++uniform highp sampler2D image;
++uniform ivec2 origin;
++uniform bool grid;
++out vec4 result;
++void main() {
++	ivec2 p = ivec2(gl_FragCoord.xy);
++	ivec2 q = origin + (grid ? p + p / 4 : p * 2);
++	vec2 f = grid ? vec2(p % 4 + 1) * 0.2 : vec2(0.5);
++	vec4 a = texelFetch(image, q, 0);
++	vec4 b = texelFetch(image, q + ivec2(1, 0), 0);
++	vec4 c = texelFetch(image, q + ivec2(0, 1), 0);
++	vec4 d = texelFetch(image, q + 1, 0);
++	vec4 weights = vec4(1.0-f.x, f.x, 1.0-f.x, f.x) * vec4(1.0-f.y, 1.0-f.y, f.y, f.y);
++	vec4 alpha = weights * vec4(a.a, b.a, c.a, d.a);
++	float sum = dot(alpha, vec4(1.0));
++	vec4 rgb = sum > 0.0 ? alpha / sum : weights;
++	result = vec4(a.rgb * rgb.x + b.rgb * rgb.y + c.rgb * rgb.z + d.rgb * rgb.w, sum);
++})")) return false;
++		glLinkProgram(program);
++		GLint ok = 0;
++		glGetProgramiv(program, GL_LINK_STATUS, &ok);
++		if (!ok) return false;
++		origin = glGetUniformLocation(program, "origin");
++		grid = glGetUniformLocation(program, "grid");
++		glGenFramebuffers(1, &fbo);
++		glGenSamplers(1, &sampler);
++		if (!fbo || !sampler) return false;
++		glSamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++		glSamplerParameteri(sampler, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++		return origin >= 0 && grid >= 0;
++	}
++
++	void clear() {
++		if (program) glDeleteProgram(program);
++		if (fbo) glDeleteFramebuffers(1, &fbo);
++		if (sampler) glDeleteSamplers(1, &sampler);
++		*this = {};
++	}
++
++	// Only called after all passes, at most once per frame. No shader, FBO,
++	// sampler or viewport changes while the canvas is recording/submitting.
++	GLuint build(GLuint source, Region r) {
++		const int w = r.width(), h = r.height(), levels = r.levels();
++		if (!program && !init()) return 0;
++		GLint active, previous, framebuffer, texture, bound_sampler, viewport[4];
++		glGetIntegerv(GL_CURRENT_PROGRAM, &previous);
++		glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer);
++		glGetIntegerv(GL_VIEWPORT, viewport);
++		glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
++		glActiveTexture(GL_TEXTURE0);
++		glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
++		glGetIntegerv(GL_SAMPLER_BINDING, &bound_sampler);
++		const GLenum caps[] = { GL_BLEND, GL_SCISSOR_TEST, GL_CULL_FACE, GL_DEPTH_TEST, GL_STENCIL_TEST, GL_DITHER, GL_RASTERIZER_DISCARD };
++		GLboolean enabled[sizeof(caps) / sizeof(*caps)], mask[4];
++		glGetBooleanv(GL_COLOR_WRITEMASK, mask);
++		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++		for (unsigned i = 0; i < sizeof(enabled); ++i) {
++			enabled[i] = glIsEnabled(caps[i]);
++			if (enabled[i]) glDisable(caps[i]);
++		}
++		glUseProgram(program);
++		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
++		glBindSampler(0, sampler);
++		GLuint id = 0;
++		glGenTextures(1, &id);
++		bool ok = id != 0;
++		if (ok) {
++			glBindTexture(GL_TEXTURE_2D, id);
++			glTexStorage2D(GL_TEXTURE_2D, levels, GL_RGBA8, w, h);
++			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
++			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++			ok = glGetError() == GL_NO_ERROR;
++		}
++		for (int i = 0; ok && i < levels; ++i) {
++			// Immutable storage, non-mip sampler: only BASE_LEVEL is
++			// sampled. The attachment is always a different image.
++			glBindTexture(GL_TEXTURE_2D, i ? id : source);
++			if (i) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, i - 1);
++			glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, id, i);
++			ok = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
++			if (!ok) break;
++			glViewport(0, 0, w >> i, h >> i);
++			glUniform2i(origin, i ? 0 : r.x, i ? 0 : r.y);
++			glUniform1i(grid, !i && r.w == 250);
++			glDrawArrays(GL_TRIANGLES, 0, 3);
++		}
++		glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
++		if (ok) {
++			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
++			ok = glGetError() == GL_NO_ERROR;
++		}
++		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
++		glBindSampler(0, bound_sampler);
++		glBindTexture(GL_TEXTURE_2D, texture);
++		glActiveTexture(active);
++		glUseProgram(previous);
++		glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
++		glColorMask(mask[0], mask[1], mask[2], mask[3]);
++		for (unsigned i = 0; i < sizeof(enabled); ++i) {
++			if (enabled[i]) glEnable(caps[i]);
++		}
++		if (ok) return id;
++		if (id) glDeleteTextures(1, &id);
++		return 0;
++	}
++};
++
++struct Cache {
++	static constexpr unsigned BUDGET = 8 * 1024 * 1024;
++	struct Slot {
++		GLuint source = 0, chain = 0;
++		Region rect = {};
++		uint64_t frame = 0;
++		unsigned heat = 0, bytes = 0;
++	};
++	Slot sets[32][4] = {};
++	Slot *pending = nullptr;
++	unsigned bytes = 0;
++	bool failed = false;
++	Generator generator;
++
++	void drop(Slot &slot) {
++		if (pending == &slot) pending = nullptr;
++		if (slot.chain) glDeleteTextures(1, &slot.chain);
++		bytes -= slot.bytes;
++		slot = {};
++	}
++
++	void invalidate(GLuint source, Art &kind) {
++		if (!kind) return;
++		kind = NONE;
++		for (auto &set : sets) {
++			for (auto &slot : set) {
++				if (slot.source == source) drop(slot);
++			}
++		}
++	}
++
++	void clear() {
++		for (auto &set : sets) {
++			for (auto &slot : set) drop(slot);
++		}
++		generator.clear();
++		failed = false;
++	}
++
++	// Count frames, not copies of the same card. Four ways cap lookup cost;
++	// never evict a chain referenced by this frame or churn between hot rows.
++	GLuint request(uint64_t frame, GLuint source, Region r) {
++		if (failed) return 0;
++		const unsigned key = (source * 769u + (r.x / 252) * 37u + (r.y / 192)) * 2654435769u;
++		auto &set = sets[key >> 27];
++		Slot *entry = &set[0];
++		for (auto &slot : set) {
++			if (slot.source == source && slot.rect.x == r.x && slot.rect.y == r.y) {
++				if (slot.frame != frame) {
++					slot.heat = slot.frame + 1 == frame ? slot.heat + (slot.heat < 4) : 1;
++					slot.frame = frame;
++					if (!pending && !slot.chain && slot.heat >= 4 && bytes + r.cost() <= BUDGET) pending = &slot;
++				}
++				return slot.chain;
++			}
++			if (slot.frame < entry->frame) entry = &slot;
++		}
++		if (entry->source && entry->frame + 30 >= frame) return 0;
++		drop(*entry);
++		*entry = { source, 0, r, frame, 1, 0 };
++		return 0;
++	}
++
++	bool finish(uint64_t frame, bool enabled) {
++		if (!enabled) {
++			if (generator.program || pending) clear();
++			return true;
++		}
++		for (auto &slot : sets[frame & 31]) {
++			if (slot.source && slot.frame + 120 < frame) drop(slot);
++		}
++		if (!pending) return true;
++		Slot &slot = *pending;
++		pending = nullptr;
++		slot.chain = generator.build(slot.source, slot.rect);
++		if (!slot.chain) {
++			clear();
++			failed = true;
++			return false;
++		}
++		slot.bytes = slot.rect.cost();
++		bytes += slot.bytes;
++		return true;
++	}
++};
++
++inline Cache cache;
++} // namespace Sts2Minify
+--- a/drivers/gles3/storage/texture_storage.cpp
++++ b/drivers/gles3/storage/texture_storage.cpp
+@@ -42,6 +42,7 @@
+ #include "core/crypto/crypto_core.h"
+ #include "sts2_particle_contour.h"
+ #include "platform/android/sts2_direct_window.h"
++#include "sts2_minify_gl.h"
+ #include "platform/android/sts2_power_saving.h"
+ #define glFramebufferTextureMultiviewOVR GLES3::Config::get_singleton()->eglFramebufferTextureMultiviewOVR
+ #endif
+@@ -269,6 +270,9 @@
+ }
+ 
+ TextureStorage::~TextureStorage() {
++#ifdef ANDROID_ENABLED
++	Sts2Minify::cache.clear();
++#endif
+ 	singleton = nullptr;
+ 	for (int i = 0; i < DEFAULT_GL_TEXTURE_MAX; i++) {
+ 		texture_free(default_gl_textures[i]);
+@@ -788,6 +792,9 @@
+ 		must_free_data = t->tex_id != 0 && !t->is_from_native_handle;
+ 	}
+ 	if (must_free_data) {
++#ifdef ANDROID_ENABLED
++		Sts2Minify::cache.invalidate(t->tex_id, t->sts2_minify);
++#endif
+ 		GLES3::Utilities::get_singleton()->texture_free_data(t->tex_id);
+ 		t->tex_id = 0;
+ 	}
+@@ -957,6 +964,16 @@
+ 	_texture_set_3d_data(p_texture, p_data, true);
+ }
+ 
++#ifdef ANDROID_ENABLED
++void GLES3::Texture::invalidate_canvas_coverage() {
++	sts2_alpha = {};
++	sts2_spine_bounds.reset();
++	sts2_particle_shape = false;
++	sts2_opaque = {};
++	Sts2Minify::cache.invalidate(tex_id, sts2_minify);
++}
++#endif
++
+ // Called internally when texture_proxy_create(p_base) is called.
+ // Note: p_base is the root and p_texture is the proxy.
+ void TextureStorage::texture_proxy_initialize(RID p_texture, RID p_base) {
+@@ -1421,6 +1438,9 @@
+ 	}
+ 
+ 	if (tex_to->tex_id) {
++#ifdef ANDROID_ENABLED
++		Sts2Minify::cache.invalidate(tex_to->tex_id, tex_to->sts2_minify);
++#endif
+ 		GLES3::Utilities::get_singleton()->texture_free_data(tex_to->tex_id);
+ 		tex_to->tex_id = 0;
+ 	}
+@@ -1671,6 +1691,12 @@
+ 					texture->sts2_opaque = Sts2Opaque::measure(read.ptr(), read.size(), w, h, real_format == Image::FORMAT_ASTC_4x4 ? 4 : 8);
+ 				}
+ 			}
++			if (w >= 384 && h >= 320 && mipmaps == 1 && type == GL_UNSIGNED_BYTE &&
++					(real_format == Image::FORMAT_RGBA8 || real_format == Image::FORMAT_RGB8 || real_format == Image::FORMAT_BPTC_RGBA ||
++							real_format == Image::FORMAT_ASTC_4x4 || real_format == Image::FORMAT_ASTC_8x8)) {
++				const int kind = int(p_image->get_meta(SNAME("_sts2_minify"), 0));
++				if (kind == Sts2Minify::PAGE || kind == Sts2Minify::SINGLE) texture->sts2_minify = Sts2Minify::Art(kind);
++			}
+ 			// Only imports close to the cutoff may need a pre-shrink size.
+ 			const int pixels = w >= h && w >= 512 && w * h < 1024 * 1024 ? int(p_image->get_meta(SNAME("_sts2_large_art_pixels"), 0)) : 0;
+ 			if (!compressed && real_format == Image::FORMAT_RGBA8) {
+--- a/drivers/gles3/storage/texture_storage.h
++++ b/drivers/gles3/storage/texture_storage.h
+@@ -47,6 +47,7 @@
+ #include "sts2_alpha_geometry.h"
+ #include "sts2_spine_contour.h"
+ #include "sts2_opaque_tiles.h"
++#include "platform/android/sts2_minify.h"
+ #endif
+ 
+ namespace GLES3 {
+@@ -172,13 +173,9 @@
+ 	std::shared_ptr<Sts2Spine::Contour> sts2_spine_bounds;
+ 	bool sts2_particle_shape = false;
+ 	Sts2Opaque::Tiles sts2_opaque;
++	Sts2Minify::Art sts2_minify = Sts2Minify::NONE;
+ 
+-	void invalidate_canvas_coverage() {
+-		sts2_alpha = {};
+-		sts2_spine_bounds.reset();
+-		sts2_particle_shape = false;
+-		sts2_opaque = {};
+-	}
++	void invalidate_canvas_coverage();
+ #endif
+ 	Image::Format format = Image::FORMAT_R8;
+ 	Image::Format real_format = Image::FORMAT_R8;
+--- /dev/null
++++ b/platform/android/sts2_minify.h
+@@ -0,0 +1,75 @@
++#pragma once
++
++#include <cstdint>
++#include <string_view>
++
++namespace Sts2Minify {
++// The only non-default material allowed is the engine's transient replacement
++// for an otherwise material-free card portrait in an RGB10_A2 viewport.
++inline const void *portrait_owner = nullptr;
++inline uint64_t portrait_material = 0;
++
++enum Art : uint8_t { NONE, PAGE, SINGLE };
++
++inline Art classify(std::u32string_view path, int w, int h) {
++	if (path == U"res://images/atlases/card_atlas_0.png" || path == U"res://images/atlases/card_atlas_1.png" ||
++			path == U"res://images/atlases/card_atlas_2.png") {
++		return w >= 3024 && w <= 4032 && w % 252 == 0 && h >= 2688 && h <= 4080 ? PAGE : NONE;
++	}
++	// No text, UI sheets, Spine pages, masks or reduced rooms/effects. A
++	// single upload must fit the generation budget (at most 256K base pixels).
++	if (w < 384 || h < 320 || (w | h) % 4 || int64_t(w) * h > 1024 * 1024 ||
++			path.size() < 4 || path.substr(path.size() - 4) != U".png" ||
++			path.find(U"..") != path.npos || path.find(U'\\') != path.npos) {
++		return NONE;
++	}
++	if (path.find(U"res://images/packed/card_portraits/") == 0 ||
++			(path.find(U"res://images/packed/blitz/entry_") == 0 && w == 800 && h == 800)) {
++		return SINGLE;
++	}
++	return NONE;
++}
++
++inline void use_region_uv(float (&src)[4]) {
++	src[0] = src[1] = 0;
++	src[2] = src[3] = 1;
++}
++
++struct Region {
++	int x, y, w, h;
++
++	// The 250x190 gallery art is packed with just one texel of extrusion.
++	// Never mip a page as a whole. Irregular crops, ancient cards, and pages
++	// with block padding that changes normalized coordinates stay on level 0.
++	bool allowed(Art kind, int width, int height) const {
++		if (kind == SINGLE) {
++			return !x && !y && w == width && h == height;
++		}
++		return kind == PAGE && w == 250 && h == 190 && x >= 1 && y >= 1 &&
++				x + w < width && y + h < height && x % 252 == 1 && y % 192 == 1;
++	}
++
++	int width() const { return w == 250 ? 200 : w / 2; }
++	int height() const { return w == 250 ? 152 : h / 2; }
++	int levels() const { return ((width() | height()) & 3) ? 2 : 3; }
++
++	unsigned cost() const {
++		unsigned bytes = 0;
++		for (int i = 0; i < levels(); ++i) {
++			bytes += (((width() >> i) + 31) & ~31) * (((height() >> i) + 31) & ~31) * 4;
++		}
++		return bytes;
++	}
++
++	// The first private gallery level matches the stock grid's 0.8 scale.
++	// x/y are screen-space basis vectors including the actual canvas stretch.
++	bool reduced(float xx, float xy, float yx, float yy) const {
++		const float a = (xx * xx + xy * xy) / (w * w);
++		const float b = (yx * yx + yy * yy) / (h * h);
++		const float cross = xx * yx + xy * yy;
++		const float limit = w == 250 ? 0.801f : 0.55f;
++		return a > 0 && b > 0 && a <= limit * limit && b <= limit * limit &&
++				a <= b * 1.21f && b <= a * 1.21f && cross * cross <= 0.0001f * a * b * w * w * h * h;
++	}
++};
++} // namespace Sts2Minify
+--- a/scene/resources/compressed_texture.cpp
++++ b/scene/resources/compressed_texture.cpp
+@@ -34,6 +34,7 @@
+ #ifdef ANDROID_ENABLED
+ #include "core/io/file_access_pack.h"
+ #include "platform/android/sts2_fx_policy.h"
++#include "platform/android/sts2_minify.h"
+ #include "platform/android/sts2_power_saving.h"
+ #include "platform/android/sts2_spine_atlas.h"
+ #endif
+@@ -166,6 +167,13 @@
+ 	const Sts2SpineAtlas::Size size = Sts2SpineAtlas::target(page, lw, lh, image->has_mipmaps());
+ 	const bool art = page == Sts2SpineAtlas::Page::Unrelated && Sts2PowerSaving::reduce_texture(Sts2SpineAtlas::view(p_original_path), lw, lh) &&
+ 			PackedData::gles_input_owner(p_path) == 1 && PackedData::gles_input_owner(p_original_path + ".import") == 1;
++	if (page == Sts2SpineAtlas::Page::Unrelated && !art && !image->has_mipmaps() &&
++			lw == image->get_width() && lh == image->get_height() && Sts2PowerSaving::textures.load(std::memory_order_relaxed)) {
++		const auto kind = Sts2Minify::classify(Sts2SpineAtlas::view(p_original_path), lw, lh);
++		if (kind && PackedData::gles_input_owner(p_path) == 1 && PackedData::gles_input_owner(p_original_path + ".import") == 1) {
++			image->set_meta(SNAME("_sts2_minify"), int(kind));
++		}
++	}
+ 	if ((size.width || art) && lw == image->get_width() && lh == image->get_height()) {
+ 		const Image::Format source = image->get_format();
+ 		if (image->is_compressed() && !image->has_mipmaps() &&
+--- a/servers/rendering/renderer_canvas_cull.cpp
++++ b/servers/rendering/renderer_canvas_cull.cpp
+@@ -39,6 +39,7 @@
+ #include "servers/rendering/storage/texture_storage.h"
+ #ifdef ANDROID_ENABLED
+ #include "platform/android/sts2_card_direct.h"
++#include "platform/android/sts2_minify.h"
+ #endif
+ 
+ // Use the same antialiasing feather size as StyleBoxFlat's default
+@@ -247,6 +248,8 @@
+ 			sts2_card_owner.material = storage->material_allocate();
+ 			storage->material_initialize(sts2_card_owner.material);
+ 			storage->material_set_shader(sts2_card_owner.material, sts2_card_shader);
++			Sts2Minify::portrait_owner = &sts2_card_owner;
++			Sts2Minify::portrait_material = sts2_card_owner.material.get_id();
+ 		}
+ 		// Only the transient owner for this draw. _cull_canvas_item resolves it
+ 		// anew before every draw, even on a pooled card or in another viewport.
+@@ -2883,6 +2886,8 @@
+ RendererCanvasCull::~RendererCanvasCull() {
+ #ifdef ANDROID_ENABLED
+ 	if (sts2_card_shader.is_valid()) {
++		Sts2Minify::portrait_owner = nullptr;
++		Sts2Minify::portrait_material = 0;
+ 		RSG::material_storage->material_free(sts2_card_owner.material);
+ 		RSG::material_storage->shader_free(sts2_card_shader);
+ 	}

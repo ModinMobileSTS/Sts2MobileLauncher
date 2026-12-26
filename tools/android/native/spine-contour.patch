@@ -1,0 +1,381 @@
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -1180,9 +1180,35 @@
+ 		state.spine = memnew(Sts2Spine::Stream);
+ 	}
+ 	const uint32_t first = state.spine->index_count;
+-	if (!state.spine->append(s->last_2d_vertices.ptr(), s->last_2d_attributes.ptr(), s->vertex_count, s->spine_indices.ptr(), s->index_count)) {
++	bool trimmed = false;
++	if (state.clip_alpha && s->vertex_count == 4 && s->index_count == 6 &&
++			(current.blend_mode == GLES3::CanvasShaderData::BLEND_MODE_MIX || current.blend_mode == GLES3::CanvasShaderData::BLEND_MODE_ADD)) {
++		// Spine supplies a CanvasTexture, not the atlas RID. Resolve its live
++		// diffuse channel and effective sampler, just like _bind_canvas_texture.
++		auto *storage = GLES3::TextureStorage::get_singleton();
++		const auto *ct = storage->get_canvas_texture(p_mesh.texture);
++		const auto filter = ct && ct->texture_filter != RS::CANVAS_ITEM_TEXTURE_FILTER_DEFAULT ? ct->texture_filter : current.filter;
++		if (ct && ct->diffuse.is_valid() && ct->normal_map.is_null() && ct->specular.is_null() &&
++				(filter == RS::CANVAS_ITEM_TEXTURE_FILTER_LINEAR || filter == RS::CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS) &&
++				(ct->texture_repeat == RS::CANVAS_ITEM_TEXTURE_REPEAT_DEFAULT ? current.repeat : ct->texture_repeat) == RS::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED) {
++			const auto *tex = storage->get_texture(ct->diffuse);
++			if (tex && tex->sts2_spine_bounds && tex->active && !tex->is_render_target && !tex->is_from_native_handle && tex->mipmaps == 1) {
++				trimmed = tex->sts2_spine_bounds->append(*state.spine, s->last_2d_vertices.ptr(), s->last_2d_attributes.ptr(), s->spine_indices.ptr());
++				if (trimmed) {
++					static unsigned hits = 0;
++					if (hits < 120 && ++hits == 120) {
++						print_line("Spine GLES: 120 contoured regions");
++					}
++				}
++			}
++		}
++	}
++	// A larger fan may not fit at the end of the stream. append() checks
++	// both capacities before touching either mirror; try the original quad.
++	if (!trimmed && !state.spine->append(s->last_2d_vertices.ptr(), s->last_2d_attributes.ptr(), s->vertex_count, s->spine_indices.ptr(), s->index_count)) {
+ 		return false;
+ 	}
++	const uint32_t submitted = state.spine->index_count - first;
+ 	state.spine_slots++;
+ 	InstanceData &instance = state.instance_data_array[r_index];
+ 	_update_transform_2d_to_mat2x3(p_transform, instance.world);
+@@ -1192,7 +1218,7 @@
+ 	if (!r_broken && r_index && current.spine_count && current.tex == p_mesh.texture) {
+ 		const InstanceData &prev = state.instance_data_array[r_index - 1];
+ 		if (Sts2Spine::same_instance(prev.world, instance.world, prev.modulation, instance.modulation)) {
+-			current.spine_count += s->index_count;
++			current.spine_count += submitted;
+ 			current.spine_slots++;
+ 			state.spine_merged++;
+ 			return true;
+@@ -1201,7 +1227,7 @@
+ 	_new_batch(r_broken);
+ 	Batch &batch = state.canvas_instance_batches[state.current_batch_index];
+ 	batch.spine_first = first;
+-	batch.spine_count = s->index_count;
++	batch.spine_count = submitted;
+ 	batch.spine_slots = 1;
+ 	batch.command_type = Item::Command::TYPE_MESH;
+ 	batch.command = &p_mesh;
+--- /dev/null
++++ b/drivers/gles3/storage/sts2_spine_contour.h
+@@ -0,0 +1,236 @@
++#pragma once
++
++#include <algorithm>
++#include <atomic>
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++#include <memory>
++#include <vector>
++
++namespace Sts2Spine {
++// The renderer sees Spine's live slot, not its attachment. Never keep mesh,
++// sequence or pose pointers here. Cache only texture-local coverage by UV box.
++struct Contour {
++	struct Point {
++		float x, y;
++	};
++	struct Attribute {
++		uint32_t color;
++		Point uv;
++	};
++	static_assert(sizeof(Attribute) == 12 && sizeof(Point) == 8);
++	struct Shape {
++		Point lo, hi;
++		Point points[8]; // Relative to the original UV box, clockwise in image space.
++		unsigned count = 0;
++	};
++	Shape shapes[128]{};
++	int width, height, side, stride;
++	std::vector<uint64_t> rows;
++	static constexpr size_t MAX_BYTES = 8 * 1024 * 1024;
++	static inline std::atomic<size_t> live_bytes{ 0 };
++
++	Contour() = default;
++	Contour(const Contour &) = delete;
++	Contour &operator=(const Contour &) = delete;
++	~Contour() {
++		live_bytes.fetch_sub(sizeof(Contour) + rows.size() * sizeof(uint64_t), std::memory_order_relaxed);
++	}
++
++	// One bit per texel or native ASTC block, measured after atlas reduction.
++	// Only an unrestricted, zero-alpha LDR void extent is certainly empty.
++	static std::shared_ptr<Contour> measure(const uint8_t *data, int64_t bytes, int w, int h, int block) {
++		if (!data || w < 16 || h < 16 || w > 8192 || h > 8192 || (block != 1 && block != 4 && block != 8)) {
++			return {};
++		}
++		const int cols = (w + block - 1) / block, lines = (h + block - 1) / block;
++		if (bytes != int64_t(cols) * lines * (block == 1 ? 4 : 16) || cols * lines > 4096 * 4096) {
++			return {};
++		}
++		// Keep preloading a whole act from retaining a full mask per atlas.
++		// Proxies share ownership; only the last reference releases this charge.
++		const int stride = (cols + 63) / 64;
++		const size_t charge = sizeof(Contour) + lines * stride * sizeof(uint64_t);
++		if (live_bytes.fetch_add(charge, std::memory_order_relaxed) + charge > MAX_BYTES) {
++			live_bytes.fetch_sub(charge, std::memory_order_relaxed);
++			return {};
++		}
++		auto result = std::make_shared<Contour>();
++		result->width = w;
++		result->height = h;
++		result->side = block;
++		result->stride = stride;
++		result->rows.resize(lines * result->stride);
++		for (int y = 0; y < lines; ++y) {
++			for (int x = 0; x < cols; x += 64) {
++				uint64_t word = 0;
++				const int n = std::min(64, cols - x);
++				if (block == 1) {
++					for (int i = 0; i < n; ++i, data += 4) {
++						word |= uint64_t(data[3] != 0) << i;
++					}
++				} else {
++					constexpr uint8_t constant[] = { 0xfc, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
++					for (int i = 0; i < n; ++i, data += 16) {
++						word |= uint64_t(data[14] || data[15] || memcmp(data, constant, 8)) << i;
++					}
++				}
++				result->rows[y * result->stride + x / 64] = word;
++			}
++		}
++		return result;
++	}
++
++	void trace(Shape &shape, Point lo, Point hi) const {
++		shape.lo = lo;
++		shape.hi = hi;
++		shape.count = 0;
++		const float x0 = lo.x * width, x1 = hi.x * width, y0 = lo.y * height, y1 = hi.y * height;
++		if (x1 - x0 < 12 || y1 - y0 < 12 || (x1 - x0) * (y1 - y0) < 768) {
++			return;
++		}
++		// Inspect neighbours too: neighbouring regions and bleed can be sampled
++		// along the slot edge. Expand each occupied cell by more than half a
++		// texel for bilinear filtering and interpolation roundoff.
++		const int left = std::max(0, int(x0 - 0.75f)) / side, right = std::min(width - 1, int(x1 + 0.75f)) / side;
++		const int top = std::max(0, int(y0 - 0.75f)) / side, bottom = std::min(height - 1, int(y1 + 0.75f)) / side;
++		const float dx = 1 / (x1 - x0), dy = 1 / (y1 - y0);
++		float l = 1, t = 1, r = 1, b = 1;
++		float cut[4] = { 1, 1, 1, 1 };
++		for (int y = top; y <= bottom; ++y) {
++			int first = right + 1, last = -1;
++			for (int k = left / 64; k <= right / 64; ++k) {
++				uint64_t word = rows[y * stride + k];
++				if (k == left / 64) {
++					word &= UINT64_MAX << (left & 63);
++				}
++				if (k == right / 64) {
++					word &= UINT64_MAX >> (63 - (right & 63));
++				}
++				if (word) {
++					first = std::min(first, 64 * k + __builtin_ctzll(word));
++					last = 64 * k + 63 - __builtin_clzll(word);
++				}
++			}
++			if (last < 0) {
++				continue;
++			}
++			const float a = std::max(0.f, (first * side - 1.5f - x0) * dx);
++			const float c = std::max(0.f, (x1 - (last + 1) * side - 1.5f) * dx);
++			const float u = std::max(0.f, (y * side - 1.5f - y0) * dy);
++			const float v = std::max(0.f, (y1 - (y + 1) * side - 1.5f) * dy);
++			l = std::min(l, a);
++			r = std::min(r, c);
++			t = std::min(t, u);
++			b = std::min(b, v);
++			cut[0] = std::min(cut[0], a + u);
++			cut[1] = std::min(cut[1], c + u);
++			cut[2] = std::min(cut[2], c + v);
++			cut[3] = std::min(cut[3], a + v);
++		}
++		const float offsets[] = { l + t, r + t, r + b, l + b };
++		// Round all cuts outwards on a common binary grid. Subdividing a
++		// straight edge at arbitrary floats can move on-edge pixel centres to
++		// the other side after the rasterizer's fixed-point vertex conversion.
++		auto outward = [](float amount) { return std::floor(amount * 128) / 128; };
++		l = outward(l);
++		r = outward(r);
++		t = outward(t);
++		b = outward(b);
++		const float w = 1 - l - r, h = 1 - t - b;
++		if (w <= 0 || h <= 0) {
++			return; // Unknown/empty region: retain the original submission.
++		}
++		const Point corners[] = { { l, t }, { 1 - r, t }, { 1 - r, 1 - b }, { l, 1 - b } };
++		float area = w * h;
++		for (int i = 0; i < 4; ++i) {
++			// Each side touches at least one expanded cell. Its contact point
++			// separates the two adjacent cuts; leave a small segment between them.
++			const float d = outward(0.98f * (cut[i] - offsets[i]));
++			if (d < 0.10f) {
++				shape.points[shape.count++] = corners[i];
++			} else {
++				const Point p = corners[i];
++				const Point horizontal = { p.x + (i == 0 || i == 3 ? d : -d), p.y };
++				const Point vertical = { p.x, p.y + (i < 2 ? d : -d) };
++				shape.points[shape.count++] = i & 1 ? horizontal : vertical;
++				shape.points[shape.count++] = i & 1 ? vertical : horizontal;
++				area -= 0.5f * d * d;
++			}
++		}
++		if (area > 0.92f) {
++			shape.count = 0;
++		}
++	}
++
++	template <typename Stream>
++	bool append(Stream &stream, const uint8_t *xy, const uint8_t *rgba_uv, const uint8_t *indices) {
++		constexpr uint16_t quad[] = { 0, 1, 2, 2, 3, 0 };
++		if (memcmp(indices, quad, sizeof(quad))) {
++			return false;
++		}
++		Attribute a[4];
++		memcpy(a, rgba_uv, sizeof(a));
++		const Point lo{ std::min(a[0].uv.x, a[2].uv.x), std::min(a[0].uv.y, a[2].uv.y) };
++		const Point hi{ std::max(a[0].uv.x, a[2].uv.x), std::max(a[0].uv.y, a[2].uv.y) };
++		if (!(lo.x >= 0 && lo.y >= 0 && hi.x <= 1 && hi.y <= 1 && lo.x < hi.x && lo.y < hi.y)) {
++			return false;
++		}
++		// Recover the two basis edges in texture space, including 90-degree
++		// packing, negative scales and mirrored slots. Reject non-rectangular UVs.
++		unsigned corner[4], mask = 0;
++		for (unsigned i = 0; i < 4; ++i) {
++			const Point uv = a[i].uv;
++			if (a[i].color != a[0].color || (uv.x != lo.x && uv.x != hi.x) || (uv.y != lo.y && uv.y != hi.y)) {
++				return false;
++			}
++			const unsigned id = (uv.x == hi.x) | ((uv.y == hi.y) << 1);
++			corner[id] = i;
++			mask |= 1u << id;
++		}
++		if (mask != 15) {
++			return false;
++		}
++		const unsigned key = unsigned(lo.x * width) * 37 + unsigned(lo.y * height) * 71 + unsigned(hi.x * width) * 17 + unsigned(hi.y * height);
++		unsigned slot = key & 127;
++		for (unsigned i = 0; i < 4; ++i) {
++			const unsigned candidate = (key + i) & 127;
++			const Shape &entry = shapes[candidate];
++			if (!entry.hi.x || (entry.lo.x == lo.x && entry.lo.y == lo.y && entry.hi.x == hi.x && entry.hi.y == hi.y)) {
++				slot = candidate;
++				break;
++			}
++		}
++		Shape &shape = shapes[slot];
++		if (shape.lo.x != lo.x || shape.lo.y != lo.y || shape.hi.x != hi.x || shape.hi.y != hi.y) {
++			trace(shape, lo, hi);
++		}
++		if (!shape.count) {
++			return false;
++		}
++		Point p[4];
++		memcpy(p, xy, sizeof(p));
++		const Point o = p[corner[0]], x = p[corner[1]], y = p[corner[2]], end = p[corner[3]];
++		const Point u{ x.x - o.x, x.y - o.y }, v{ y.x - o.x, y.y - o.y };
++		const float det = std::abs(u.x * v.y - u.y * v.x);
++		// CPU skinned/deformed quads can have the same indices. Never replace
++		// their piecewise mapping, nor a nearly collapsed pose, by one basis.
++		if (!(std::isfinite(det) && det >= 64 && det > 0.02f * (u.x * u.x + u.y * u.y + v.x * v.x + v.y * v.y) &&
++				std::abs(end.x - x.x - v.x) <= 0.0005f && std::abs(end.y - x.y - v.y) <= 0.0005f)) {
++			return false;
++		}
++		Point out[8];
++		Attribute attr[8];
++		const bool reverse = ((corner[0] + 1) & 3) != corner[1];
++		for (unsigned i = 0; i < shape.count; ++i) {
++			const Point s = shape.points[reverse ? shape.count - 1 - i : i];
++			out[i] = { o.x + u.x * s.x + v.x * s.y, o.y + u.y * s.x + v.y * s.y };
++			attr[i] = { a[0].color, { lo.x + (hi.x - lo.x) * s.x, lo.y + (hi.y - lo.y) * s.y } };
++		}
++		constexpr uint16_t fan[] = { 0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 6, 0, 6, 7 };
++		return stream.append(reinterpret_cast<const uint8_t *>(out), reinterpret_cast<const uint8_t *>(attr), shape.count,
++				reinterpret_cast<const uint8_t *>(fan), (shape.count - 2) * 3);
++	}
++};
++} // namespace Sts2Spine
+--- a/drivers/gles3/storage/texture_storage.cpp
++++ b/drivers/gles3/storage/texture_storage.cpp
+@@ -963,6 +963,7 @@
+ #ifdef ANDROID_ENABLED
+ 	// A proxy can alias the same GL storage on subsequent writes.
+ 	texture->sts2_alpha = {};
++	texture->sts2_spine_bounds.reset();
+ #endif
+ 	Texture proxy_tex;
+ 	proxy_tex.copy_from(*texture);
+@@ -1062,6 +1063,7 @@
+ 
+ #ifdef ANDROID_ENABLED
+ 	proxy_to->sts2_alpha = {};
++	proxy_to->sts2_spine_bounds.reset();
+ #endif
+ 	*tex = *proxy_to;
+ 
+@@ -1563,6 +1565,7 @@
+ #ifdef ANDROID_ENABLED
+ 	// Once a native consumer can write the texture, its alpha is unknown.
+ 	texture->sts2_alpha = {};
++	texture->sts2_spine_bounds.reset();
+ #endif
+ 
+ 	return texture->tex_id;
+@@ -1645,8 +1648,17 @@
+ 	if (texture->target == GL_TEXTURE_2D) {
+ 		if (texture->stored_cube_sides) {
+ 			texture->sts2_alpha = {};
++			texture->sts2_spine_bounds.reset();
+ 		} else if (Sts2PowerSaving::textures.load(std::memory_order_relaxed) && !texture->is_proxy && !texture->is_from_native_handle &&
+ 				w == texture->alloc_width && h == texture->alloc_height) {
++			if (mipmaps == 1 && p_image->has_meta(SNAME("_sts2_spine_page"))) {
++				const int side = !compressed && real_format == Image::FORMAT_RGBA8 ? 1 :
++						compressed && real_format == Image::FORMAT_ASTC_4x4 ? 4 :
++						compressed && real_format == Image::FORMAT_ASTC_8x8 ? 8 : 0;
++				if (side) {
++					texture->sts2_spine_bounds = Sts2Spine::Contour::measure(read.ptr(), read.size(), w, h, side);
++				}
++			}
+ 			// Only imports close to the cutoff may need a pre-shrink size.
+ 			const int pixels = w >= h && w >= 512 && w * h < 1024 * 1024 ? int(p_image->get_meta(SNAME("_sts2_large_art_pixels"), 0)) : 0;
+ 			if (!compressed && real_format == Image::FORMAT_RGBA8) {
+@@ -2381,6 +2393,7 @@
+ #ifdef ANDROID_ENABLED
+ 		// Includes an image taken over as a viewport override, even after detach.
+ 		texture->sts2_alpha = {};
++		texture->sts2_spine_bounds.reset();
+ #endif
+ 		texture->is_render_target = true;
+ 		texture->render_target = rt;
+--- a/drivers/gles3/storage/texture_storage.h
++++ b/drivers/gles3/storage/texture_storage.h
+@@ -45,6 +45,7 @@
+ 
+ #ifdef ANDROID_ENABLED
+ #include "sts2_alpha_geometry.h"
++#include "sts2_spine_contour.h"
+ #endif
+ 
+ namespace GLES3 {
+@@ -167,6 +168,7 @@
+ 	int alloc_height = 0;
+ #ifdef ANDROID_ENABLED
+ 	Sts2Alpha::Coverage sts2_alpha;
++	std::shared_ptr<Sts2Spine::Contour> sts2_spine_bounds;
+ #endif
+ 	Image::Format format = Image::FORMAT_R8;
+ 	Image::Format real_format = Image::FORMAT_R8;
+--- a/scene/resources/compressed_texture.cpp
++++ b/scene/resources/compressed_texture.cpp
+@@ -191,6 +191,12 @@
+ 			}
+ 		}
+ 	}
++	// The render thread needs the atlas classification, not the logical
++	// page dimensions. Measure only the actual level it will upload.
++	if (page == Sts2SpineAtlas::Page::Straight && !image->has_mipmaps() &&
++			PackedData::gles_input_owner(p_path) == 1 && PackedData::gles_input_owner(p_original_path + ".import") == 1) {
++		image->set_meta(SNAME("_sts2_spine_page"), true);
++	}
+ #endif
+ 
+ 	if (texture.is_valid()) {

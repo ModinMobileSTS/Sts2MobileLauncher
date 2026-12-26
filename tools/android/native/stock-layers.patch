@@ -1,0 +1,29 @@
+--- a/core/core_bind.cpp
++++ b/core/core_bind.cpp
+@@ -2105,6 +2105,7 @@
+ 	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_loading_budget_usec"), &Sts2SwapWork::loading_budget);
+ 	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_reduce_art_textures"), &Sts2PowerSaving::enable_textures);
+ #ifdef GLES3_ENABLED
++	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_enable_stock_layers"), &Sts2PowerSaving::enable_stock_layers);
+ 	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_cache_key"), &ShaderGLES3::warmup_key);
+ 	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_input_owner", "path"), &PackedData::gles_input_owner);
+ 	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_inputs_2d_v2", "path", "load", "scan"), &ShaderGLES3::warmup_inputs);
+--- a/platform/android/sts2_power_saving.h
++++ b/platform/android/sts2_power_saving.h
+@@ -8,7 +8,16 @@
+ namespace Sts2PowerSaving {
+ // The full pack opts in once, before room loads. Texture imports may run on workers.
+ inline std::atomic<bool> textures{ false };
++// Effects that depend on the game's screen consumers are not part of the
++// general artwork opt-in. Wait until the full pack has checked loaded mods.
++inline std::atomic<bool> stock_layers{ false };
+ 
++inline void enable_stock_layers() {
++	if (textures.load(std::memory_order_relaxed)) {
++		stock_layers.store(true, std::memory_order_relaxed);
++	}
++}
++
+ inline void enable_textures() {
+ 	textures.store(true, std::memory_order_relaxed);
+ }

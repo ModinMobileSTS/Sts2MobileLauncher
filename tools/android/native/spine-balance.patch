@@ -1,0 +1,46 @@
+--- a/spine_godot/SpineSprite.cpp
++++ b/spine_godot/SpineSprite.cpp
+@@ -959,12 +959,42 @@
+ 		} else if (attachment->getRTTI().isExactly(spine::MeshAttachment::rtti)) {
+ 			auto *mesh = (spine::MeshAttachment *) attachment;
+ 
++			// Estimate lost stream edges only. The renderer still validates the
++			// actual transform, clip, sampler, lighting and batch capacity. Look
++			// left at the selected path and right at a possible ordinary draw;
++			// never use the next child's stale material from the preceding pose.
++			auto adjacent = [&](int step) {
++				auto *page = static_cast<spine::AtlasRegion *>(mesh->getRegion())->page;
++				for (int j = i + step; j >= 0 && j < n; j += step) {
++					auto *other = skeleton->getDrawOrder()[j];
++					if (slot_nodes[other->getData().getIndex()].size()) return false;
++					auto *next = other->getAttachment();
++					if (!next || !other->getBone().isActive()) continue;
++					if (other->getData().getBlendMode() != spine::BlendMode_Normal || other->getColor().a == 0) return false;
++					auto *child = mesh_instances[j];
++					if (step < 0) {
++						if (child->gpu_slot.active || !child->standard_material || child->renderer_object != page->texture) return false;
++					} else if (next->getRTTI().isExactly(spine::RegionAttachment::rtti)) {
++						auto *region = static_cast<spine::RegionAttachment *>(next);
++						if (region->getSequence() || static_cast<spine::AtlasRegion *>(region->getRegion())->page != page) return false;
++					} else if (next->getRTTI().isExactly(spine::MeshAttachment::rtti)) {
++						auto *candidate = static_cast<spine::MeshAttachment *>(next);
++						if (candidate->getSequence() || static_cast<spine::AtlasRegion *>(candidate->getRegion())->page != page) return false;
++					} else {
++						return false;
++					}
++					return child->get_index() - mesh_instance->get_index() == j - i && child->is_visible() && !child->get_use_parent_material();
++				}
++				return false;
++			};
++
+ 			// Preserve slot order, events, deformation, attachment-specific overrides
+ 			// and clipping. Route only simple weighted geometry before CPU skinning.
+ 			if (Sts2Skinning::shader.is_valid() && mesh->getBones().size() && !mesh->getSequence() &&
+ 				!slot->getDeform().size() && !skeleton_clipper->isClipping() && normal_material.is_null() &&
+ 				slot->getData().getBlendMode() == spine::BlendMode_Normal && !slot_nodes[slot->getData().getIndex()].size() &&
+-				!mesh_instance->get_use_parent_material() && mesh_instance->gpu_slot.prepare(*mesh, *skeleton)) {
++				mesh_instance->gpu_slot.worthwhile(*mesh, adjacent) && !mesh_instance->get_use_parent_material() &&
++				mesh_instance->private_slot() && mesh_instance->gpu_slot.prepare(*mesh, *skeleton)) {
+ 				auto &skin = *mesh_instance->gpu_slot.binding;
+ 				const auto &color = mesh->getColor();
+ 				skin.tint = Color(tint.r * color.r, tint.g * color.g, tint.b * color.b, tint.a * color.a);
