@@ -124,6 +124,8 @@ public class CloudManagementTest {
 
 	private String readLocal() throws IOException { return new String(Files.readAllBytes(local.toPath()), StandardCharsets.UTF_8); }
 	private void writeLocal(String value) throws IOException { Files.write(local.toPath(), value.getBytes(StandardCharsets.UTF_8)); }
+	private static String readUtf8(java.nio.file.Path path) throws IOException { return new String(Files.readAllBytes(path), StandardCharsets.UTF_8); }
+	private static void writeUtf8(java.nio.file.Path path, String value) throws IOException { Files.write(path, value.getBytes(StandardCharsets.UTF_8)); }
 
 	private void request(Socket socket) throws IOException {
 		try (socket) {
@@ -312,6 +314,92 @@ public class CloudManagementTest {
 		assertNull(queue(Provider.WEBDAV).pending(Action.PULL));
 		WebDavSettings.saveConnection(context, url(), "other", "", "slot");
 		assertFalse(new WebDavSyncManager(context).getStatus().hasBaseline);
+	}
+
+	@Test public void completedRunAndItsBackupStayOutOfRepeatedPullsWithoutDeletingCloudFiles() throws Exception {
+		String slot = "modded/profile2/saves/";
+		String current = slot + "current_run.save";
+		String backup = current + ".backup";
+		String history = slot + "history/100.run";
+		String game = "{\"start_time\":100,\"rng\":{\"seed\":\"same\"},\"run_time\":80}";
+		String prior = game.replace(":80", ":45");
+		String end = "{\"start_time\":100,\"seed\":\"same\",\"win\":false,\"was_abandoned\":true}";
+		File account = new CloudSaveSession(context, Provider.WEBDAV).accountRoot;
+		File save = new File(account, current);
+		File previous = new File(account, backup);
+		files.put(current, game);
+		files.put(backup, prior);
+		assertNull(sync(Action.PULL, null).error);
+		assertEquals(game, readUtf8(save.toPath()));
+		assertEquals(prior, readUtf8(previous.toPath()));
+		Files.delete(save.toPath());
+		Files.delete(previous.toPath());
+		Files.createDirectories(new File(account, slot + "history").toPath());
+		writeUtf8(new File(account, history).toPath(), end);
+		assertNull(sync(Action.PUSH, null).error);
+		files.put(slot + "prefs.save", "{}");
+		for (int pass = 0; pass < 2; pass++) {
+			Result result = sync(Action.PULL, null);
+			assertNull(result.message, result.error);
+			assertTrue(result.message.contains(context.getString(R.string.cloud_finished_run_skipped, 2)));
+			assertFalse(save.exists());
+			assertFalse(previous.exists());
+			assertEquals(game, files.get(current));
+			assertEquals(prior, files.get(backup));
+			assertEquals(end, files.get(history));
+			assertEquals("{}", readUtf8(new File(account, slot + "prefs.save").toPath()));
+		}
+		// A conflicting change to progress still requires fresh consent. Selecting cloud wins.
+		files.put(PATH, CLOUD);
+		writeLocal("{\"total_playtime\":999}");
+		Result conflict = sync(Action.PULL, null);
+		assertEquals(Failure.CONFLICT, Failure.classify(conflict.error));
+		assertFalse(save.exists());
+		Result forced = sync(Action.PULL, conflict.session.conflict);
+		assertNull(forced.message, forced.error);
+		assertEquals(game, readUtf8(save.toPath()));
+		assertEquals(prior, readUtf8(previous.toPath()));
+		assertEquals(CLOUD, readLocal());
+	}
+
+	@Test public void missingMultiplayerRunNeedsMatchingLocalHistoryAndUnchangedBoundCloudBytes() throws Exception {
+		String slot = "modded/profile2/saves/";
+		String current = slot + "current_run_mp.save";
+		String game = "{\"start_time\":200,\"rng\":{\"seed\":\"ABC\"},\"run_time\":10}";
+		String end = "{\"start_time\":200,\"seed\":\"ABC\",\"win\":true}";
+		File account = new CloudSaveSession(context, Provider.WEBDAV).accountRoot;
+		File save = new File(account, current);
+		File record = new File(account, slot + "history/200.run");
+		Files.createDirectories(record.getParentFile().toPath());
+		writeUtf8(record.toPath(), end);
+		files.put(current, game);
+		assertNull(sync(Action.PULL, null).error); // No common baseline yet.
+		assertEquals(game, readUtf8(save.toPath()));
+		Files.delete(save.toPath());
+		assertNull(sync(Action.PULL, null).error);
+		assertFalse(save.exists());
+		File other = new File(account, "profile2/saves/history/200.run");
+		Files.createDirectories(other.getParentFile().toPath());
+		Files.move(record.toPath(), other.toPath());
+		assertNull(sync(Action.PULL, null).error);
+		assertEquals(game, readUtf8(save.toPath()));
+		for (String unrelated : List.of(end.replace("ABC", "abc"), end.replace("200", "201"),
+				end.replace("true", "null"), end + "{")) {
+			Files.delete(save.toPath());
+			writeUtf8(record.toPath(), unrelated);
+			assertNull(sync(Action.PULL, null).error);
+			assertEquals(game, readUtf8(save.toPath()));
+		}
+		Files.delete(save.toPath());
+		writeUtf8(record.toPath(), end);
+		String changed = game.replace(":10", ":20");
+		files.put(current, changed);
+		assertNull(sync(Action.PULL, null).error);
+		assertEquals(changed, readUtf8(save.toPath()));
+		Files.delete(save.toPath());
+		WebDavSettings.saveConnection(context, url(), "other", "", "slot");
+		assertNull(sync(Action.PULL, null).error);
+		assertEquals(changed, readUtf8(save.toPath()));
 	}
 
 	@Test public void invalidRemoteAndLocalNeverReplaceGoodProgress() throws Exception {

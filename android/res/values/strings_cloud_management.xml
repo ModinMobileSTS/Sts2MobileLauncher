@@ -25,5 +25,6 @@
     <string name="cloud_no_preview">Could not load all save details. Check both copies before choosing.</string>
     <string name="cloud_whole_scope">This choice applies to all supported files in this profile, not just the conflicting slots. Files missing from the chosen side are not deleted on the other side.</string>
     <string name="cloud_results">Save maintenance</string>
+    <string name="cloud_finished_run_skipped">Skipped %1$d cloud file(s) for runs already finished on this device. The cloud copies were kept.</string>
     <string name="cloud_damage_blocked">A save appears damaged: %1$s. Check the save comparison and restore a valid copy before syncing.</string>
 </resources>
