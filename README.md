@@ -28,6 +28,8 @@
 
 With a matching full pack, power saving also uses lighter shaders for recognized water, fire, attack, form and card effects. Ripples, impact flashes and Doom tints can look different. The menu stops blurring when clear, and the damage vignette stops drawing between hits. Shader compatibility is a separate setting. To compare with the original effects, turn power saving off and restart the game.
 
+Power saving also reduces particle density in waterfalls, sand, mist, combat bursts, character effects, events and menus. Some drifting sparks follow simpler paths. Card trails still fade out; effects tied to reward amounts, healing or completion signals keep their original controls.
+
 Optional [source-built Android engine and runtime](doc/build/building-and-packaging.md#native-perf): [Godot 4.5.1](https://github.com/godotengine/godot/tree/4.5.1-stable), [Swappy](https://github.com/godotengine/godot-swappy) and [Mono 9.0.7](https://github.com/dotnet/runtime/tree/v9.0.7). The GLES build submits the frame before waiting for the FPS cap, batches card cleanup in Godot on v0.115.0, and pairs with Mono to prepare frequently compiled methods during loading. Keep the matching signed template APK to roll back native libraries without deleting data.
 
 On OpenGL ES, the matching local build prepares a shared particle program for treasure gold and related effects in v0.114.0 and v0.115.0. With GLES preparation and learning enabled, it can also prepare previously missed particle and canvas programs on the next launch. This can add startup work; [performance records](doc/build/adb-automation-debugging.md#performance-recording) distinguish compilation from loading a cached program.
