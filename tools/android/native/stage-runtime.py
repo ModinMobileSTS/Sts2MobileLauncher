@@ -136,7 +136,7 @@ def stage(out, mode):
                     'spine-atlas.patch', 'spine-mesh.patch', 'spine-stream-cache.patch', 'card-direct.patch',
                     'alpha-geometry.patch', 'particle-draw.patch', 'canvas-static.patch', 'canvas-replay.patch',
                     'clear-transition.patch', 'astc-bounds.patch', 'canvas-coverage.patch', 'frame-work.patch',
-                    'canvas-idle.patch'])
+                    'canvas-idle.patch', 'powervr-cache.patch'])
     check_build(engine, {ENGINE}, [*patches, 'apply-series.sh', 'build-godot.sh', 'PatchGodotSwap.java'])
     root = out.parent
     notices = {
