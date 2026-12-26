@@ -108,6 +108,11 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/AndroidParticlePreprocessPatches.cs" \
     "STS2AndroidPortCompat/Patches/PowerSavingBackgrounds.cs" \
     "STS2AndroidPortCompat/Patches/PowerSavingEffects.cs" \
+    "STS2AndroidPortCompat/Patches/PowerSavingArt.cs" \
+    "STS2AndroidPortCompat/Patches/PowerSavingScreens.cs" \
+    "STS2AndroidPortCompat/Patches/PowerSavingUi.cs" \
+    "STS2AndroidPortCompat/Patches/PowerSavingShaders.cs" \
+    "STS2AndroidPortCompat/Patches/PowerShaderCatalog.cs" \
     "STS2AndroidPortCompat/Patches/PowerSavingSpine.cs" \
     "STS2AndroidPortCompat/Patches/PowerSavingScenery.cs" \
     "STS2AndroidPortCompat/Patches/PowerSavingLights.cs" \

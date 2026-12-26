@@ -85,6 +85,9 @@
 
 ### 省电模式(实验)
 
+- `PowerShaderCatalog` 仅接收实际 `Shader.Code`（LF）的 SHA-256；VisualShader 用 Godot 生成结果，`#include` 还要核对实际 `ShaderInclude.Code`。跨版本共用正文、按混合模式区分变体；来源与宿主结构独立检查，禁止用路径代替内容、改写共享资源或订阅全树来补覆盖。`PowerSavingArt` 仅遍历已审计工厂、宿主和原版嵌套场景，不能遍历真实卡牌所在的子视口、改写 Spine 槽或粒子过程材质。`PowerSavingUi` 保留菜单输入拦截、原版补间和受伤重播；`PowerSavingScreens` 与 `PowerSavingEffects` 对显式拷贝和消费者一并处理，灰度层移至已存在的子视口合成，额外内容恢复原边界。
+- 省电变体优先于普通兼容替换；原版和省电程序分别按实际画布用途准备，GLES 缓存和学习指纹包含启动省电开关。`FramePreparation.Tests` 可用 `STS2_FRAME_POWER_PCK` 指定本地各版原版 PCK（缺省复用 `STS2_FRAME_FLOOR_PCK`），真实 GLES 对照菜单、红边、读屏、嵌套卡牌、MOD、内容修改、预热与实例隔离。无原版输入时仍验证变体绘制与错误正文拒绝。实机核对菜单开合和点击、低血重播、攻击与异常卡、不同暗港图层及瀑布、兼容开关切换、冷缓存重启。
+
 - `PowerSavingBackgrounds` 只处理原版背景工厂、菜单和先古背景；粒子使用实际数量而非仅调密度，GPU 开插值，CPU 仅在有原生插值时降低模拟频率。避免重复进树叠减、冻结整个背景、改角色骨骼或玩家意图。独立攻击光点只处理按计时结束的火焰爆发、重击、华丽收场，不改等待 `Finished` 的命中特效。
 - `PowerSavingEffects` 按已知场景和材质减少非必要读屏，不依赖着色器兼容开关，不改共享资源。上述文件都需在 legacy 清单中。用 `FramePreparation.Tests` 两种形状分别在未设置 `STS2_FRAME_POWER_SAVING`（缺键默认开）、`0`（显式关）和 `1`（显式开）下跑真实 GLES。真机对照同帧率的普通战斗、无厌沙虫、帝皇蟹、攻击特效和关闭后重启。
 - `PowerSavingLights` 仅简化暗港已核对的原版反射，粒子混合组不能去裁剪；`PowerSavingScenery` 只合成密林连续三层静态底图，不隐藏场景节点，动态雾层、特殊房间与 MOD 覆盖不纳入。渲染端缩放成功和回退都须通知实际目标尺寸；移动、换图、显隐变化恢复实时绘制，离房释放唯一合成目标。两项随上述真实 GLES 回归核对画面、绘制数、资源隔离和退出。
