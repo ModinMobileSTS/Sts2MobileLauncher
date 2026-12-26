@@ -6,6 +6,7 @@
 
 - **启动策略**：`android_input_mode=peripheral` 仅启动时读取，跳过自动观察器、触摸出牌、预览、二次确认、Tooltip、手牌与表情补丁；不处理双指或菜单手指拖动，不阻断原版输入。必须独立保留光标恢复、Android Back、手柄扳机、菜单滚轮与焦点跟随。回归：`MobileHotPath.Tests -- --peripheral`、`FramePreparation.Tests`、`AndroidSettingsMerge.Tests`。
 - **自动模式（默认）**：由 full compat 的 `MobileInputPolicy` / `MobileInputPolicyPatches` 按实际输入自动切换，不按设备连接切换、不轮询或每帧扫描。真实硬件键首按、鼠标按键/滚轮或累计 4 逻辑像素净移动恢复 PC 交互；下一次手指按下恢复触屏设置。虚拟全键盘/IME、系统音量/Back 与手柄不得冒充实体键盘；浮动触屏鼠标经 `onSyntheticTouchMouseEvent()` 显式标 Touch，引擎仿真 `Device=-1` 同属触屏。实体 Escape 保留真实可重绑定按下/松开，Android Back 才走 cancel/pause。
+- **Android Back**：Godot 4.5.1 的物理 `KEYCODE_BACK` 每次按下（含 echo）先入队一个延迟窗口通知；Android 在 `Main::iteration` 前派发按键，`SceneTree.GetFrame()` 可能在通知前随物理步进变化。`AndroidBackDispatch` 按 `Engine.GetProcessFrames()` 在同一轮逐个抵消配对通知，不能按时间或帧整体限流。仅窗口通知、普通 `back_button` action、实体 Escape、同轮第二次主动按下必须独立。回归：`MobileInputPolicy.Tests`。
 - **来源 ABI**：固定为 `GodotInputSourceHost` singleton + `android_input_source(int)`（`Unknown=0`、`Touch=1`、`HardwareMouse=2`、`HardwareKeyboard=3`、`Virtual=4`）。先 `Connect` 再 `bindInputSource(long)` 传 plugin 的 `GetInstanceId`；staged pooled runnable 携带 source/epoch，native 派发前在 Godot 主线程同步发边界，C# 先 flush 旧来源再更新。`NGame` Ready 后通过 root 最后一个 sibling 的 plain Node + GDScript `_input` 信号先于游戏/GUI 观察（不得依赖无胶水的 C# 节点 override，不得用 UI 线程瞬时全局 bool 推测来源）。
 - **手柄选牌**：原版手柄选择与指针点击最终共享回调。只在 `NCardHolder.EmitPressed` 的同步信号范围（103 直接在 `_GuiInput` 处理 `MegaInput.select`）按 holder 区分，不以最近一次输入、设备连接或方向导航推测来源。战斗与奖励/单卡选择走原版，不把手柄当作实体键盘、不中断指针锁。`MobileHotPath.Tests` 默认与 `-p:LegacyIntent=true` 分别覆盖延迟和直接发信号。
 - **手势锁与 Reset 区分**：
