@@ -1,13 +1,18 @@
 package com.godot.game;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.net.Uri;
 import android.view.ContextThemeWrapper;
 import android.view.View;
+import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.ListView;
+import android.widget.TextView;
 
 import androidx.appcompat.app.AlertDialog;
 import androidx.recyclerview.widget.GridLayoutManager;
@@ -25,6 +30,7 @@ import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.annotation.LooperMode;
+import org.robolectric.shadows.ShadowChoreographer;
 import org.robolectric.shadows.ShadowDialog;
 
 import java.io.ByteArrayInputStream;
@@ -36,6 +42,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -78,6 +85,134 @@ public class ModsPageOrderingTest {
 		setField(page, "adapter", construct("ModsListAdapter", new Class<?>[]{ModsPage.class}, page));
 		search = new EditText(context);
 		setField(page, "searchInput", search);
+	}
+
+	@Test @Config(qualifiers = "en-rUS-w360dp-h960dp-mdpi")
+	@GraphicsMode(GraphicsMode.Mode.NATIVE)
+	public void firstScanRevealsCardsOnceAndRescanKeepsTheScrolledListReadOnly() throws Exception {
+		File mods = repository.getModsRootDir();
+		Files.createDirectories(mods.toPath());
+		for (int i = 0; i < 30; i++) {
+			String id = "Card" + i;
+			Files.write(new File(mods, id + ".json").toPath(), ("{\"id\":\"" + id + "\",\"name\":\"" + id + "\"}").getBytes(StandardCharsets.UTF_8));
+		}
+		try (ActivityController<Activity> host = Robolectric.buildActivity(Activity.class)) {
+			Activity activity = host.get();
+			activity.setTheme(R.style.Theme_Sts2ExtraSettings);
+			host.setup();
+			ShadowChoreographer.setPaused(true);
+			ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+			page = new ModsPage(activity, repository, actions);
+			View root = page.build();
+			activity.setContentView(root);
+			layoutPage(root, 360);
+			RecyclerView list = field(page, "recyclerView");
+			GridLayoutManager grid = (GridLayoutManager) list.getLayoutManager();
+			assertTrue(ModsPageOrderingTest.<View>field(page, "searchInput").isShown());
+			assertEquals(0, list.getAdapter().getItemCount());
+			assertEquals(0, list.getChildCount());
+
+			finishScan();
+			advanceFrames(4);
+			View first = grid.findViewByPosition(1);
+			assertNotNull(first);
+			assertTrue(list.getAlpha() > 0f && list.getAlpha() < 1f);
+			assertTrue(list.getTranslationY() > 0f);
+			int fading = cardPixel(root, first);
+			advanceFrames(10);
+			assertEquals(1f, list.getAlpha(), 0f);
+			assertEquals(0f, list.getTranslationY(), 0f);
+			assertNotEquals(ExtraSettingsUi.COLOR_BACKGROUND, fading);
+			assertNotEquals(cardPixel(root, first), fading);
+
+			grid.scrollToPositionWithOffset(12, -15);
+			advanceFrames(2);
+			View card = grid.findViewByPosition(12);
+			int top = card.getTop();
+			String id = ((TextView) card.findViewWithTag("title")).getText().toString();
+			repository.setModNote(id, "New title");
+			call(page, "refreshList", new Class<?>[0]);
+			assertSame(card, grid.findViewByPosition(12));
+			CompoundButton toggle = card.findViewWithTag("switch");
+			toggle.performClick();
+			assertTrue(toggle.isChecked());
+			assertFalse(repository.isModDisabled(repository.loadSettingsJson(), id));
+			finishScan();
+			advanceFrames(2);
+			card = grid.findViewByPosition(12);
+			assertEquals(top, card.getTop());
+			assertEquals("New title", ((TextView) card.findViewWithTag("title")).getText().toString());
+			assertEquals(1f, list.getAlpha(), 0f);
+			card.findViewWithTag("switch").performClick();
+			assertTrue(repository.isModDisabled(repository.loadSettingsJson(), id));
+			call(page, "setFilter", new Class<?>[]{String.class}, "disabled");
+			advanceFrames(2);
+			assertEquals(List.of(id), displayedIds());
+			assertEquals(1f, list.getAlpha(), 0f);
+			ModsPageOrderingTest.<EditText>field(page, "searchInput").setText("no such card");
+			advanceFrames(12);
+			findAction(root, R.string.mod_no_filter_results, View.FIND_VIEWS_WITH_TEXT);
+			assertEquals(1f, list.getAlpha(), 0f);
+		}
+	}
+
+	private static void advanceFrames(int count) {
+		for (int i = 0; i < count; i++) {
+			org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(16));
+		}
+	}
+
+	private static int cardPixel(View root, View card) {
+		// Draw through the parent so the sample includes the list's composited opacity.
+		int[] origin = new int[2], position = new int[2];
+		root.getLocationInWindow(origin);
+		card.getLocationInWindow(position);
+		Bitmap pixel = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+		Canvas canvas = new Canvas(pixel);
+		canvas.translate(origin[0] - position[0] - 8, origin[1] - position[1] - card.getHeight() / 2);
+		root.draw(canvas);
+		return pixel.getPixel(0, 0);
+	}
+
+	@Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+	public void disabledAnimationsShowTheFirstMatchingCardImmediately() throws Exception {
+		repository.ensureAppDirectories();
+		for (String id : List.of("Match", "Other")) {
+			Files.write(new File(repository.getModsRootDir(), id + ".json").toPath(), ("{\"id\":\"" + id + "\"}").getBytes(StandardCharsets.UTF_8));
+		}
+		Method scale = ValueAnimator.class.getDeclaredMethod("setDurationScale", float.class);
+		float original = ValueAnimator.getDurationScale();
+		try {
+			scale.invoke(null, 0f);
+			View root = page.build();
+			ModsPageOrderingTest.<EditText>field(page, "searchInput").setText("Match");
+			finishScan();
+			layoutPage(root, 360);
+			root.getViewTreeObserver().dispatchOnPreDraw();
+			RecyclerView list = field(page, "recyclerView");
+			assertEquals(List.of("Match"), displayedIds());
+			assertEquals(1f, list.getAlpha(), 0f);
+			assertEquals(0f, list.getTranslationY(), 0f);
+		} finally {
+			scale.invoke(null, original);
+		}
+	}
+
+	@Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+	public void emptyAndFailedScansShowTheirMessagesWithoutAnEntrance() throws Exception {
+		repository.ensureAppDirectories();
+		View root = page.build();
+		RecyclerView list = field(page, "recyclerView");
+		finishScan();
+		layoutPage(root, 360);
+		findAction(root, R.string.status_no_mods, View.FIND_VIEWS_WITH_TEXT);
+		assertEquals(1f, list.getAlpha(), 0f);
+		Files.write(repository.getSettingsFile().toPath(), "not json".getBytes(StandardCharsets.UTF_8));
+		ModsPageOrderingTest.<View>field(page, "rescanChip").performClick();
+		finishScan();
+		layoutPage(root, 360);
+		findAction(root, R.string.error_operation_failed, View.FIND_VIEWS_WITH_TEXT);
+		assertEquals(1f, list.getAlpha(), 0f);
 	}
 
 	@Test @Config(qualifiers = "en-rUS-w680dp-h960dp-mdpi")
@@ -480,7 +615,7 @@ public class ModsPageOrderingTest {
 		load(mods("A", "B")); // These entries deliberately exist only in the loaded snapshot.
 		select("B");
 		assertEquals(Collections.singletonList(entries.get("B")), call(page, "selectedEntries", new Class<?>[0]));
-		call(page, "showLoading", new Class<?>[]{int.class}, R.string.mod_list_loading);
+		call(page, "beginLoading", new Class<?>[0]);
 		assertEquals(Collections.emptyList(), call(page, "selectedEntries", new Class<?>[0]));
 	}
 

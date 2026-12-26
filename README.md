@@ -74,6 +74,8 @@ In **About**, the refresh icon next to **Auto check** checks for launcher update
 
 Expand **About → Contributors** to fetch the launcher and compatibility pack contributors from GitHub. Each person appears once, bot accounts are excluded, and tapping a username opens their GitHub profile.
 
+**Installed MODs:** Search is available as soon as you open the tab. Cards fade in together when the scan finishes. Rescanning keeps the current cards in place, with edits paused until the new list is ready.
+
 **Export installed MODs:** Expand a MOD card and tap the download icon, or long-press a card, select MODs and tap **Export**. Choose a destination in the system file picker. One MOD produces a ZIP you can import directly. For multiple MODs, extract the outer ZIP first, then import the individual ZIPs. [Which files are included](doc/modding/mod-and-compat-notes.md#mod-export)
 
 **Steam Workshop:** Reopening a public list within five minutes can reuse its first page. Older lists (up to 24 hours) are marked as saved while refreshing. Starting or stopping a download updates its button in place without shifting neighboring cards or taking focus from them. Required MODs are checked against Steam and the current local installation. An incomplete check can be retried. Compatible Workshop access selects a route for public Steam pages, images and API calls, not the MOD download source. UGC defaults to six parallel chunks on unmetered connections and two on metered connections; manual settings take precedence. [Workshop settings](doc/modding/mod-and-compat-notes.md)

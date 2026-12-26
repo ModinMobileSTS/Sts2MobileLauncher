@@ -54,6 +54,7 @@
   - `GamePage`：MD3 深色仪表盘（顶部 Steam chip、渐变 hero 启动卡/空状态卡、MOD/存档状态卡、4 列维护/高级工具，其中高级工具入口打开“启动配置”而非全局兼容包）。
   - `SettingsPage`：顶部“画面 / 操作 / 存档 / 系统”分段切换，下拉改为 BottomSheet 单选；首次/默认推荐图形设置为 OpenGL ES、`msaa=0`、`vsync=off`、`android_screen_rotation_mode=user_landscape`（`android_flip_screen_180` 仅兼容同步）；新建配置在支持高刷（> 60 Hz）的设备默认 `fps_limit=120`，否则 `60`。系统分区默认开启 `android_low_level_optimization_enabled` 及其四个细项（`gles`/`combat_code`/`vfx`/`learning`），并提供默认关闭的独立「降低战斗渲染分辨率」开关与比例选择（`android_combat_render_scale_enabled=false`、`android_combat_render_scale_percent=80`）、默认关闭的设备偏好「性能记录」（`sts2_extra_settings.android_performance_recording_enabled`，不写入存档）。
   - `ModsPage`：MOD 总开关、搜索框、横向滚动 Chip（Nexus 入口当前隐藏）、折叠卡片与本地备注显示名（只用于 UI）、自动依赖/版本/文件与平面 `mod_list` 顺序告警（可一键按 `ModManager.SortModList` 重写）、纯展示分组（仅存 `sts2_mod_profiles`，不移动真实文件、不参与加载顺序，旧 `.sts2_mod_group` 仅兼容读取）。
+  - **MOD 列表首帧**：扫描前不插加载行，首批分组和卡片仅在列表容器做一次入场，不给回收行加动画。页内重扫保留旧列表供浏览，不允许用旧快照编辑；同一清单也要刷新备注、开关和历史。回归：`ModsPageOrderingTest`。
   - **MOD 搜索快照性能护栏**：搜索快照包含归一化搜索文本、manifest mtime、展示分组与保存顺序 rank；**禁止**每次输入重算依赖告警、读文件时间或扫描分组目录；拖拽同步内存顺序/分组并失效旧扫描。
 - **设置 → 系统 → 存储空间管理**：`StorageActivity` 后台只读扫描 `files` 和 `cache`，跳过链接。按全局/隔离 MOD 安装归属与工坊索引分类，不按目录名猜来源，不触发事务恢复或索引迁移。空间图与列表同层同序，仅 `files` 条目能跳转文件管理预选。快捷清理严格限定可重建的工坊首页、旧分享/临时预览和单独勾选的归档日志，删除前复核路径、长度和修改时间，不递归删除缓存目录。回归：`StorageUsageTest`、`StorageCleanupTest`、`StorageTreemapTest`、`StorageActivityTest`、`FileBrowserSelectionTest`。
 - **文件浏览器与日志查看器（`FileBrowserActivity` / `LogViewerActivity` / `LogFileViewerActivity`）**：

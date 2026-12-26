@@ -14,7 +14,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.Parcelable;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.text.Editable;
@@ -33,6 +32,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -48,6 +48,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.text.SpannableString;
 
 import androidx.appcompat.widget.PopupMenu;
+import androidx.core.view.OneShotPreDrawListener;
 import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.LinearLayoutManager;
@@ -154,7 +155,6 @@ public final class ModsPage {
 	private MaterialButton profilesChip;
 	private MaterialButton groupsChip;
 	private MaterialButton rescanChip;
-	private Parcelable pendingListState;
 	private int chipScrollX;
 	private boolean suppressChipScrollCapture;
 	private String filter = "all";
@@ -221,6 +221,7 @@ public final class ModsPage {
 			@Override public void onViewDetachedFromWindow(View view) {
 				scanGeneration.incrementAndGet();
 				loadedSnapshot = null;
+				finishListEntrance();
 				if (groupManageSheet != null) groupManageSheet.dismiss();
 				if (issuesSheet != null) issuesSheet.dismiss();
 				if (pendingSearchRefresh != null) {
@@ -763,7 +764,7 @@ public final class ModsPage {
 	private void refreshList(boolean forceRescan) {
 		if (mutationRunning) return;
 		int expectedGeneration = scanGeneration.incrementAndGet();
-		showLoading(R.string.mod_list_loading);
+		beginLoading();
 		MOD_SCAN_EXECUTOR.execute(() -> {
 			try {
 				if (forceRescan) ModManifestCache.invalidatePath(repository.getModsRootDir());
@@ -800,23 +801,37 @@ public final class ModsPage {
 		});
 	}
 
-	private void showLoading(int messageRes) {
-		if (loadedSnapshot != null && recyclerView != null && recyclerView.getLayoutManager() != null) {
-			pendingListState = recyclerView.getLayoutManager().onSaveInstanceState();
-		}
+	private void beginLoading() {
+		// Leave the adapter empty on entry and keep the last rows read-only during a rescan.
 		loadedSnapshot = null;
-		currentBuckets.clear();
-		listItems.clear();
-		if (adapter != null) adapter.submit(Collections.singletonList(ListItem.empty(messageRes)));
 		updateManifestControls();
 		updateSelectionActionsPanel();
-		updateWarningBadge();
 		if (groupManageList != null) populateGroupManageList(groupManageList, groupManageSheet);
+	}
+
+	private void animateListEntrance() {
+		if (recyclerView == null || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ValueAnimator.areAnimatorsEnabled())) return;
+		// Start after the first viewport has been bound and measured, not while building its cards.
+		OneShotPreDrawListener.add(recyclerView, () -> {
+			if (adapter.items.isEmpty() || adapter.items.get(0).type != TYPE_GROUP) return;
+			recyclerView.setAlpha(0f);
+			recyclerView.setTranslationY(ExtraSettingsUi.dp(context, 8));
+			recyclerView.animate().alpha(1f).translationY(0f).setDuration(160)
+				.setInterpolator(new DecelerateInterpolator()).start();
+		});
+	}
+
+	private void finishListEntrance() {
+		if (recyclerView == null || recyclerView.getAlpha() == 1f) return;
+		recyclerView.animate().cancel();
+		recyclerView.setAlpha(1f);
+		recyclerView.setTranslationY(0f);
 	}
 
 	private void updateManifestControls() {
 		boolean ready = loadedSnapshot != null;
 		if (masterSwitch != null) masterSwitch.setEnabled(ready);
+		if (warningAction != null) warningAction.setEnabled(ready);
 		if (profilesChip != null) profilesChip.setEnabled(ready);
 		if (groupsChip != null) groupsChip.setEnabled(ready);
 		if (rescanChip != null) rescanChip.setEnabled(!mutationRunning);
@@ -831,7 +846,10 @@ public final class ModsPage {
 		modNotesById.clear();
 		modNotesById.putAll(loaded.notes);
 		currentGameVersion = loaded.gameVersion;
-		if (masterSwitch != null) masterSwitch.setChecked(repository.isModLoadingEnabled(cachedSettings));
+		if (masterSwitch != null) {
+			masterSwitch.setChecked(repository.isModLoadingEnabled(cachedSettings));
+			masterSwitch.jumpDrawablesToCurrentState();
+		}
 		updateManifestControls();
 		rebuildModIssues(loaded.mods);
 		Set<String> installedIds = new HashSet<>();
@@ -852,7 +870,8 @@ public final class ModsPage {
 		currentBuckets.clear();
 		listItems.clear();
 		listItems.add(ListItem.error(exception));
-		adapter.submit(new ArrayList<>(listItems));
+		finishListEntrance();
+		adapter.replaceSnapshot();
 		updateSelectionActionsPanel();
 		issuesByModId.clear();
 		currentIssues.clear();
@@ -862,6 +881,10 @@ public final class ModsPage {
 	private void rebuildFilteredList() {
 		if (loadedSnapshot == null || cachedSettings == null || adapter == null) {
 			return;
+		}
+		if (pendingSearchRefresh != null) {
+			mainHandler.removeCallbacks(pendingSearchRefresh);
+			pendingSearchRefresh = null;
 		}
 		clearDragGhost(false);
 		currentBuckets.clear();
@@ -889,7 +912,13 @@ public final class ModsPage {
 					}
 				}
 			}
-			submitListPreservingScroll(new ArrayList<>(listItems));
+			if (filtered.isEmpty()) finishListEntrance();
+			if (adapter.displayedSnapshot != loadedSnapshot) {
+				if (adapter.getItemCount() == 0 && !filtered.isEmpty()) animateListEntrance();
+				adapter.replaceSnapshot();
+			} else {
+				submitListPreservingScroll(new ArrayList<>(listItems));
+			}
 			updateSelectionActionsPanel();
 			updateWarningBadge();
 		} catch (Exception exception) {
@@ -923,12 +952,6 @@ public final class ModsPage {
 		if (adapter == null) {
 			return;
 		}
-		if (pendingListState != null && recyclerView != null && recyclerView.getLayoutManager() != null) {
-			adapter.submit(items);
-			recyclerView.getLayoutManager().onRestoreInstanceState(pendingListState);
-			pendingListState = null;
-			return;
-		}
 		int firstPos = RecyclerView.NO_POSITION;
 		int offset = 0;
 		LinearLayoutManager layoutManager = null;
@@ -956,18 +979,16 @@ public final class ModsPage {
 		String query = searchInput == null || searchInput.getText() == null ? "" : searchInput.getText().toString().trim().toLowerCase(Locale.ROOT);
 		List<ExtraSettingsRepository.ModEntry> result = new ArrayList<>();
 		for (ExtraSettingsRepository.ModEntry entry : mods) {
-			boolean enabled = !repository.isModDisabled(settings, entry);
-			boolean missingFiles = isMissingPayload(entry);
-			if ("enabled".equals(filter) && !enabled) {
+			if ("enabled".equals(filter) && repository.isModDisabled(settings, entry)) {
 				continue;
 			}
-			if ("disabled".equals(filter) && enabled) {
+			if ("disabled".equals(filter) && !repository.isModDisabled(settings, entry)) {
 				continue;
 			}
 			if ("libraries".equals(filter) && !isLibraryLike(entry)) {
 				continue;
 			}
-			if ("missing".equals(filter) && !missingFiles) {
+			if ("missing".equals(filter) && !isMissingPayload(entry)) {
 				continue;
 			}
 			if (!query.isEmpty() && !loadedSnapshot.searchText.get(entry).contains(query)) {
@@ -2098,10 +2119,20 @@ public final class ModsPage {
 	// region Adapter + cards
 
 	private final class ModsListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
-		private final List<ListItem> items = new ArrayList<>();
+		private List<ListItem> items = Collections.emptyList();
+		private LoadedMods displayedSnapshot;
+
+		void replaceSnapshot() {
+			boolean first = items.isEmpty();
+			displayedSnapshot = loadedSnapshot;
+			items = new ArrayList<>(listItems);
+			// A rescan can change settings, notes and history even for identical cached entries.
+			if (first) notifyItemRangeInserted(0, items.size());
+			else notifyDataSetChanged();
+		}
 
 		void submit(List<ListItem> next) {
-			List<ListItem> previous = new ArrayList<>(items);
+			List<ListItem> previous = items;
 			DiffUtil.DiffResult diff = DiffUtil.calculateDiff(new DiffUtil.Callback() {
 				@Override public int getOldListSize() { return previous.size(); }
 				@Override public int getNewListSize() { return next.size(); }
@@ -2112,8 +2143,7 @@ public final class ModsPage {
 					return previous.get(oldPosition).sameContent(next.get(newPosition));
 				}
 			});
-			items.clear();
-			items.addAll(next);
+			items = next;
 			diff.dispatchUpdatesTo(this);
 		}
 
@@ -2355,10 +2385,14 @@ public final class ModsPage {
 			applyModCardStyle(card, enabled, selected, hasIssues);
 			switchView.setOnCheckedChangeListener(null);
 			switchView.setChecked(enabled);
+			switchView.jumpDrawablesToCurrentState();
 			switchView.setEnabled(selectedModIds.isEmpty());
-			int boundGeneration = scanGeneration.get();
 			switchView.setOnCheckedChangeListener((buttonView, isChecked) -> {
-				if (loadedSnapshot == null || scanGeneration.get() != boundGeneration) return;
+				if (!canActOnCard()) {
+					buttonView.setChecked(enabledState[0]);
+					buttonView.jumpDrawablesToCurrentState();
+					return;
+				}
 				try {
 					repository.saveSetting(root -> repository.setModDisabled(root, entry.modId, !isChecked));
 					cachedSettings = repository.loadSettingsJson();
@@ -2382,6 +2416,7 @@ public final class ModsPage {
 				setDetailsExpandedImmediately(details, false);
 			}
 			View.OnClickListener itemClick = v -> {
+				if (!canActOnCard()) return;
 				if (!selectedModIds.isEmpty()) {
 					toggleSelected(entry.modId);
 				} else {
@@ -2400,6 +2435,10 @@ public final class ModsPage {
 				toggleSelected(entry.modId);
 				return true;
 			});
+		}
+
+		private boolean canActOnCard() {
+			return loadedSnapshot != null && getBindingAdapterPosition() != RecyclerView.NO_POSITION;
 		}
 
 		private void toggleExpanded(ExtraSettingsRepository.ModEntry entry) {
@@ -2501,7 +2540,7 @@ public final class ModsPage {
 			}
 			addDetailRow(body, R.drawable.ic_code_24, displayCategory(entry));
 			addPathDetailRow(body, entry);
-			ModInstallStore.History history = loadedSnapshot.history.get(entry);
+			ModInstallStore.History history = adapter.displayedSnapshot.history.get(entry);
 			addDetailRow(body, R.drawable.ic_ms_history_24, context.getString(R.string.mod_install_dates,
 				formatModDate(history == null ? 0 : history.installedAtMs), formatModDate(history == null ? 0 : history.updatedAtMs)));
 			addDetailRow(body, R.drawable.ic_person_24, context.getString(R.string.mod_detail_author) + ": " + emptyToDash(entry.authors));
@@ -2519,8 +2558,10 @@ public final class ModsPage {
 			actionsRow.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
 			if (history != null && SteamWorkshopActivity.isValidWorkshopPublishedFileId(history.workshopId)) {
 				MaterialButton workshop = detailIconButton(R.drawable.ic_steam_24, R.string.workshop_detail_title);
-				workshop.setOnClickListener(v -> context.startActivity(new Intent(context, SteamWorkshopActivity.class)
-					.putExtra(SteamWorkshopActivity.EXTRA_PUBLISHED_FILE_ID, history.workshopId)));
+				workshop.setOnClickListener(v -> {
+					if (canActOnCard()) context.startActivity(new Intent(context, SteamWorkshopActivity.class)
+						.putExtra(SteamWorkshopActivity.EXTRA_PUBLISHED_FILE_ID, history.workshopId));
+				});
 				actionsRow.addView(workshop);
 				actionsRow.addView(new Space(context), new LinearLayout.LayoutParams(0, 0, 1f));
 			}
@@ -2531,10 +2572,10 @@ public final class ModsPage {
 			MaterialButton export = detailIconButton(R.drawable.ic_download_24, R.string.mod_action_export);
 			MaterialButton delete = detailIconButton(R.drawable.ic_delete_24, R.string.delete);
 			select.setOnClickListener(v -> toggleSelected(entry.modId));
-			note.setOnClickListener(v -> showModNoteDialog(entry));
-			info.setOnClickListener(v -> showModDetails(entry, enabledState[0]));
-			export.setOnClickListener(v -> actions.requestExportMods(Collections.singletonList(entry)));
-			delete.setOnClickListener(v -> confirmDelete(entry));
+			note.setOnClickListener(v -> { if (canActOnCard()) showModNoteDialog(entry); });
+			info.setOnClickListener(v -> { if (canActOnCard()) showModDetails(entry, enabledState[0]); });
+			export.setOnClickListener(v -> { if (canActOnCard()) actions.requestExportMods(Collections.singletonList(entry)); });
+			delete.setOnClickListener(v -> { if (canActOnCard()) confirmDelete(entry); });
 			actionsRow.addView(select);
 			actionsRow.addView(note);
 			actionsRow.addView(info);
@@ -2764,7 +2805,7 @@ public final class ModsPage {
 		text.setText(spannable);
 		text.setClickable(true);
 		text.setFocusable(true);
-		text.setOnClickListener(v -> openModFolder(entry));
+		text.setOnClickListener(v -> { if (loadedSnapshot != null) openModFolder(entry); });
 		LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
 		textParams.setMarginStart(ExtraSettingsUi.dp(context, 6));
 		row.addView(text, textParams);
@@ -3678,7 +3719,8 @@ public final class ModsPage {
 		if (mutationRunning || loadedSnapshot == null) return;
 		mutationRunning = true;
 		int expectedGeneration = scanGeneration.incrementAndGet();
-		showLoading(R.string.status_busy_delete_mod);
+		beginLoading();
+		actions.showMessage(context.getString(R.string.status_busy_delete_mod));
 		MOD_SCAN_EXECUTOR.execute(() -> {
 			try {
 				String notice = repository.deleteMods(requireCurrentEntries(entries));
@@ -3721,7 +3763,7 @@ public final class ModsPage {
 			mainHandler.post(() -> {
 				if (!isPageGone(generation)) {
 					mutationRunning = true;
-					showLoading(status);
+					beginLoading();
 				}
 			});
 			try {
