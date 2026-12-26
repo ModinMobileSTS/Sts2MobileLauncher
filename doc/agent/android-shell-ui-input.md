@@ -31,6 +31,8 @@
 - `android_block_automatic_keyboard`（默认关闭）只抑制 Godot 主动请求时的自动键盘显示，同时保留音量上键、快捷面板和键盘悬浮按钮的显式打开路径；不得在 `GodotKeyboardBridge` 或 `BuiltinKeyboardController.showKeyboard()` 中全局拦截，否则会破坏手动入口。
 - 回归：`BuiltinKeyboardStateTest`、`BuiltinKeyboardViewTest`、`BuiltinKeyboardSettingsTest`、`BuiltinKeyboardControllerTest`（含实际键帽像素亮度比较）。
 
+- **游戏悬浮入口共用约束**：快捷面板、鼠标、键盘入口的拖动、贴边、恢复和安全区重排统一走 `FloatingOverlayPosition.moveTo`。`SurfaceView` 所在窗口在布局后才收集透明区域；布局外只改 `setX/Y` 会留下旧位置的合成边界。坐标改变时请求更新透明区域，不改变游戏 Surface、扩大触摸拦截或让整屏常驻不透明。回归：`FloatingOverlayPositionTest`，真机横跨左右半屏和上下边缘检查拖动与松手显示。
+
 ### 2.2 键盘悬浮入口（`android_floating_keyboard_enabled`）
 
 - 默认关闭，须保留在 `AndroidSettingsMerge` 白名单；`FloatingKeyboardOverlayView` 仅游戏内显示 56dp 可拖动按钮，不申请系统悬浮窗权限、不接管游戏触摸，位置按安全区比例保存在独立 `floating_keyboard_overlay` 偏好。

@@ -130,8 +130,8 @@ final class FloatingKeyboardOverlayView extends FrameLayout {
 				float dy = event.getRawY() + event.getY(index) - event.getY() - downRawY;
 				if (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop) dragging = true;
 				if (dragging) {
-					button.setX(clamp(downX + dx, minX(), maxX()));
-					button.setY(clamp(downY + dy, minY(), maxY()));
+					FloatingOverlayPosition.moveTo(button, clamp(downX + dx, minX(), maxX()),
+						clamp(downY + dy, minY(), maxY()));
 				}
 				return true;
 			case MotionEvent.ACTION_POINTER_UP:
@@ -171,9 +171,10 @@ final class FloatingKeyboardOverlayView extends FrameLayout {
 
 	private void placeButton() {
 		if (getWidth() <= 0 || getHeight() <= 0) return;
-		button.setX(Float.isFinite(xFraction)
-			? minX() + clamp(xFraction, 0, 1) * (maxX() - minX()) : Math.max(minX(), maxX() - dp(18)));
-		button.setY(minY() + clamp(yFraction, 0, 1) * (maxY() - minY()));
+		float x = Float.isFinite(xFraction)
+			? minX() + clamp(xFraction, 0, 1) * (maxX() - minX()) : Math.max(minX(), maxX() - dp(18));
+		float y = minY() + clamp(yFraction, 0, 1) * (maxY() - minY());
+		FloatingOverlayPosition.moveTo(button, x, y);
 	}
 
 	private void savePosition() {
