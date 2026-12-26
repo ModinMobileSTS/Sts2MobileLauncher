@@ -391,8 +391,8 @@
     <string name="lan_custom_player_id_help">默认关闭。可输入数字、英文，也可输入中文等其他文本。游戏会把上面的内容自动映射成稳定的内部玩家 ID，适合重连或排查 ID 冲突时使用。</string>
     <string name="show_mobile_emoji_button_switch">显示联机表情按钮</string>
     <string name="show_mobile_emoji_button_help">控制手机版联机时是否显示悬浮表情按钮。想要界面更干净时可以关闭。</string>
-    <string name="max_multiplayer_enabled_switch">启用自定义最大联机人数</string>
-    <string name="max_multiplayer_enabled_help">开启后，游戏内设置的最大联机人数才会生效。超过 4 人仍属实验功能：兼容包已动态扩展宝箱遗物槽和休息点角色槽，但其他原版界面仍可能存在四人假设。关闭后恢复原版 4 人上限，并降低潜在 MOD 冲突。</string>
+    <string name="max_multiplayer_enabled_switch">自定义局域网房间人数上限</string>
+    <string name="max_multiplayer_enabled_help">使用内置局域网联机新建房间时，房主可在游戏内设置 2–7 人上限（含房主）。原版协议无法让第 8 人加入，超过 4 人仍属实验功能。每日挑战或关闭此选项后新建的房间上限为 4 人。</string>
     <string name="quick_sl_enabled_switch">启用快速 SL（重打按钮）</string>
     <string name="quick_sl_enabled_help">开启后，单人游戏暂停菜单中会添加一个"重打"按钮，可以重新加载上一次自动存档。关闭可避免潜在的 mod 冲突。</string>
     <string name="section_scale">缩放</string>

@@ -391,8 +391,8 @@
     <string name="lan_custom_player_id_help">Disabled by default. You can enter numbers, English text, or other text such as Chinese. The game will automatically map the text above to a stable internal player ID for LAN reconnect / conflict debugging.</string>
     <string name="show_mobile_emoji_button_switch">Show multiplayer emoji button</string>
     <string name="show_mobile_emoji_button_help">Controls whether the floating emoji button is shown in multiplayer on mobile. Turn this off if you want a cleaner screen.</string>
-    <string name="max_multiplayer_enabled_switch">Enable custom max multiplayer players</string>
-    <string name="max_multiplayer_enabled_help">When enabled, the in-game max player setting takes effect. More than 4 players is experimental: the compatibility pack expands treasure relic and rest-site character slots, but other vanilla screens may still assume 4 players. Disable this to use the vanilla 4-player limit and reduce potential MOD conflicts.</string>
+    <string name="max_multiplayer_enabled_switch">Customize LAN lobby size</string>
+    <string name="max_multiplayer_enabled_help">For new built-in LAN games, the host can set a limit of 2–7 players in-game, including the host. The original protocol cannot admit an eighth player. More than 4 is experimental. Daily runs and lobbies created with this option off keep the 4-player limit.</string>
     <string name="quick_sl_enabled_switch">Enable quick save/load (retry button)</string>
     <string name="quick_sl_enabled_help">When enabled, a Retry button is added to the pause menu during single-player runs, allowing you to reload the last autosave. Turn this off to avoid potential mod conflicts.</string>
     <string name="section_scale">Scale</string>
