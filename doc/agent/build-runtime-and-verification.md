@@ -26,6 +26,8 @@
 
 使用 `tools/android/sync-runtime-from-references.sh` 同步 `android/assets/dotnet_bcl/`、`android/libs/`、`android/gradle/wrapper/gradle-wrapper.jar`（严禁手写维护或提交）：
 
+- `HarmonyForwarders` 在双运行时计算身份前，只向已锁定的 `0Harmony` 副本添加指向公共 MonoMod / Cecil 类型的转发，必须沿用原有 AssemblyRef，不替换 Android 后端、不改写 MOD。更新依赖要用 `tools/android/tests/HarmonyForwarders.Tests` 核对两个运行时视图和合并版 TypeRef，并运行 `CompatPackBundledDowngradeProtectionTest` 覆盖同版本安装。
+
 1. **FMOD 2.03.06 同步与 Java Shim**：同步 Godot template AAR/libs、`.NET/Godot` BCL、crypto native jar 与 2.03.06 FMOD core/Studio/Godot bridge（从 AAR 旁 `arm64/` 或 `STS2_FMOD_ANDROID_LIBS_DIR`/`runtime.fmod_android_libs_dir` 读取，按 SHA 拒绝 2.02 或混搭）。Java shim 同时提供 `getDevices` 与 `getAudioDevices`，替换全部 `FMOD*.class` 并写回后校验 `libs/fmod.jar`；jar 或任一 class 缺失必须 fail closed。
    - [16 KiB 构建](../build/building-and-packaging.md#fmod-16k) 仅替换固定 SHA 的 release 桥，不接受本地任意摘要。只有原版桥及其已知 strip 结果可例外且必须提示；打包前后桥须对应。两种 APK 复制前用 `tools/android/native/verify-libs.py` 检查 ARM64 LOAD/RELRO、JNI 与桥入口、动态依赖和 ZIP 对齐。禁止独立 `libzstd.so` 或残留 NEEDED。严格验收不传 `--allow-upstream-bridge`，另测两种页大小的启动、音频与 Steam 本体/创意工坊 VZstd。
 2. **Godot 输入池修补（默认启用）**：对 staged debug/release Godot 4.5.1 AAR 运行 `tools/android/patch-godot-input-pool.py`，包装 `GodotInputHandler` 在分配 `InputEventRunnable` 前过滤 `ACTION_BUTTON_PRESS/RELEASE` 及未处理 mouse action（不修改参考 AAR）。回归：`tools/android/test-godot-input-pool.sh`。

@@ -184,6 +184,23 @@ public class CompatPackBundledDowngradeProtectionTest {
 		}
 	}
 
+	@Test public void sameVersionMonoUpgradeReplacesLegacyHarmonyAndDropsStaleSymbols() throws Exception {
+		installExternal("github_release", "1.0.0", 1000, "ota");
+		profile("Keep", FULL, TARGET, MANUAL, true);
+		assets.runtime(null);
+		assets.bcl.put("0Harmony.pdb", "old-symbols");
+		GameLaunchPreparationManager preparation = new GameLaunchPreparationManager(context, assets);
+		preparation.prepareAssembliesAndOverlay();
+		var cache = context.getSharedPreferences("sts2_assembly_setup", Context.MODE_PRIVATE);
+		cache.edit().putString("runtime_state", "mono").commit(); // pre-forwarder launcher
+		assets.bcl.put("0Harmony.dll", "with-forwarders");
+		assets.bcl.remove("0Harmony.pdb");
+		preparation.prepareAssembliesAndOverlay();
+		File publish = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
+		assertEquals("with-forwarders", readUtf8(new File(publish, "0Harmony.dll")));
+		assertFalse(new File(publish, "0Harmony.pdb").exists());
+	}
+
 	@Test public void sameVersionCoverUsesApkVariantWithoutReplacingNewerOtaAndRollbackRestoresMono() throws Exception {
 		installExternal("github_release", "1.0.0", 1000, "ota");
 		String profileId = profile("Keep", FULL, TARGET, MANUAL, true).id;

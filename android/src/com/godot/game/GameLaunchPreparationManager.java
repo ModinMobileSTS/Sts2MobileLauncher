@@ -778,7 +778,9 @@ public final class GameLaunchPreparationManager {
 		File privateDir = new File(destDir.getParentFile(), "coreclr");
 		Set<String> privateNames = coreClr ? coreClrPrivateAssemblies(bcl) : Collections.emptySet();
 		String stamp = coreClr || dual ? runtimeIdentity(coreClr) : manager.buildSelectedCompatStamp();
-		String runtime = coreClr ? "coreclr" : "mono";
+		// A same-version install can change the bundled Harmony DLL and symbols.
+		// Packed builds already include the APK path in runtimeIdentity().
+		String runtime = coreClr ? "coreclr" : dual ? "mono" : MONO_PREFIX + context.getApplicationInfo().sourceDir;
 		String previous = preferences.getString(KEY_ASSEMBLY_SETUP_COMPAT_STAMP, "");
 		String previousRuntime = preferences.getString(KEY_ASSEMBLY_SETUP_RUNTIME, "");
 		int version = preferences.getInt(KEY_ASSEMBLY_SETUP_VERSION_CODE, -1);
