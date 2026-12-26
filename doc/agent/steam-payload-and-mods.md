@@ -8,6 +8,7 @@
 - **Payload ZIP 归一化读取**：payload ZIP 工具必须用归一化名称对应的原始 `ZipInfo` 读取校验、依赖与重打包内容，兼容反斜杠与单顶层目录，不得归一化后再用新字符串查原 ZIP；重名归一化条目拒绝歧义。回归：`tools/package/test_payload_zip.py`。
 - **`PayloadManager` 导入链**：
   - 支持 SAF 选择常见归档（ZIP 及 libarchive 支持的 RAR/RAR5/7z/tar 等）与直装版 assets 内置 `payload/SlayTheSpire2.zip`。
+  - 普通 ZIP 仅在 `ZipFile` 打开中央目录时报 `ZipException` 时尝试流式读取。开始处理条目后不得因解压失败、路径拒绝、写入错误或取消而从头重读；由导入事务清理临时文件。回归：`ZipImportTest`。
   - 必需文件：`SlayTheSpire2.pck`、`release_info.json`、`data_sts2_windows_x86_64/sts2.dll`、`data_sts2_windows_x86_64/sts2.deps.json`、`data_sts2_windows_x86_64/sts2.runtimeconfig.json`。
   - 流程：复制私有临时文件算 sha256 → 安全解压到 staging（Zip Slip canonical path 防护、单顶层目录展平、backup/rollback、取消控制）→ 校验 PCK magic 与必需文件 → 对私有 PCK copy 做 length-preserving Sentry metadata patch → 写 `.payload_manifest.json` → 原子安装到 `<files>/payloads/<payload_id>/game/`。
   - **Sentry PCK patch schema 2**：同时识别旧 `SentryInit` 与 v0.110.0 的 C# `SentryBootstrap` autoload；旧 APK 留下的 schema 1 记录在升级后必须重新扫描并刷新 manifest PCK SHA，不能仅因已有 `pck_patches` 对象就跳过。

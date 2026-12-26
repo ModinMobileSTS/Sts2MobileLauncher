@@ -1283,6 +1283,7 @@
     <string name="zip_import_cancelled">已取消导入。</string>
     <string name="save_zip_empty">ZIP 中没有存档文件，原存档未更改。</string>
     <string name="status_import_game_payload_cancelled">已取消导入游戏本体。</string>
+    <string name="error_game_payload_zip">无法解压游戏本体 ZIP，请检查压缩包或重新打包。详情：%1$s</string>
     <string name="status_busy_extract_bundled_payload">正在解压内置游戏…</string>
     <string name="status_busy_clear_game_payload">正在清除游戏本体…</string>
     <string name="status_import_game_payload_done">游戏本体已就绪：%1$s</string>

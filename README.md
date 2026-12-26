@@ -89,6 +89,8 @@ You can **Package latest** while the log list is still scanning. The launcher ch
 
 **Password-protected ZIPs:** When you pick a game, MOD, compatibility pack, save or full backup locally, the launcher prompts only if the ZIP is encrypted (ZipCrypto or AES). You can retry without picking the file again or cancel without replacing your saves. Passwords are not saved.
 
+**Game ZIP extraction errors:** If an entry fails to decompress, the launcher stops without restarting extraction or replacing your installed game. For errors such as `invalid stored block lengths`, test the ZIP on your PC, then copy it again or create a fresh ZIP from the game folder.
+
 Open **Log Assistant** from the log list toolbar or **LLM analysis** in a file’s menu. Configure an OpenAI-compatible Chat Completions provider with tool calling, then ask “Why did the game crash on its last launch?” The assistant can find current and rotated app logs, search for a literal keyword and read the surrounding lines while the game keeps writing. There is no file picker or per-question approval. Only your question, conversation and requested evidence go to the provider; connection settings are encrypted locally. Answers stream into the chat and are rendered with [Markwon](https://github.com/noties/Markwon). See [tool behavior and scope](doc/architecture/project-structure.md#31-日志分析模块).
 
 **Interrupted Steam download?** Open Steam Center and choose **Resume download** under the saved version. The launcher checks local files and downloads only missing or damaged chunks. To stop deliberately, use **Stop and keep progress**. Resuming requires Steam authorization for the original version.

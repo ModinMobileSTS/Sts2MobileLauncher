@@ -15,6 +15,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -23,6 +24,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipException;
 
 import static net.lingala.zip4j.model.enums.EncryptionMethod.AES;
 import static net.lingala.zip4j.model.enums.EncryptionMethod.NONE;
@@ -71,6 +74,60 @@ public class ZipImportTest {
 				assertArrayEquals(new char[answer.length], answer);
 			}
 		}
+	}
+
+	@Test public void corruptLateGameEntryStopsWithoutReplayingOrReplacingTheSelectedGame() throws Exception {
+		PayloadManager manager = new PayloadManager(context);
+		PayloadManager.Status original = manager.importPayloadZip(Uri.fromFile(gameZip(NONE)), null, null, NO_PROMPT);
+		ByteArrayOutputStream data = new ByteArrayOutputStream();
+		int compressedStart;
+		try (java.util.zip.ZipOutputStream out = new java.util.zip.ZipOutputStream(data)) {
+			out.putNextEntry(new ZipEntry(PayloadManager.PCK_FILE_NAME));
+			out.write(new byte[256]);
+			out.putNextEntry(new ZipEntry(PayloadManager.STS2_DLL_PATH));
+			compressedStart = data.size();
+			out.write(bytes("broken assembly"));
+		}
+		// A final DEFLATE stored block with inconsistent LEN/NLEN, but intact ZIP headers.
+		byte[] damaged = data.toByteArray();
+		ByteBuffer.wrap(damaged).put(compressedStart, (byte) 1).putInt(compressedStart + 1, 0);
+		File zip = archive();
+		Files.write(zip.toPath(), damaged);
+		List<Integer> progress = new ArrayList<>();
+		assertThrows(ZipException.class, () -> manager.importPayloadZip(Uri.fromFile(zip),
+			(percent, stage) -> progress.add(percent), null, NO_PROMPT));
+		assertTrue(progress.get(progress.size() - 1) > 70);
+		for (int i = 1; i < progress.size(); i++) assertTrue(progress.toString(), progress.get(i) >= progress.get(i - 1));
+		assertEquals(original.gameDir, manager.getGameDir());
+		assertArrayEquals(new String[0], new File(context.getFilesDir(), PayloadManager.IMPORT_DIR_NAME).list());
+	}
+
+	@Test public void readableGameEntriesStillImportWithoutACentralDirectory() throws Exception {
+		File zip = gameZip(NONE);
+		byte[] data = Files.readAllBytes(zip.toPath());
+		try (java.io.OutputStream stream = Files.newOutputStream(zip.toPath())) {
+			stream.write(data, 0, centralDirectoryOffset(data));
+		}
+		PayloadManager.Status status = new PayloadManager(context).importPayloadZip(Uri.fromFile(zip), null, null, NO_PROMPT);
+		assertTrue(status.message, status.ready);
+		assertEquals("assembly-NONE", read(new File(status.gameDir, PayloadManager.STS2_DLL_PATH)));
+	}
+
+	@Test public void rejectedDirectoryPathCannotBeBypassedByReplayingSafeLocalHeaders() throws Exception {
+		File zip = gameZip(NONE);
+		byte[] data = Files.readAllBytes(zip.toPath());
+		// Change only the first central-directory filename, not the corresponding local header.
+		byte[] name = bytes("../e/");
+		System.arraycopy(name, 0, data, centralDirectoryOffset(data) + 46, name.length);
+		Files.write(zip.toPath(), data);
+		PayloadManager manager = new PayloadManager(context);
+		assertThrows(IOException.class, () -> manager.importPayloadZip(Uri.fromFile(zip), null, null, NO_PROMPT));
+		assertArrayEquals(new String[0], new File(context.getFilesDir(), PayloadManager.IMPORT_DIR_NAME).list());
+	}
+
+	private static int centralDirectoryOffset(byte[] data) {
+		// The fixture has a standard end-of-central-directory record with no archive comment.
+		return ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).getInt(data.length - 6);
 	}
 
 	@Test public void cancellingEncryptedGameLeavesSelectedPayloadAndRemovesScratch() throws Exception {
