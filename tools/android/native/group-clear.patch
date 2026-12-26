@@ -1,0 +1,87 @@
+--- a/servers/rendering/renderer_rd/renderer_canvas_render_rd.h
++++ b/servers/rendering/renderer_rd/renderer_canvas_render_rd.h
+@@ -615,6 +615,7 @@
+ 		// Current render target for the canvas.
+ 		RID render_target;
+ 		bool use_linear_colors = false;
++		bool clear_backbuffer = false;
+ 	};
+ 
+ 	inline RID _get_pipeline_specialization_or_ubershader(CanvasShaderData *p_shader_data, PipelineKey &r_pipeline_key, PushConstant &r_push_constant, RID p_mesh_instance = RID(), void *p_surface = nullptr, uint32_t p_surface_index = 0, RID *r_vertex_array = nullptr);
+--- a/servers/rendering/renderer_rd/renderer_canvas_render_rd.cpp
++++ b/servers/rendering/renderer_rd/renderer_canvas_render_rd.cpp
+@@ -40,6 +40,9 @@
+ #include "servers/rendering/renderer_rd/storage_rd/particles_storage.h"
+ #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
+ #include "servers/rendering/rendering_server_default.h"
++#ifdef ANDROID_ENABLED
++#include "platform/android/sts2_power_saving.h"
++#endif
+ 
+ void RendererCanvasRenderRD::_update_transform_2d_to_mat4(const Transform2D &p_transform, float *p_mat4) {
+ 	p_mat4[0] = p_transform.columns[0][0];
+@@ -754,6 +757,11 @@
+ 	bool time_used = false;
+ 
+ 	bool backbuffer_cleared = false;
++#ifdef ANDROID_ENABLED
++	const bool fold_group_clear = !use_linear_colors && Sts2PowerSaving::textures.load(std::memory_order_relaxed);
++#else
++	const bool fold_group_clear = false;
++#endif
+ 
+ 	RenderTarget to_render_target;
+ 	to_render_target.render_target = p_to_render_target;
+@@ -828,7 +836,12 @@
+ 						items[item_count++] = ci->canvas_group_owner;
+ 					}
+ 				} else if (!backbuffer_cleared) {
+-					texture_storage->render_target_clear_back_buffer(p_to_render_target, Rect2i(), Color(0, 0, 0, 0));
++					// The first group pass owns mip 0. A pending mip generation
++					// observes the clear before that pass, so keep it immediate.
++					to_render_target.clear_backbuffer = fold_group_clear && !backbuffer_gen_mipmaps;
++					if (!to_render_target.clear_backbuffer) {
++						texture_storage->render_target_clear_back_buffer(p_to_render_target, Rect2i(), Color(0, 0, 0, 0));
++					}
+ 					backbuffer_cleared = true;
+ 				}
+ 
+@@ -850,6 +863,7 @@
+ 			}
+ 
+ 			_render_batch_items(to_render_target, item_count, canvas_transform_inverse, p_light_list, r_sdf_used, true, r_render_info);
++			to_render_target.clear_backbuffer = false;
+ 			item_count = 0;
+ 
+ 			if (ci->canvas_group->blur_mipmaps) {
+@@ -904,6 +918,8 @@
+ 			}
+ 
+ 			_render_batch_items(to_render_target, item_count, canvas_transform_inverse, p_light_list, r_sdf_used, canvas_group_owner != nullptr, r_render_info);
++			// A group can span several item buffers. Don't wipe earlier batches.
++			to_render_target.clear_backbuffer = false;
+ 			//then reset
+ 			item_count = 0;
+ 		}
+@@ -2203,7 +2219,9 @@
+ 	}
+ 
+ 	if (state.canvas_instance_batches.is_empty()) {
+-		// Nothing to render, just return.
++		if (p_to_backbuffer && p_to_render_target.clear_backbuffer) {
++			RendererRD::TextureStorage::get_singleton()->render_target_clear_back_buffer(p_to_render_target.render_target, Rect2i(), Color(0, 0, 0, 0));
++		}
+ 		return;
+ 	}
+ 
+@@ -2218,6 +2236,10 @@
+ 
+ 	if (p_to_backbuffer) {
+ 		framebuffer = texture_storage->render_target_get_rd_backbuffer_framebuffer(p_to_render_target.render_target);
++		if (p_to_render_target.clear_backbuffer) {
++			clear = true;
++			clear_color = Color(0, 0, 0, 0);
++		}
+ 		fb_uniform_set = texture_storage->render_target_get_backbuffer_uniform_set(p_to_render_target.render_target);
+ 	} else {
+ 		framebuffer = texture_storage->render_target_get_rd_framebuffer(p_to_render_target.render_target);

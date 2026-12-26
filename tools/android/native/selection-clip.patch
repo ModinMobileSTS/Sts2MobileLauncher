@@ -1,0 +1,232 @@
+--- a/drivers/gles3/shaders/canvas.glsl
++++ b/drivers/gles3/shaders/canvas.glsl
+@@ -13,6 +13,7 @@
+ USE_INSTANCING = false
+ STS2_PLAIN_RECT = false
+ STS2_BAR = false
++STS2_ICON_MASK = false
+ 
+ #[vertex]
+ 
+@@ -340,6 +341,9 @@
+ uniform highp vec4 bar_front_color;
+ uniform highp vec4 bar_margins;
+ #endif
++#ifdef STS2_ICON_MASK
++uniform highp vec4 icon_mask_uv;
++#endif
+ 
+ uniform sampler2D color_texture; //texunit:0
+ 
+@@ -902,6 +906,16 @@
+ 	color.a *= light_only_alpha;
+ #endif
+ 
++#ifdef STS2_ICON_MASK
++	// One normal source-over child, then CLIP_ONLY over the same opaque
++	// background: dst + (src - dst) * src.a * mask.a. Keep the live tint.
++	highp vec2 mask_uv = uv_interp * icon_mask_uv.zw + icon_mask_uv.xy;
++	if (any(lessThan(mask_uv, vec2(0.0))) || any(greaterThanEqual(mask_uv, vec2(1.0)))) {
++		color.a = 0.0;
++	} else {
++		color.a *= textureLod(normal_texture, mask_uv, 0.0).a;
++	}
++#endif
+ 	frag_color = color;
+ #endif
+ }
+--- a/drivers/gles3/rasterizer_canvas_gles3.h
++++ b/drivers/gles3/rasterizer_canvas_gles3.h
+@@ -301,7 +301,7 @@
+ 		uint16_t spine_first = 0;
+ 		uint16_t spine_count = 0;
+ 		uint16_t spine_slots = 0;
+-		const Item *bar_fill = nullptr;
++		const Item *clip_child = nullptr;
+ #endif
+ 		uint32_t flags = 0;
+ 		uint32_t specular_shininess = 0;
+@@ -379,6 +379,7 @@
+ 	Item *items[MAX_RENDER_ITEMS];
+ #ifdef ANDROID_ENABLED
+ 	bool _can_draw_bar(const Item *p_first) const;
++	bool _can_draw_icon(const Item *p_icon, const GLES3::CanvasMaterialData *p_material) const;
+ #endif
+ 
+ 	RID default_canvas_texture;
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -432,7 +432,7 @@
+ 	Item *canvas_group_owner = nullptr;
+ #ifdef ANDROID_ENABLED
+ 	const auto *target = texture_storage->get_render_target(p_to_render_target);
+-	const bool direct_bars = state.clip_alpha && !p_light_list && !p_directional_light_list &&
++	const bool direct_clips = state.clip_alpha && !p_light_list && !p_directional_light_list &&
+ 			p_modulate == Color(1, 1, 1, 1) && !target->direct_to_screen && !target->is_transparent &&
+ 			!target->hdr && !target->overridden.is_overridden && target->view_count == 1;
+ #endif
+@@ -500,10 +500,10 @@
+ 
+ 		Item *direct_fill = nullptr;
+ #ifdef ANDROID_ENABLED
+-		// Treat the two children and their clip as one item, without flushing
+-		// the current pass. Keep the first child as a ticket until recording.
+-		if (ci->canvas_group_owner && direct_bars && !canvas_group_owner && !backbuffer_copy &&
+-				!material_screen_texture_cached && _can_draw_bar(ci)) {
++		// Keep the first child as a ticket until recording the fused clip.
++		if (ci->canvas_group_owner && direct_clips && !canvas_group_owner && !backbuffer_copy &&
++				!material_screen_texture_cached && (ci->next == ci->canvas_group_owner ?
++						_can_draw_icon(ci, material.is_valid() ? last_data : nullptr) : _can_draw_bar(ci))) {
+ 			direct_fill = ci;
+ 			ci = ci->canvas_group_owner;
+ 		}
+@@ -668,11 +668,13 @@
+ 	for (int i = 0; i < p_item_count; i++) {
+ 		Item *ci = items[i];
+ #ifdef ANDROID_ENABLED
+-		Item *bar = nullptr;
+-		if (ci->canvas_group_owner) {
+-			bar = ci;
+-			ci = bar->canvas_group_owner;
+-			bar->canvas_group_owner = nullptr;
++		// Two fills use the mask's default program. A single icon keeps its
++		// own HSV program and samples the mask after the material fragment.
++		Item *child = ci->canvas_group_owner ? ci : nullptr;
++		const bool icon = child && child->next == child->canvas_group_owner;
++		if (child) {
++			if (!icon) ci = child->canvas_group_owner;
++			child->canvas_group_owner = nullptr;
+ 		}
+ #endif
+ 
+@@ -701,7 +703,7 @@
+ 		if (material.is_valid() && material != state.canvas_instance_batches[state.current_batch_index].material) {
+ 			material_data = static_cast<GLES3::CanvasMaterialData *>(material_storage->material_get_data(material, RS::SHADER_CANVAS_ITEM));
+ #ifdef ANDROID_ENABLED
+-			if (state.plain_canvas && !p_to_backbuffer && !ci->use_canvas_group && !ci->canvas_group && material_data &&
++			if (!icon && state.plain_canvas && !p_to_backbuffer && !ci->use_canvas_group && !ci->canvas_group && material_data &&
+ 					material_data->shader_data->valid && material_data->sts2_identity_tint() && ci->commands && !ci->commands->next &&
+ 					(ci->commands->type == Item::Command::TYPE_NINEPATCH || (ci->commands->type == Item::Command::TYPE_RECT &&
+ 					!(static_cast<const Item::CommandRect *>(ci->commands)->flags & (CANVAS_RECT_MSDF | CANVAS_RECT_LCD))))) {
+@@ -733,14 +735,14 @@
+ 		GLES3::CanvasShaderData::BlendMode blend_mode = shader_data_cache ? shader_data_cache->blend_mode : GLES3::CanvasShaderData::BLEND_MODE_MIX;
+ 
+ #ifdef ANDROID_ENABLED
+-		if (bar) {
++		if (child) {
+ 			_new_batch(batch_broken);
+ 			const uint32_t start = state.current_batch_index;
+ 			_record_item_commands(ci, p_to_render_target, p_canvas_transform_inverse, current_clip, blend_mode, p_lights, index, batch_broken, r_sdf_used, Point2());
+ 			Batch &mask = state.canvas_instance_batches[start];
+-			mask.bar_fill = bar;
+-			mask.specialization |= CanvasShaderGLES3::STS2_BAR;
+-			// Don't carry the extra sampler or per-bar uniforms to a sibling.
++			mask.clip_child = child;
++			mask.specialization |= icon ? CanvasShaderGLES3::STS2_ICON_MASK : CanvasShaderGLES3::STS2_BAR;
++			// Don't carry the extra sampler or per-clip uniforms to a sibling.
+ 			_new_batch(batch_broken);
+ 			continue;
+ 		}
+@@ -869,9 +871,18 @@
+ 		}
+ #endif
+ #ifdef ANDROID_ENABLED
+-		if (batch.bar_fill) {
++		if (batch.specialization & CanvasShaderGLES3::STS2_ICON_MASK) {
++			auto box = [](const Item *item) {
++				return item->final_transform.xform(static_cast<const Item::CommandRect *>(item->commands)->rect);
++			};
++			const Rect2 image = box(batch.clip_child), mask = box(batch.clip_child->next);
++			const Vector2 offset = (image.position - mask.position) / mask.size;
++			const Vector2 scale = image.size / mask.size;
++			material_storage->shaders.canvas_shader.version_set_uniform(CanvasShaderGLES3::ICON_MASK_UV,
++					Vector4(offset.x, offset.y, scale.x, scale.y), shader_version, variant, specialization);
++		} else if (batch.clip_child) {
+ 			auto &shader = material_storage->shaders.canvas_shader;
+-			const Item *a = batch.bar_fill, *b = a->next, *mask = b->next;
++			const Item *a = batch.clip_child, *b = a->next, *mask = b->next;
+ 			const auto *layer = static_cast<const Item::CommandNinePatch *>(a->commands);
+ 			const auto *other = static_cast<const Item::CommandNinePatch *>(b->commands);
+ 			const Vector2 scale(mask->final_transform[0].x, mask->final_transform[1].y);
+@@ -986,6 +997,40 @@
+ }
+ 
+ #ifdef ANDROID_ENABLED
++bool RasterizerCanvasGLES3::_can_draw_icon(const Item *p_icon, const GLES3::CanvasMaterialData *p_material) const {
++	const Item *mask = p_icon->canvas_group_owner;
++	if (!p_material || !p_material->shader_data->valid || !p_material->shader_data->sts2_hsv ||
++			!p_material->shader_data->version.is_valid() || p_icon->canvas_group || mask->canvas_group_owner ||
++			!mask->canvas_group || mask->canvas_group->mode != RS::CANVAS_GROUP_MODE_CLIP_ONLY || mask->canvas_group->blur_mipmaps ||
++			mask->material.is_valid() || mask->final_modulate.a != 1.0f || p_icon->final_modulate.a > 1.0f) {
++		return false;
++	}
++	for (const Item *item : { mask, p_icon }) {
++		const auto filter = item->texture_filter == RS::CANVAS_ITEM_TEXTURE_FILTER_DEFAULT ? state.default_filter : item->texture_filter;
++		const auto repeat = item->texture_repeat == RS::CANVAS_ITEM_TEXTURE_REPEAT_DEFAULT ? state.default_repeat : item->texture_repeat;
++		const auto &xf = item->final_transform;
++		if (filter != RS::CANVAS_ITEM_TEXTURE_FILTER_LINEAR || repeat != RS::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED ||
++				item->material_owner || item->copy_back_buffer || item->skeleton.is_valid() || item->repeat_source_item ||
++				item->repeat_size != Point2() || item->final_clip_owner != mask->final_clip_owner ||
++				xf[0].y || xf[1].x || xf[0].x <= 0 || xf[1].y <= 0 ||
++				!item->commands || item->commands->next || item->commands->type != Item::Command::TYPE_RECT) {
++			return false;
++		}
++		const auto *cmd = static_cast<const Item::CommandRect *>(item->commands);
++		if (cmd->flags || cmd->texture.is_null() || !cmd->rect.has_area() || cmd->modulate.a != 1.0f) {
++			return false;
++		}
++		const auto *tex = GLES3::TextureStorage::get_singleton()->get_texture(cmd->texture);
++		if (!tex || !tex->active || tex->is_render_target || tex->render_target || tex->is_from_native_handle || tex->is_proxy ||
++				tex->redraw_if_visible || tex->target != GL_TEXTURE_2D || tex->width != 132 || tex->height != 196 ||
++				tex->width != tex->alloc_width || tex->height != tex->alloc_height ||
++				(item == mask && tex->path != "res://images/packed/character_select/char_select_button_mask.png")) {
++			return false;
++		}
++	}
++	return true;
++}
++
+ // The ordinary bar is two stretched fills under a nine-patch alpha mask.
+ // Check the live render list, not just node names: mods can add another
+ // child, material, light or clipping operation without replacing the scene.
+@@ -1716,10 +1761,12 @@
+ 	_bind_canvas_texture(batch.tex, batch.filter, batch.repeat, batch.direct_texture);
+ 
+ #ifdef ANDROID_ENABLED
+-	if (batch.bar_fill) {
+-		const auto *layer = static_cast<const Item::CommandNinePatch *>(batch.bar_fill->commands);
+-		auto *tex = GLES3::TextureStorage::get_singleton()->get_texture(layer->texture);
+-		// Only this unlit default shader repurposes the normal sampler.
++	if (batch.clip_child) {
++		const bool icon = batch.specialization & CanvasShaderGLES3::STS2_ICON_MASK;
++		const RID extra = icon ? static_cast<const Item::CommandRect *>(batch.clip_child->next->commands)->texture :
++				static_cast<const Item::CommandNinePatch *>(batch.clip_child->commands)->texture;
++		auto *tex = GLES3::TextureStorage::get_singleton()->get_texture(extra);
++		// Both unlit variants repurpose the normal sampler.
+ 		glActiveTexture(GL_TEXTURE0 + GLES3::Config::get_singleton()->max_texture_image_units - 6);
+ 		glBindTexture(GL_TEXTURE_2D, tex->tex_id);
+ 		tex->gl_set_filter(batch.filter);
+@@ -1727,8 +1774,10 @@
+ 		state.diffuse_unit_active = false;
+ 		state.default_maps_bound = false;
+ 		state.current_tex = RID();
+-		static unsigned rendered = 0;
+-		if (rendered < 120 && ++rendered == 120) {
++		static unsigned rendered = 0, icons = 0;
++		if (icon) {
++			if (icons < 120 && ++icons == 120) print_line("Canvas GLES: 120 direct character icons");
++		} else if (rendered < 120 && ++rendered == 120) {
+ 			print_line("Canvas GLES: 120 direct health bars");
+ 		}
+ 	}
+@@ -2051,8 +2100,8 @@
+ 	new_batch.instance_count = 0;
+ #ifdef ANDROID_ENABLED
+ 	new_batch.spine_count = 0;
+-	new_batch.bar_fill = nullptr;
+-	new_batch.specialization &= ~CanvasShaderGLES3::STS2_BAR;
++	new_batch.clip_child = nullptr;
++	new_batch.specialization &= ~(CanvasShaderGLES3::STS2_BAR | CanvasShaderGLES3::STS2_ICON_MASK);
+ #endif
+ 	new_batch.start = state.canvas_instance_batches[state.current_batch_index].start + state.canvas_instance_batches[state.current_batch_index].instance_count;
+ 	new_batch.instance_buffer_index = state.current_instance_buffer_index;

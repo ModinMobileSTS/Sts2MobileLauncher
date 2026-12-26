@@ -32,7 +32,7 @@ void policy() {
     };
     assert(allowed({}));
     assert(!allowed({}, false)); // power saving off
-    assert(!allowed({}, true, false)); // 3D, sorted or aligned
+    assert(!allowed({}, true, false)); // 3D, reverse lifetime or aligned
     assert(!allowed({}, true, true, false)); // unknown process shader
     Emitter p;
     p.interpolate = false; assert(!allowed(p));
@@ -43,6 +43,20 @@ void policy() {
     p = {}; p.has_sdf_collision = true; assert(!allowed(p));
     p = {}; p.request_process_time = 1; assert(!allowed(p));
     p = {}; p.userdata_count = 1; assert(!allowed(p));
+
+    const std::u32string prefix = U"shader_type canvas_item;\nrender_mode ";
+    const std::u32string body(Sts2ParticleDraw::FLIPBOOK);
+    auto accepted = [&](const std::u32string &code) { return Sts2ParticleDraw::flipbook(code, prefix); };
+    for (auto mode : {U"blend_mix", U"blend_add", U"blend_add,unshaded", U"blend_mix,unshaded"}) {
+        assert(accepted(prefix + mode + U";\n" + body));
+    }
+    for (auto mode : {U"blend_sub", U"blend_mul", U"blend_premul_alpha", U"blend_disabled", U"blend_mix,light_only"}) {
+        assert(!accepted(prefix + mode + U";\n" + body));
+    }
+    std::u32string custom = prefix + U"blend_mix;\n" + body;
+    assert(!accepted(custom + U"void fragment() { COLOR.a = 1.0; }\n"));
+    custom.replace(custom.find(U"VERTEX.xy"), 9, U"COLOR.rg ");
+    assert(!accepted(custom));
 }
 
 std::string source(const std::string &file) {
@@ -51,9 +65,9 @@ std::string source(const std::string &file) {
     return std::string(std::istreambuf_iterator<char>(in), {});
 }
 
-// Compile the engine's actual vertex stages, not another interpolation formula.
-// Use the stock empty canvas material and project color directly in the fragment.
-std::string vertex(const std::string &root, bool copy, bool android) {
+// Compile both actual canvas stages. The generated flipbook is already GLSL
+// apart from the Godot built-in names and the wrapper around the vertex body.
+std::string stage(const std::string &root, bool copy, bool android, bool fragment, bool animated) {
     std::istringstream input(source(root + (copy ? "/particles_copy.glsl" : "/canvas.glsl")));
     std::string code = "#version 300 es\nprecision highp float;\nprecision highp int;\n";
     if (android) code += "#define STS2_PARTICLE_DRAW\n";
@@ -61,9 +75,24 @@ std::string vertex(const std::string &root, bool copy, bool android) {
     std::string line;
     bool active = false;
     while (std::getline(input, line)) {
-        if (line == "#[vertex]") { active = true; continue; }
-        if (line == "#[fragment]") break;
-        if (!active || line == "#GLOBALS" || line == "#MATERIAL_UNIFORMS" || line == "#CODE : VERTEX") continue;
+        if (line == "#[vertex]") { active = !fragment; continue; }
+        if (line == "#[fragment]") { active = fragment; continue; }
+        if (!active || line == "#MATERIAL_UNIFORMS") continue;
+        if (line == "#GLOBALS") {
+            if (animated && !fragment) {
+                code += "#define VERTEX vertex\n#define UV uv\n#define INSTANCE_CUSTOM instance_custom\n";
+                const auto body = Sts2ParticleDraw::FLIPBOOK;
+                code.append(body.begin(), body.begin() + body.find(U"void vertex()"));
+            }
+            continue;
+        }
+        if (line.find("#CODE :") == 0) {
+            if (animated && line == "#CODE : VERTEX") {
+                const auto body = Sts2ParticleDraw::FLIPBOOK;
+                code.append(body.begin() + body.find(U'{'), body.end());
+            }
+            continue;
+        }
         if (line.compare(0, 10, "#include \"") == 0) {
             code += source(root + "/" + line.substr(10, line.size() - 11)) + "\n";
         } else {
@@ -89,15 +118,10 @@ GLuint shader(GLenum type, const std::string &code) {
     return id;
 }
 
-GLuint program(const std::string &root, bool copy, bool android) {
+GLuint program(const std::string &root, bool copy, bool android, bool animated = false) {
     GLuint id = glCreateProgram();
-    GLuint vs = shader(GL_VERTEX_SHADER, vertex(root, copy, android));
-    GLuint fs = shader(GL_FRAGMENT_SHADER, copy ? "#version 300 es\nvoid main() {}" : R"(#version 300 es
-        precision highp float;
-        in vec4 color_interp;
-        out vec4 pixel;
-        void main() { pixel = color_interp; }
-    )");
+    GLuint vs = shader(GL_VERTEX_SHADER, stage(root, copy, android, false, animated));
+    GLuint fs = shader(GL_FRAGMENT_SHADER, stage(root, copy, android, true, animated));
     glAttachShader(id, vs);
     glAttachShader(id, fs);
     if (copy) {
@@ -128,6 +152,17 @@ static_assert(sizeof(Process) == 80);
 void exercise(const std::string &root) {
     const GLuint pack = program(root, true, true), canvas = program(root, false, true);
     const GLuint old_pack = program(root, true, false), old_canvas = program(root, false, false);
+    const GLuint flipbook = program(root, false, true, true);
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    const uint8_t atlas[] = {255,255,255,255, 255,0,0,255, 0,255,0,255, 0,0,255,255};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, atlas);
+    glUseProgram(flipbook);
+    glUniform1i(glGetUniformLocation(flipbook, "particles_anim_h_frames"), 4);
+    glUniform1i(glGetUniformLocation(flipbook, "particles_anim_v_frames"), 1);
     glViewport(0, 0, width, height);
     glClearColor(0, 0, 0, 0);
     GLuint arrays[2], buffers[7];
@@ -191,14 +226,16 @@ void exercise(const std::string &root) {
     uniforms[16] = 2.f / width;
     uniforms[21] = 2.f / height;
     uniforms[28] = uniforms[29] = -1;
+    uniforms[48] = uniforms[49] = uniforms[50] = uniforms[51] = 1;
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, ubo);
     glBufferData(GL_UNIFORM_BUFFER, sizeof(uniforms), uniforms, GL_STATIC_DRAW);
-    for (GLuint p : {canvas, old_canvas}) {
+    for (GLuint p : {canvas, old_canvas, flipbook}) {
         glUniformBlockBinding(p, glGetUniformBlockIndex(p, "CanvasData"), 0);
     }
-    auto render = [&](GLuint p, GLuint instance, float remainder, bool velocity, bool rotated = false) {
+    auto render = [&](GLuint p, GLuint instance, float remainder, bool velocity, bool rotated = false, bool cull = false) {
         glUseProgram(p);
-        glUniform1ui(glGetUniformLocation(p, "batch_flags"), (1u << 7) | (1u << 8) | (velocity ? Sts2ParticleDraw::BATCH_FLAG : 0));
+        glUniform1ui(glGetUniformLocation(p, "batch_flags"), (1u << 7) | (1u << 8) |
+                (velocity ? Sts2ParticleDraw::BATCH_FLAG : 0) | (cull ? Sts2ParticleDraw::ZERO_ALPHA : 0));
         glBindVertexArray(arrays[1]);
         glVertexAttrib4f(3, 1, 1, 1, 1);
         if (rotated) glVertexAttrib4f(8, 0, 1, -1, 0);
@@ -285,6 +322,35 @@ void exercise(const std::string &root) {
     assert(draw.record(true));
     step(false);
     assert(copies == 4 && render(canvas, back, 3 * t, true) == baseline(3 * t));
+
+    // Feed the same live instance stream in both orders, without velocity
+    // packing. With blending disabled, RGB exposes geometry even at alpha 0.
+    pose[0] = {{1,1,1,0}, {}, 1, {0,0,.25f,0}, {4,0,0,24}, {0,1,0,24}};
+    pose[1] = {{1,1,1,.5f}, {}, 1, {0,0,.5f,0}, {4,0,0,48}, {0,1,0,24}};
+    pose[2] = {{1,1,1,1.f / 16384}, {}, 1, {0,0,1,0}, {4,0,0,72}, {0,1,0,24}};
+    auto frame = [&](bool cull) { return render(flipbook, reference, 0, false, false, cull); };
+    for (bool reverse : {false, true}) {
+        pose[0].rgba[3] = reverse ? -0.f : 0.f;
+        if (reverse) std::swap(pose[0], pose[2]);
+        upload();
+        feedback(pack, reference, 0);
+        const Image normal = frame(false), reduced = frame(true);
+        assert(pixel(normal, 24, 24)[0] == 255 && pixel(reduced, 24, 24)[0] == 0);
+        assert(pixel(reduced, 48, 24)[1] == 255 && pixel(reduced, 72, 24)[2] == 255);
+        glEnable(GL_BLEND);
+        for (GLenum dst : {GL_ONE_MINUS_SRC_ALPHA, GL_ONE}) {
+            glBlendFuncSeparate(GL_SRC_ALPHA, dst, dst == GL_ONE ? GL_SRC_ALPHA : GL_ONE, dst);
+            assert(frame(true) == frame(false));
+        }
+        glDisable(GL_BLEND);
+        if (reverse) std::swap(pose[0], pose[2]);
+    }
+    pose[0].rgba[3] = 1;
+    upload();
+    feedback(pack, reference, 0);
+    assert(pixel(frame(true), 24, 24)[0] == 255);
+    glDeleteTextures(1, &texture);
+    glDeleteProgram(flipbook);
     glBindVertexArray(0);
     glUseProgram(0);
     glDeleteVertexArrays(2, arrays);
@@ -314,5 +380,5 @@ int main(int argc, char **argv) {
     eglDestroyContext(display, context);
     eglDestroySurface(display, surface);
     eglTerminate(display);
-    std::puts("PASS: GLES particle copy vs fused draw: clocks, rotated emitters, skipped copies, respawn, fallback and re-entry.");
+    std::puts("PASS: GLES particle copy vs fused draw: clocks, rotation, skipped copies, respawn, fallback, re-entry and zero-alpha flipbooks.");
 }

@@ -136,7 +136,8 @@ def stage(out, mode):
                     'spine-atlas.patch', 'spine-mesh.patch', 'spine-stream-cache.patch', 'card-direct.patch',
                     'alpha-geometry.patch', 'particle-draw.patch', 'canvas-static.patch', 'canvas-replay.patch',
                     'clear-transition.patch', 'astc-bounds.patch', 'canvas-coverage.patch', 'frame-work.patch',
-                    'canvas-idle.patch'])
+                    'canvas-idle.patch', 'selection-clip.patch', 'dock-mask.patch', 'particle-lifetime.patch',
+                    'particle-alpha.patch', 'reduced-coverage.patch', 'card-ripple.patch', 'group-clear.patch'])
     check_build(engine, {ENGINE}, [*patches, 'apply-series.sh', 'build-godot.sh', 'PatchGodotSwap.java'])
     root = out.parent
     notices = {

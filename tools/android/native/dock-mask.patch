@@ -1,0 +1,124 @@
+--- a/drivers/gles3/rasterizer_canvas_gles3.h
++++ b/drivers/gles3/rasterizer_canvas_gles3.h
+@@ -373,13 +373,15 @@
+ #ifdef ANDROID_ENABLED
+ 		bool clip_alpha = false;
+ 		bool plain_canvas = false;
++		const Item *dock_mask = nullptr;
+ #endif
+ 	} state;
+ 
+ 	Item *items[MAX_RENDER_ITEMS];
+ #ifdef ANDROID_ENABLED
+ 	bool _can_draw_bar(const Item *p_first) const;
+ 	bool _can_draw_icon(const Item *p_icon, const GLES3::CanvasMaterialData *p_material) const;
++	bool _can_trim_dock_mask(const Item *p_first) const;
+ #endif
+ 
+ 	RID default_canvas_texture;
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -518,6 +518,12 @@
+ 				_render_items(p_to_render_target, item_count, canvas_transform_inverse, p_light_list, r_sdf_used, false, r_render_info, material_screen_texture_mipmaps_cached);
+ 				item_count = 0;
+ 
++#ifdef ANDROID_ENABLED
++				// The previous group has now been composited. Keep the real copy
++				// region: a later screen reader may reuse the same backbuffer.
++				state.dock_mask = direct_clips && !backbuffer_copy && !material_screen_texture_cached &&
++						_can_trim_dock_mask(ci) ? ci->canvas_group_owner : nullptr;
++#endif
+ 				if (ci->canvas_group_owner->canvas_group->mode != RS::CANVAS_GROUP_MODE_TRANSPARENT) {
+ 					Rect2i group_rect = ci->canvas_group_owner->global_rect_cache;
+ 					texture_storage->render_target_copy_to_back_buffer(p_to_render_target, group_rect, false);
+@@ -612,6 +618,9 @@
+ 		ci = ci->next;
+ 	}
+ 
++#ifdef ANDROID_ENABLED
++	state.dock_mask = nullptr;
++#endif
+ 	if (time_used) {
+ 		RenderingServerDefault::redraw_request();
+ 	}
+@@ -1031,6 +1040,48 @@
+ 	return true;
+ }
+ 
++// Only the mixed stock groups still clipped after the mobile glow pass.
++// Culling may remove individual lights; require both kinds in paint order.
++bool RasterizerCanvasGLES3::_can_trim_dock_mask(const Item *p_first) const {
++	const Item *mask = p_first->canvas_group_owner;
++	if (mask->canvas_group->mode != RS::CANVAS_GROUP_MODE_CLIP_AND_DRAW || mask->canvas_group->blur_mipmaps ||
++			mask->canvas_group_owner || mask->material.is_valid() || mask->material_owner || mask->copy_back_buffer ||
++			mask->skeleton.is_valid() || mask->final_clip_owner || mask->repeat_source_item || mask->repeat_size != Point2() ||
++			!mask->commands || mask->commands->next || mask->commands->type != Item::Command::TYPE_RECT) {
++		return false;
++	}
++	const auto *rect = static_cast<const Item::CommandRect *>(mask->commands);
++	const auto *tex = GLES3::TextureStorage::get_singleton()->get_texture(rect->texture);
++	if (rect->flags || !rect->rect.has_area() || !tex || !tex->active || tex->is_proxy || tex->is_from_native_handle ||
++			tex->target != GL_TEXTURE_2D || !tex->sts2_alpha.active() ||
++			(tex->path != "res://images/rooms/underdocks/underdocks_02_a.png" && tex->path != "res://images/rooms/underdocks/underdocks_02_b.png" &&
++					tex->path != "res://images/rooms/underdocks/underdocks_03_b.png" && tex->path != "res://images/rooms/underdocks/underdocks_03_c.png")) {
++		return false;
++	}
++	int sprites = 0, lights = 0;
++	for (const Item *child = p_first; child != mask; child = child->next) {
++		if (!child || child->canvas_group || (child != p_first && child->canvas_group_owner) || child->final_clip_owner ||
++				child->copy_back_buffer || child->material_owner || child->material.is_null() || child->skeleton.is_valid() ||
++				child->repeat_source_item || child->repeat_size != Point2() || !child->commands || child->commands->next) {
++			return false;
++		}
++		const auto *md = static_cast<GLES3::CanvasMaterialData *>(GLES3::MaterialStorage::get_singleton()->material_get_data(child->material, RS::SHADER_CANVAS_ITEM));
++		const auto *shader = md ? md->shader_data : nullptr;
++		if (!shader || !shader->valid || shader->uses_screen_texture || shader->uses_sdf || shader->blend_mode != GLES3::CanvasShaderData::BLEND_MODE_ADD) {
++			return false;
++		}
++		if (child->commands->type == Item::Command::TYPE_RECT && !lights && shader->uses_time &&
++				shader->path == "res://shaders/mobile_compat/dock_glow_compat.gdshader") {
++			if (++sprites > 5) return false;
++		} else if (child->commands->type == Item::Command::TYPE_MULTIMESH && shader->sts2_plain_alpha) {
++			if (++lights > 5) return false;
++		} else {
++			return false;
++		}
++	}
++	return sprites && lights;
++}
++
+ // The ordinary bar is two stretched fills under a nine-patch alpha mask.
+ // Check the live render list, not just node names: mods can add another
+ // child, material, light or clipping operation without replacing the scene.
+@@ -1367,9 +1418,17 @@
+ 					const GLES3::Texture *texture = batch.direct_texture;
+ 					// Direct textures have no CanvasTexture sampler overrides. A logical
+ 					// pixel must be no wider than a physical one for the UV clamp guard.
+-					if (texture && texture->sts2_alpha.active() && batch.material.is_null() &&
++					// Both stock passes preserve texture alpha: the first paints the
++					// art and the second replaces only RGB from SCREEN_UV at LOD 0.
++					// Never change the children, the clip stack or the copy itself.
++					const bool ordinary = !p_item->canvas_group && batch.material.is_null();
++					const bool dock = p_item == state.dock_mask && batch.filter == RS::CANVAS_ITEM_TEXTURE_FILTER_LINEAR &&
++							(p_item->use_canvas_group ? batch.material == default_clip_children_material : batch.material.is_null()) &&
++							draw_transform[0].y == 0 && draw_transform[1].x == 0 &&
++							p_canvas_transform_inverse[0].y == 0 && p_canvas_transform_inverse[1].x == 0;
++					if (texture && texture->sts2_alpha.active() && (ordinary || dock) &&
+ 							batch.blend_mode == GLES3::CanvasShaderData::BLEND_MODE_MIX &&
+-							!p_item->canvas_group && !p_item->copy_back_buffer && !p_item->distance_field &&
++							!p_item->copy_back_buffer && !p_item->distance_field &&
+ 							!texture->render_target && texture->width >= texture->alloc_width && texture->height >= texture->alloc_height &&
+ 							batch.repeat == RS::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED &&
+ 							(batch.filter == RS::CANVAS_ITEM_TEXTURE_FILTER_LINEAR || batch.filter == RS::CANVAS_ITEM_TEXTURE_FILTER_NEAREST)) {
+@@ -1383,6 +1442,11 @@
+ 							const uint32_t room = data.max_instances_per_buffer - state.last_item_index - r_index;
+ 							const uint32_t n = texture->sts2_alpha.expand(&instance, room, batch.filter == RS::CANVAS_ITEM_TEXTURE_FILTER_LINEAR);
+ 							if (n) {
++								static bool logged_dock = false;
++								if (dock && p_item->use_canvas_group && !logged_dock) {
++									logged_dock = true;
++									print_line("Canvas GLES: sparse dock mask, bands=", n);
++								}
+ 								static unsigned draws = 0;
+ 								if (draws < 120 && ++draws == 120) {
+ 									print_line("Canvas GLES: 120 sparse rectangles, current bands=", n);

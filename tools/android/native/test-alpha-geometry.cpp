@@ -81,7 +81,7 @@ GLuint canvas(const std::string &root, const char *definitions = "", bool clip =
 // Compare the stock CLIP_ONLY operation (a screen copy, two fills and a mask)
 // with the one-pass shader. The two fills are offset, partially transparent
 // and change width independently during a hit. No game textures are needed.
-void exercise_bar(const std::string &shaders) {
+void exercise_clips(const std::string &shaders) {
     const GLuint plain = canvas(shaders, "#define USE_NINEPATCH\n");
     const GLuint clip = canvas(shaders, "#define USE_NINEPATCH\n", true);
     const GLuint combined = canvas(shaders, "#define USE_NINEPATCH\n#define STS2_BAR\n");
@@ -182,6 +182,48 @@ void exercise_bar(const std::string &shaders) {
         for (size_t i = 0; i < result.size(); ++i) for (int j = 0; j < 4; ++j)
             assert(std::abs(int(reference[i][j]) - int(result[i][j])) <= 1);
     }
+    // A single tinted icon anchored independently from the mask. The mask
+    // never paints the icon outside its own bounds, even with a bigger icon.
+    const GLuint image = canvas(shaders), mask_program = canvas(shaders, "", true);
+    const GLuint icon = canvas(shaders, "#define STS2_ICON_MASK\n");
+    glUseProgram(mask_program);
+    glUniform1i(glGetUniformLocation(mask_program, "color_buffer"), 1);
+    glUseProgram(icon);
+    glUniform1i(glGetUniformLocation(icon, "normal_texture"), 1);
+    const V frame{26, 7, 24, 25};
+    for (V box : {V{24.25f, 9.75f, 24.24f, 25.25f}, V{16, 1, 48, 38}, V{34, 12, 12, 9}}) {
+        for (V tint : {V{1, .4f, .8f, 1}, V{.9f, 1.1f, .25f, .5f}}) {
+            auto render = [&](bool fused) {
+                glBindFramebuffer(GL_FRAMEBUFFER, fbo[0]);
+                glClear(GL_COLOR_BUFFER_BIT);
+                glActiveTexture(GL_TEXTURE1);
+                glBindTexture(GL_TEXTURE_2D, tex[fused ? 3 : 1]);
+                glActiveTexture(GL_TEXTURE0);
+                if (!fused) {
+                    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo[1]);
+                    glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+                    rect(image, 2, box, tint);
+                    glBindFramebuffer(GL_FRAMEBUFFER, fbo[0]);
+                    rect(mask_program, 3, frame, {1, 1, 1, 1});
+                } else {
+                    glUseProgram(icon);
+                    glUniform4f(glGetUniformLocation(icon, "icon_mask_uv"), (box[0]-frame[0])/frame[2],
+                        (box[1]-frame[1])/frame[3], box[2]/frame[2], box[3]/frame[3]);
+                    rect(icon, 2, box, tint);
+                }
+                Image pixels(w*h);
+                glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+                assert(glGetError() == GL_NO_ERROR);
+                return pixels;
+            };
+            const auto reference = render(false), result = render(true);
+            assert(reference[16*w+39] != reference[0] && result[16*w+20] == reference[0]);
+            for (size_t i = 0; i < result.size(); ++i) for (int j = 0; j < 4; ++j)
+                assert(std::abs(int(reference[i][j]) - int(result[i][j])) <= 1);
+        }
+    }
+    for (auto id : {image, mask_program, icon}) glDeleteProgram(id);
+    std::puts("PASS: single-icon mask vs CLIP_ONLY, independent scale, tint, offset and overhang.");
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glDeleteFramebuffers(2, fbo);
     glDeleteVertexArrays(1, &vao);
@@ -191,18 +233,24 @@ void exercise_bar(const std::string &shaders) {
     std::puts("PASS: direct bar vs RGB10_A2 mask, layered damage, tint, alpha fade and transparent edges.");
 }
 
-void exercise_bands(const std::string &shaders) {
-    constexpr int w = 2048, h = 1024;
+void exercise_bands(const std::string &shaders, int w, int h, int reduced_art_pixels = 0) {
     Image image(w * h, {222, 33, 17, 0});
     // Two separated contours and a partly transparent cross-column seam.
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
-            if (y < 48 + x / 8 || y >= 800 + x / 16 || (x >= 60 && x < 64)) {
+            if (y < 3 * h / 64 + x / 8 || y >= 25 * h / 32 + x / 16 || (x >= 60 && x < 64)) {
                 image[y * w + x] = {32, uint8_t(y / 8), 232, 128};
             }
         }
     }
-    auto shape = Sts2Alpha::measure(reinterpret_cast<const uint8_t *>(image.data()), image.size() * 4, w, h);
+    const auto *rgba = reinterpret_cast<const uint8_t *>(image.data());
+    const auto bytes = image.size() * 4;
+    if (reduced_art_pixels) {
+        // Same uploaded level without the importer hint is an ordinary small texture.
+        assert(Sts2Alpha::measure(rgba, bytes, w, h).bands.empty());
+        assert(Sts2Alpha::measure(rgba, bytes - 1, w, h, reduced_art_pixels).bands.empty());
+    }
+    auto shape = Sts2Alpha::measure(rgba, bytes, w, h, reduced_art_pixels);
     assert(!shape.Bounds::active() && shape.active());
     struct Row {
         float msdf[4] = {}, dst_rect[4] = {0, 0, width, height}, src_rect[4] = {0, 0, 1, 1};
@@ -292,7 +340,7 @@ void exercise_bands(const std::string &shaders) {
             data[data.size() - 1 - x][1] = 255; // uncertain encoding, not empty
         }
         data[cols * (h / side_px / 2) + cols / 2][0] = 0;
-        shape = Sts2Alpha::measure_astc(data.front().data(), data.size() * 16, w, h, side_px);
+        shape = Sts2Alpha::measure_astc(data.front().data(), data.size() * 16, w, h, side_px, reduced_art_pixels);
         auto kept = [&](float x, float y) {
             return std::any_of(shape.bands.begin(), shape.bands.end(), [&](const auto &b) {
                 return b.left <= x && b.right >= x && b.top <= y && b.bottom >= y;
@@ -520,8 +568,9 @@ int main(int argc, char **argv) {
     EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, version);
     assert(eglMakeCurrent(display, surface, surface, context));
     exercise();
-    exercise_bands(argv[1]);
-    exercise_bar(argv[1]);
+    exercise_bands(argv[1], 2048, 1024);
+    exercise_bands(argv[1], 1024, 480, 2048 * 960);
+    exercise_clips(argv[1]);
     assert(glGetError() == GL_NO_ERROR);
     eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(display, context);
