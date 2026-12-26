@@ -22,6 +22,9 @@ final class SavePreviewFile {
 	long playtime = -1, unlocks = -1, climbed = -1, wins = -1, losses = -1;
 	long act = -1, floor = -1, ascension = -1;
 	String build;
+	long startTime = -1;
+	String seed;
+	boolean hasOutcome;
 	Boolean modsEnabled;
 	int selectedMods = -1, listedMods;
 	final List<String> names = new ArrayList<>();
@@ -82,7 +85,19 @@ final class SavePreviewFile {
 					json.endArray();
 					return;
 			}
+		} else if (key.equals("start_time")) {
+			startTime = number(json);
+			return;
 		} else if (path.endsWith(".run")) {
+			if (key.equals("seed")) {
+				seed = seed(json);
+				return;
+			}
+			if (key.equals("win") && json.peek() == JsonToken.BOOLEAN) {
+				json.nextBoolean(); // A loss or an abandoned run is also a finished run.
+				hasOutcome = true;
+				return;
+			}
 			// RunHistory.build_id is ReleaseInfo.Version, not the current run's schema_version.
 			if (key.equals("build_id")) {
 				build = text(json);
@@ -90,6 +105,15 @@ final class SavePreviewFile {
 			}
 		} else if (!path.endsWith("prefs.save")) {
 			switch (key) {
+				case "rng":
+					if (json.peek() != JsonToken.BEGIN_OBJECT) break;
+					json.beginObject();
+					while (json.hasNext()) {
+						if (json.nextName().equals("seed")) seed = seed(json);
+						else skip(json, 0);
+					}
+					json.endObject();
+					return;
 				case "current_act_index":
 					long index = number(json);
 					if (index >= 0 && index <= Integer.MAX_VALUE) act = index + 1;
@@ -212,6 +236,16 @@ final class SavePreviewFile {
 		}
 		skip(json, 0);
 		return -1;
+	}
+
+	// Identity comparisons must not trim or truncate seeds like display text.
+	private static String seed(JsonReader json) throws IOException {
+		if (json.peek() != JsonToken.STRING) {
+			skip(json, 0);
+			return null;
+		}
+		String value = json.nextString();
+		return value.isEmpty() || value.length() > 128 ? null : value;
 	}
 
 	private static String text(JsonReader json) throws IOException {

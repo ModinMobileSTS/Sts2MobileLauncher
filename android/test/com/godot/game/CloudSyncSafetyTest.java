@@ -138,9 +138,11 @@ public class CloudSyncSafetyTest {
 		}
 		void agree(String path, String hash) throws Exception { persist(List.of(local(path, hash)), List.of(remote(path, hash))); }
 		List<?> plan(boolean upload, List<?> local, List<?> remote, boolean force) throws Exception {
+			JSONObject base = baseline();
 			return (List<?>)invoke(upload ? "planUploads" : "planDownloads",
-				new Class<?>[]{List.class, List.class, JSONObject.class, boolean.class},
-				upload ? local : remote, upload ? remote : local, baseline(), force);
+				new Class<?>[]{List.class, List.class, upload ? JSONObject.class : java.util.Map.class, boolean.class},
+				upload ? local : remote, upload ? remote : local,
+				upload ? base : invoke("baselineByLocal", new Class<?>[]{JSONObject.class}, base), force);
 		}
 		void expectConflict(boolean upload, List<?> local, List<?> remote) throws Exception {
 			Exception error = assertThrows(Exception.class, () -> plan(upload, local, remote, false));

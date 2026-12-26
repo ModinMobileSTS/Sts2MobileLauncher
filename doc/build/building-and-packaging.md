@@ -292,6 +292,17 @@ python3 tools/android/patch-mono-memory-stats.py repaired.so restored.so --resto
 
 此版**不包含 `MemAvailable` 改进**：空闲量仍来自 Android 的 `freeram + bufferram`，GC 指标也不等于实时整机内存或可继续分配额度。内存条仍可能偏保守；修复不保证速度提升或避免 OOM。不得为了让条变绿而提高堆上限、添加 `largeHeap`、关闭 GC 或伪造 MOD 统计。正式的完整修复仍需匹配源码及原有补丁后重建验证。
 
+### 桌面 Harmony 类型兼容
+
+部分 MOD（如 Act4Heart）从 `0Harmony` 引用 `ILContext`、`ILCursor` 和 `ParameterDefinition`，而 Android 的实现位于独立程序集。新版 APK 在两种运行时上都能将这些类型交给已有的 MonoMod 和 Cecil 解析。覆盖安装后重新启动即可，不要把 PC 的 `0Harmony.dll` 放入 MOD 目录。此项只解决类型查找，不保证与具体游戏版本、私有 API 或所有 IL 补丁兼容。
+
+同步脚本用 .NET SDK 处理参考模板中的 Harmony 2.4.2，保留 Android 后端与程序集标识。同步完成后，用 .NET 11 宿主检查双运行时两套依赖（仅 Mono 构建省略第二个目录）：
+
+```bash
+DOTNET_ROLL_FORWARD=LatestMajor "$DOTNET_BIN" run --project tools/android/tests/HarmonyForwarders.Tests -c Release -- \
+  android/assets/dotnet_bcl android/assets/dotnet_mono
+```
+
 ### 4.2 MonoMod 原生布局安全修复（默认启用）
 
 当前 [Ekyso/Harmony 的 MonoMod helper](https://github.com/Ekyso/Harmony/blob/main/LocalMonoMod/src/MonoMod.Utils/Extensions.cs) 中，`SetMonoCorlibInternal(Assembly, bool)` 仍按旧 Mono 布局计算 `corlib_internal` 字节。已核对的 Android ARM64 Mono 9.0.7 中，该计算落在 `MonoAssembly + 0x7b`，属于 `ignores_access_checks_assembly_names` 指针内部，不是标志位。普通 Harmony/Cecil 动态补丁生成会经过该路径；这是真实的内存破坏风险，但不能单凭它认定某次玩家闪退或 Godot `StringName` 告警的直接原因。

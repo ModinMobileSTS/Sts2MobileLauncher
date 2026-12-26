@@ -90,13 +90,55 @@ public final class CloudSaveSession {
 		writeStarted = true;
 	}
 
-	public void checkSave(String path, File file) throws IOException {
-		if (!SavePreview.accepts(path) || path.endsWith(".run") || file.length() > SavePreview.MAX_BYTES) return;
+	private static SavePreviewFile readSave(String path, File file) throws IOException {
 		SavePreviewFile save = new SavePreviewFile(path.toLowerCase(Locale.ROOT), file.lastModified());
 		try (FileInputStream input = new FileInputStream(file)) {
 			save.read(input);
 		}
+		return save;
+	}
+
+	public void checkSave(String path, File file) throws IOException {
+		validatedSave(path, file);
+	}
+
+	private SavePreviewFile validatedSave(String path, File file) throws IOException {
+		if (!SavePreview.accepts(path) || path.endsWith(".run") || file.length() > SavePreview.MAX_BYTES) return null;
+		SavePreviewFile save = readSave(path, file);
 		if (save.issue == R.string.save_preview_damaged) throw new IOException(context.getString(R.string.cloud_damage_blocked, path));
+		return save;
+	}
+
+	/** Validate every staged save, including forced pulls. Absence alone never proves completion. */
+	public boolean shouldInstall(Entry entry, File staged, List<? extends Entry> local, Map<String, JSONObject> agreed,
+			boolean force) throws IOException {
+		SavePreviewFile run = validatedSave(entry.localRelativePath, staged);
+		if (force || agreed.isEmpty()) return true;
+		String key = entry.localRelativePath.toLowerCase(Locale.ROOT);
+		String main = key.endsWith(".backup") ? key.substring(0, key.length() - ".backup".length()) : key;
+		if (!main.endsWith("/current_run.save") && !main.endsWith("/current_run_mp.save")) return true;
+		JSONObject base = agreed.get(key);
+		if (base == null || !entry.sha1.equalsIgnoreCase(base.optString("remote_sha1"))
+			|| staged.length() != base.optLong("size", -1) || staged.length() > SavePreview.MAX_BYTES) return true;
+
+		// RunSaveManager also resumes a lone .backup. Its bytes must independently match the
+		// baseline and the history in this exact local namespace and slot, never incoming history.
+		if (run == null) run = readSave(main, staged);
+		if (run.issue != 0 || run.startTime <= 0 || run.seed == null) return true;
+		String history = main.substring(0, main.lastIndexOf('/') + 1) + "history/" + run.startTime + ".run";
+		String backup = main + ".backup";
+		File record = null;
+		for (Entry copy : local) {
+			if (main.equalsIgnoreCase(copy.localRelativePath) || backup.equalsIgnoreCase(copy.localRelativePath)) return true;
+			if (history.equalsIgnoreCase(copy.localRelativePath)) record = new File(accountRoot, copy.localRelativePath);
+		}
+		if (record == null || record.length() > SavePreview.MAX_BYTES || !record.equals(record.getCanonicalFile())) return true;
+		SavePreviewFile result = readSave(history, record);
+		return result.issue != 0 || !result.hasOutcome || result.startTime != run.startTime || !run.seed.equals(result.seed);
+	}
+
+	public String pullSummary(String summary, int skipped) {
+		return skipped == 0 ? summary : context.getString(R.string.cloud_finished_run_skipped, skipped) + "\n" + summary;
 	}
 
 	public boolean needsRecheck() { return expectedUpload != null || approval != null; }

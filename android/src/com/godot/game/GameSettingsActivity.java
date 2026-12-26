@@ -1515,6 +1515,9 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 					payloadProgress = null;
 					if (control.isCancelled() || exception instanceof ZipImport.Cancelled || isImportCancelledException(exception)) {
 						showMessage(getString(R.string.status_import_game_payload_cancelled));
+					} else if (exception instanceof java.util.zip.ZipException) {
+						String detail = exception.getMessage() == null ? exception.toString() : exception.getMessage();
+						showSnackbar(getString(R.string.error_game_payload_zip, detail), Snackbar.LENGTH_LONG);
 					} else {
 						showError(exception);
 					}

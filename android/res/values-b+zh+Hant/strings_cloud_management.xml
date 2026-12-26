@@ -25,5 +25,6 @@
     <string name="cloud_no_preview">未能載入完整的存檔詳情，請核對雙方存檔再選擇。</string>
     <string name="cloud_whole_scope">此選擇適用於目前設定的全部可同步檔案，並非僅衝突欄位。所選一側缺少的檔案不會從另一側刪除。</string>
     <string name="cloud_results">存檔維護結果</string>
+    <string name="cloud_finished_run_skipped">已略過 %1$d 個本機已結束對局的存檔檔案，雲端副本仍保留。</string>
     <string name="cloud_damage_blocked">存檔疑似損壞：%1$s。請比較存檔，還原有效副本後再同步。</string>
 </resources>

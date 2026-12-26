@@ -344,12 +344,15 @@ public final class InGameOverlayController {
 				float dy = event.getRawY() - downRawY;
 				if (!dragging && (Math.abs(dx) > touchSlopPx || Math.abs(dy) > touchSlopPx)) {
 					dragging = true;
+					// Collect the moving bubble's full bounds, not the pressed animation's inset origin.
+					v.animate().cancel();
+					v.setScaleX(1f);
+					v.setScaleY(1f);
 				}
 				if (dragging) {
 					float nx = clamp(downX + dx, bubbleMinX(), bubbleMaxX());
 					float ny = clamp(downY + dy, bubbleMinY(), bubbleMaxY());
-					bubbleContainer.setX(nx);
-					bubbleContainer.setY(ny);
+					FloatingOverlayPosition.moveTo(bubbleContainer, nx, ny);
 					applyBubbleActiveAlpha();
 				}
 				return true;
@@ -362,7 +365,7 @@ public final class InGameOverlayController {
 				} else if (event.getActionMasked() == MotionEvent.ACTION_UP) {
 					v.performClick();
 				}
-				bubbleContainer.animate().scaleX(1f).scaleY(1f).setDuration(140).start();
+				if (!dragging) bubbleContainer.animate().scaleX(1f).scaleY(1f).setDuration(140).start();
 				mainHandler.removeCallbacks(idleAlphaRunnable);
 				mainHandler.postDelayed(idleAlphaRunnable, 700);
 				return true;
@@ -400,16 +403,15 @@ public final class InGameOverlayController {
 		float mid = (bubbleMinX() + bubbleMaxX() + bubbleWidthPx) / 2f;
 		float x = bubbleContainer.getX() + bubbleWidthPx / 2f < mid ? bubbleMinX() : bubbleMaxX();
 		float y = clamp(bubbleContainer.getY(), bubbleMinY(), bubbleMaxY());
-		bubbleContainer.setX(x);
-		bubbleContainer.setY(y);
+		FloatingOverlayPosition.moveTo(bubbleContainer, x, y);
 	}
 
 	private void clampBubbleToSafeBounds() {
 		if (root == null || bubbleContainer == null || root.getWidth() <= 0 || root.getHeight() <= 0) {
 			return;
 		}
-		bubbleContainer.setX(clamp(bubbleContainer.getX(), bubbleMinX(), bubbleMaxX()));
-		bubbleContainer.setY(clamp(bubbleContainer.getY(), bubbleMinY(), bubbleMaxY()));
+		FloatingOverlayPosition.moveTo(bubbleContainer, clamp(bubbleContainer.getX(), bubbleMinX(), bubbleMaxX()),
+			clamp(bubbleContainer.getY(), bubbleMinY(), bubbleMaxY()));
 	}
 
 	private float bubbleMinX() {
@@ -434,12 +436,11 @@ public final class InGameOverlayController {
 			float x = prefs.getFloat(PREF_X, -1f);
 			float y = prefs.getFloat(PREF_Y, -1f);
 			if (x < 0 || y < 0 || root.getWidth() <= 0) {
-				bubbleContainer.setX(bubbleMaxX());
-				bubbleContainer.setY(clamp(safeInsetTop + dp(72), bubbleMinY(), bubbleMaxY()));
-			} else {
-				bubbleContainer.setX(clamp(x, bubbleMinX(), bubbleMaxX()));
-				bubbleContainer.setY(clamp(y, bubbleMinY(), bubbleMaxY()));
+				x = bubbleMaxX();
+				y = safeInsetTop + dp(72);
 			}
+			FloatingOverlayPosition.moveTo(bubbleContainer, clamp(x, bubbleMinX(), bubbleMaxX()),
+				clamp(y, bubbleMinY(), bubbleMaxY()));
 		});
 	}
 

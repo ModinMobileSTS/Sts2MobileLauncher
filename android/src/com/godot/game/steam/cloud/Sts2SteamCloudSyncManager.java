@@ -108,7 +108,7 @@ public final class Sts2SteamCloudSyncManager {
 				return "Steam Cloud has no supported STS2 save files.";
 			}
 			List<LocalEntry> localEntriesBeforePull = collectLocalEntries();
-			JSONObject baseline = readJsonQuietly(getBaselineFile());
+			Map<String, JSONObject> baseline = baselineByLocal(readJsonQuietly(getBaselineFile()));
 			session.checkApproval(localEntriesBeforePull, remoteEntries);
 			List<RemoteEntry> downloadEntries;
 			try {
@@ -130,13 +130,14 @@ public final class Sts2SteamCloudSyncManager {
 			File backup = createLocalBackup();
 			File staging = prepareStagingDir("pull");
 			try {
-				for (int i = 0; i < downloadEntries.size(); i++) {
-					RemoteEntry entry = downloadEntries.get(i);
-					report(listener, 10 + (int)((i * 70L) / Math.max(1, downloadEntries.size())), "Downloading " + (i + 1) + "/" + downloadEntries.size() + ": " + entry.localRelativePath);
+				int total = downloadEntries.size(), completed = 0;
+				for (var downloads = downloadEntries.iterator(); downloads.hasNext();) {
+					RemoteEntry entry = downloads.next();
+					report(listener, 10 + (int)(completed * 70L / total), "Downloading " + (++completed) + "/" + total + ": " + entry.localRelativePath);
 					File out = mapper.resolveLocalFile(staging, entry.localRelativePath);
 					ensureDirectory(out.getParentFile());
 					cloud.client.downloadFile(STS2_APP_ID, entry.remotePath, out, entry.size, entry.sha1);
-					session.checkSave(entry.localRelativePath, out);
+					if (!session.shouldInstall(entry, out, localEntriesBeforePull, baseline, force)) downloads.remove();
 				}
 				if (session.needsRecheck()) session.checkApproval(collectLocalEntries(), remoteEntries);
 				session.beginWrite();
@@ -151,7 +152,7 @@ public final class Sts2SteamCloudSyncManager {
 				writeManifest(remoteEntries);
 				writeBaseline(collectLocalEntries(), remoteEntries);
 				SteamAuthStore.recordPullSuccess(context);
-				String summary = "Pulled " + downloadEntries.size() + " changed/missing Steam Cloud file(s); preserved " + (remoteEntries.size() - downloadEntries.size()) + " unchanged or locally modified. Backup: " + backup.getName();
+				String summary = session.pullSummary("Pulled " + downloadEntries.size() + " changed/missing Steam Cloud file(s); preserved " + (remoteEntries.size() - total) + " unchanged or locally modified. Backup: " + backup.getName(), total - downloadEntries.size());
 				writeDiagnostics("pull-summary.txt", summary + "\n");
 				report(listener, 100, summary);
 				return summary;
@@ -293,12 +294,11 @@ public final class Sts2SteamCloudSyncManager {
 		entries.add(new LocalEntry(relative, remote, file, file.length(), file.lastModified(), sha1(file)));
 	}
 
-	private List<RemoteEntry> planDownloads(List<RemoteEntry> remoteEntries, List<LocalEntry> localEntries, JSONObject baseline, boolean force) throws Exception {
+	private List<RemoteEntry> planDownloads(List<RemoteEntry> remoteEntries, List<LocalEntry> localEntries, Map<String, JSONObject> baselineByLocal, boolean force) throws Exception {
 		Map<String, LocalEntry> localByLocal = new HashMap<>();
 		for (LocalEntry local : localEntries) {
 			localByLocal.put(local.localRelativePath.toLowerCase(Locale.ROOT), local);
 		}
-		Map<String, JSONObject> baselineByLocal = baselineByLocal(baseline);
 		List<String> conflicts = new ArrayList<>();
 		List<RemoteEntry> downloads = new ArrayList<>();
 		for (RemoteEntry remote : remoteEntries) {

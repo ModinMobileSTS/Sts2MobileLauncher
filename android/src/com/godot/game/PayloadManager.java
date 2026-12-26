@@ -23,11 +23,12 @@ import java.nio.charset.StandardCharsets;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.util.Enumeration;
-import java.util.zip.ZipInputStream;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
+import java.util.zip.ZipInputStream;
 
 /**
  * Imports a user-provided or bundled PC game zip into the app-private payload
@@ -355,23 +356,24 @@ public final class PayloadManager {
 		extractZipSafely(sourceArchive, targetRoot, canonicalRoot, progressListener, control);
 	}
 
-	private void extractZipSafely(File zipFile, File targetRoot, String canonicalRoot, ProgressListener progressListener, ImportControl control) throws Exception {
+	private void extractZipSafely(File zipFile, File targetRoot, String canonicalRoot, ProgressListener progressListener, ImportControl control) throws IOException {
+		checkCancelled(control);
+		ZipFile archive;
 		try {
-			extractWithZipFile(zipFile, targetRoot, canonicalRoot, progressListener, control);
-		} catch (Exception zipFileException) {
-			deleteRecursively(targetRoot);
-			ensureDirectory(targetRoot);
+			archive = new ZipFile(zipFile);
+		} catch (ZipException unreadableDirectory) {
+			// Local headers can still be readable. Never replay entries after extraction starts:
+			// that would reset progress and could bypass a rejected central-directory path.
+			checkCancelled(control);
 			try {
 				extractWithZipInputStream(zipFile, targetRoot, canonicalRoot, progressListener, control);
-			} catch (Exception streamException) {
-				streamException.addSuppressed(zipFileException);
+			} catch (IOException streamException) {
+				streamException.addSuppressed(unreadableDirectory);
 				throw streamException;
 			}
+			return;
 		}
-	}
-
-	private void extractWithZipFile(File zipFile, File targetRoot, String canonicalRoot, ProgressListener progressListener, ImportControl control) throws Exception {
-		try (ZipFile archive = new ZipFile(zipFile)) {
+		try (archive) {
 			Enumeration<? extends ZipEntry> sizeEntries = archive.entries();
 			long totalBytes = 0L;
 			while (sizeEntries.hasMoreElements()) {
@@ -387,11 +389,13 @@ public final class PayloadManager {
 				checkCancelled(control);
 				ZipEntry entry = entries.nextElement();
 				long before = processedBytes;
-				extractEntry(targetRoot, canonicalRoot, entry, archive.getInputStream(entry), bytes -> {
-					if (totalExtractBytes > 0) {
-						reportProgress(progressListener, 36 + (int)Math.min(49, ((before + bytes) * 49L) / totalExtractBytes), "extract");
-					}
-				}, control);
+				try (InputStream input = archive.getInputStream(entry)) {
+					extractEntry(targetRoot, canonicalRoot, entry, input, bytes -> {
+						if (totalExtractBytes > 0) {
+							reportProgress(progressListener, 36 + (int)Math.min(49, ((before + bytes) * 49L) / totalExtractBytes), "extract");
+						}
+					}, control);
+				}
 				if (!entry.isDirectory() && entry.getSize() > 0) {
 					processedBytes += entry.getSize();
 				}
@@ -399,7 +403,7 @@ public final class PayloadManager {
 		}
 	}
 
-	private void extractWithZipInputStream(File zipFile, File targetRoot, String canonicalRoot, ProgressListener progressListener, ImportControl control) throws Exception {
+	private void extractWithZipInputStream(File zipFile, File targetRoot, String canonicalRoot, ProgressListener progressListener, ImportControl control) throws IOException {
 		try (InputStream fileInput = new BufferedInputStream(new FileInputStream(zipFile));
 			 ZipInputStream zipInput = new ZipInputStream(fileInput)) {
 			ZipEntry entry;
@@ -418,7 +422,7 @@ public final class PayloadManager {
 		void onBytes(long bytes);
 	}
 
-	private void extractEntry(File targetRoot, String canonicalRoot, ZipEntry entry, InputStream entryInputStream, ByteProgress progress, ImportControl control) throws Exception {
+	private void extractEntry(File targetRoot, String canonicalRoot, ZipEntry entry, InputStream entryInputStream, ByteProgress progress, ImportControl control) throws IOException {
 		File outputFile = resolveZipEntry(targetRoot, canonicalRoot, entry.getName(), entry.isDirectory());
 		if (outputFile == null) return;
 		try (OutputStream outputStream = new BufferedOutputStream(new FileOutputStream(outputFile))) {
