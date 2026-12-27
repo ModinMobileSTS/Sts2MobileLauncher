@@ -107,6 +107,14 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/AndroidAssetCacheLifecyclePatches.cs" \
     "STS2AndroidPortCompat/Patches/AndroidParticlePreprocessPatches.cs" \
     "STS2AndroidPortCompat/Patches/PowerSavingBackgrounds.cs" \
+    "STS2AndroidPortCompat/Patches/PowerOptimizationPolicy.cs" \
+    "STS2AndroidPortCompat/Patches/PowerShaderWarmupCpu.cs" \
+    "STS2AndroidPortCompat/Patches/PowerTextCpu.cs" \
+    "STS2AndroidPortCompat/Patches/PowerHandCpu.cs" \
+    "STS2AndroidPortCompat/Patches/PowerTweenCpu.cs" \
+    "STS2AndroidPortCompat/Patches/PowerIntentCpu.cs" \
+    "STS2AndroidPortCompat/Patches/PowerMapPathCpu.cs" \
+    "STS2AndroidPortCompat/Patches/AndroidAudioCpuPatches.cs" \
     "STS2AndroidPortCompat/Patches/PowerParticles.cs" \
     "STS2AndroidPortCompat/Patches/PowerParticlesCombat.cs" \
     "STS2AndroidPortCompat/Patches/PowerParticlesCreature.cs" \

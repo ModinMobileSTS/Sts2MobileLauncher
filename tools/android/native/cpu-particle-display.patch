@@ -1,0 +1,1101 @@
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -2027,8 +2027,30 @@
+ 								(batch.blend_mode == GLES3::CanvasShaderData::BLEND_MODE_MIX || batch.blend_mode == GLES3::CanvasShaderData::BLEND_MODE_ADD)) {
+ 							batch.flags |= Sts2ParticleDraw::ZERO_ALPHA;
+ 						}
++						// The verified flipbook only changes vertex XY and UV. Its frame
++						// still comes from this simulation's packed INSTANCE_CUSTOM.z.
++						Sts2ParticleDisplay::Key<Transform2D> key;
++						const Sts2ParticleDisplay::Key<Transform2D> *flipbook = nullptr;
++						if (!plain && valid && shader->sts2_particle_flipbook && (batch.flags & Sts2ParticleDraw::ZERO_ALPHA) &&
++								state.fx_window && state.sts2_minify && !batch.clip && !p_item->material_owner && !p_item->canvas_group &&
++								!p_item->use_canvas_group && !p_item->copy_back_buffer && !p_item->distance_field && c == p_item->commands && !c->next &&
++								!p_item->repeat_source_item && p_item->repeat_size == Point2() && pt->texture.is_valid() &&
++								pt->sts2_parent.is_valid() && !texture_storage->get_render_target(p_render_target)->sts2_window_exposed &&
++								batch.material_data->sts2_particle_grid(key)) {
++							const auto *sheet = texture_storage->get_texture(pt->texture);
++							if (sheet && sheet->sts2_display_source && sheet->target == GL_TEXTURE_2D && sheet->active && !sheet->is_proxy && !sheet->is_render_target &&
++									!sheet->render_target && !sheet->redraw_if_visible && !sheet->is_from_native_handle) {
++								key.material = batch.material.get_id();
++								key.texture = pt->texture.get_id();
++								key.parent = pt->sts2_parent.get_id();
++								key.transform = p_item->final_transform;
++								key.light_mask = p_item->light_mask;
++								key.mode = batch.blend_mode;
++								flipbook = &key;
++							}
++						}
+ 						float remainder;
+-						if (!particles_storage->particles_prepare_canvas_draw(particles, lights_disabled && plain, remainder)) {
++						if (!particles_storage->particles_prepare_canvas_draw(particles, lights_disabled && plain, remainder, flipbook, batch.material)) {
+ 							break;
+ 						}
+ 						if (remainder >= 0) {
+--- a/drivers/gles3/storage/material_storage.cpp
++++ b/drivers/gles3/storage/material_storage.cpp
+@@ -2369,6 +2369,13 @@
+ /* MATERIAL API */
+ 
+ void MaterialStorage::_material_queue_update(GLES3::Material *material, bool p_uniform, bool p_texture) {
++#ifdef ANDROID_ENABLED
++	// Track only materials already observed by a stock particle draw, even
++	// when several edits are coalesced into a single UBO upload.
++	if (material->sts2_display_revision) {
++		++material->sts2_display_revision;
++	}
++#endif
+ 	material->uniform_dirty = material->uniform_dirty || p_uniform;
+ 	material->texture_dirty = material->texture_dirty || p_texture;
+ 
+@@ -2720,13 +2727,20 @@
+ }
+ 
+ #ifdef ANDROID_ENABLED
+-bool CanvasMaterialData::sts2_four_frame_particles() const {
++bool CanvasMaterialData::sts2_particle_layout() const {
+ 	return shader_data->sts2_particle_flipbook && shader_data->valid && shader_data->version.is_valid() && uniform_buffer &&
+ 			shader_data->ubo_size == 16 && shader_data->ubo_offsets.size() == 3 && shader_data->ubo_offsets[0] == 0 &&
+-			shader_data->ubo_offsets[1] == 4 && shader_data->ubo_offsets[2] == 8 && shader_data->texture_uniforms.is_empty() &&
+-			Sts2ParticleContour::four_frames(ubo_data.ptr(), ubo_data.size());
++			shader_data->ubo_offsets[1] == 4 && shader_data->ubo_offsets[2] == 8 && shader_data->texture_uniforms.is_empty();
+ }
+ 
++bool CanvasMaterialData::sts2_particle_grid(Sts2ParticleDisplay::Key<Transform2D> &r_key) const {
++	return sts2_particle_layout() && r_key.grid(ubo_data.ptr(), ubo_data.size());
++}
++
++bool CanvasMaterialData::sts2_four_frame_particles() const {
++	return sts2_particle_layout() && Sts2ParticleContour::four_frames(ubo_data.ptr(), ubo_data.size());
++}
++
+ bool CanvasMaterialData::sts2_identity_tint() const {
+ 	return shader_data->sts2_hsv && Sts2PowerSaving::identity_tint(ubo_data.ptr(), ubo_data.size());
+ }
+--- a/drivers/gles3/storage/material_storage.h
++++ b/drivers/gles3/storage/material_storage.h
+@@ -45,6 +45,7 @@
+ #include "drivers/gles3/shaders/sky.glsl.gen.h"
+ #ifdef ANDROID_ENABLED
+ #include "sts2_card_ripple.h"
++#include "platform/android/sts2_particle_display.h"
+ #endif
+ 
+ namespace GLES3 {
+@@ -122,6 +123,9 @@
+ 	//shortcut to shader data and type
+ 	RS::ShaderMode shader_mode = RS::SHADER_MAX;
+ 	uint32_t shader_id = 0;
++#ifdef ANDROID_ENABLED
++	uint64_t sts2_display_revision = 0;
++#endif
+ 	bool uniform_dirty = false;
+ 	bool texture_dirty = false;
+ 	HashMap<StringName, Variant> params;
+@@ -196,6 +200,8 @@
+ #ifdef ANDROID_ENABLED
+ 	bool sts2_transition_clear() const;
+ 	bool sts2_identity_tint() const;
++	bool sts2_particle_layout() const;
++	bool sts2_particle_grid(Sts2ParticleDisplay::Key<Transform2D> &r_key) const;
+ 	bool sts2_four_frame_particles() const;
+ 	Sts2CardRipple::Draw sts2_prepare_ripple(const float (&p_color)[4]) const;
+ #endif
+--- a/drivers/gles3/storage/particles_storage.cpp
++++ b/drivers/gles3/storage/particles_storage.cpp
+@@ -122,7 +122,7 @@
+ }
+ 
+ void ParticlesStorage::particles_set_mode(RID p_particles, RS::ParticlesMode p_mode) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 	if (particles->mode == p_mode) {
+ 		return;
+@@ -136,7 +136,7 @@
+ void ParticlesStorage::particles_set_emitting(RID p_particles, bool p_emitting) {
+ 	ERR_FAIL_COND_MSG(GLES3::Config::get_singleton()->disable_particles_workaround, "Due to driver bugs, GPUParticles are not supported on Adreno 3XX devices. Please use CPUParticles instead.");
+ 
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 
+ 	particles->emitting = p_emitting;
+@@ -156,6 +156,7 @@
+ void ParticlesStorage::_particles_free_data(Particles *particles) {
+ #ifdef ANDROID_ENABLED
+ 	particles->canvas_draw = {};
++	particles->flipbook = {};
+ #endif
+ 	particles->userdata_count = 0;
+ 	particles->instance_buffer_size_cache = 0;
+@@ -195,7 +196,7 @@
+ }
+ 
+ void ParticlesStorage::particles_set_amount(RID p_particles, int p_amount) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 
+ 	if (particles->amount == p_amount) {
+@@ -215,68 +216,68 @@
+ }
+ 
+ void ParticlesStorage::particles_set_amount_ratio(RID p_particles, float p_amount_ratio) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 
+ 	particles->amount_ratio = p_amount_ratio;
+ }
+ 
+ void ParticlesStorage::particles_set_lifetime(RID p_particles, double p_lifetime) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 	particles->lifetime = p_lifetime;
+ }
+ 
+ void ParticlesStorage::particles_set_one_shot(RID p_particles, bool p_one_shot) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 	particles->one_shot = p_one_shot;
+ }
+ 
+ void ParticlesStorage::particles_set_pre_process_time(RID p_particles, double p_time) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 	particles->pre_process_time = p_time;
+ }
+ 
+ void ParticlesStorage::particles_request_process_time(RID p_particles, real_t p_request_process_time) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 	particles->request_process_time = p_request_process_time;
+ }
+ 
+ void ParticlesStorage::particles_set_seed(RID p_particles, uint32_t p_seed) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 	particles->random_seed = p_seed;
+ }
+ 
+ void ParticlesStorage::particles_set_explosiveness_ratio(RID p_particles, real_t p_ratio) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 	particles->explosiveness = p_ratio;
+ }
+ void ParticlesStorage::particles_set_randomness_ratio(RID p_particles, real_t p_ratio) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 	particles->randomness = p_ratio;
+ }
+ 
+ void ParticlesStorage::particles_set_custom_aabb(RID p_particles, const AABB &p_aabb) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 	particles->custom_aabb = p_aabb;
+ 	particles->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+ }
+ 
+ void ParticlesStorage::particles_set_speed_scale(RID p_particles, double p_scale) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 
+ 	particles->speed_scale = p_scale;
+ }
+ void ParticlesStorage::particles_set_use_local_coordinates(RID p_particles, bool p_enable) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 
+ 	particles->use_local_coords = p_enable;
+@@ -284,7 +285,7 @@
+ }
+ 
+ void ParticlesStorage::particles_set_fixed_fps(RID p_particles, int p_fps) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 
+ 	particles->fixed_fps = p_fps;
+@@ -300,21 +301,21 @@
+ }
+ 
+ void ParticlesStorage::particles_set_interpolate(RID p_particles, bool p_enable) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 
+ 	particles->interpolate = p_enable;
+ }
+ 
+ void ParticlesStorage::particles_set_fractional_delta(RID p_particles, bool p_enable) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 
+ 	particles->fractional_delta = p_enable;
+ }
+ 
+ void ParticlesStorage::particles_set_trails(RID p_particles, bool p_enable, double p_length) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 	particles->trails_enabled = p_enable;
+ 	if (p_enable) {
+@@ -329,21 +330,21 @@
+ }
+ 
+ void ParticlesStorage::particles_set_collision_base_size(RID p_particles, real_t p_size) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 
+ 	particles->collision_base_size = p_size;
+ }
+ 
+ void ParticlesStorage::particles_set_transform_align(RID p_particles, RS::ParticlesTransformAlign p_transform_align) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 
+ 	particles->transform_align = p_transform_align;
+ }
+ 
+ void ParticlesStorage::particles_set_process_material(RID p_particles, RID p_material) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 
+ 	particles->process_material = p_material;
+@@ -358,21 +359,21 @@
+ }
+ 
+ void ParticlesStorage::particles_set_draw_order(RID p_particles, RS::ParticlesDrawOrder p_order) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 
+ 	particles->draw_order = p_order;
+ }
+ 
+ void ParticlesStorage::particles_set_draw_passes(RID p_particles, int p_passes) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 
+ 	particles->draw_passes.resize(p_passes);
+ }
+ 
+ void ParticlesStorage::particles_set_draw_pass_mesh(RID p_particles, int p_pass, RID p_mesh) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 	ERR_FAIL_INDEX(p_pass, particles->draw_passes.size());
+ 	particles->draw_passes.write[p_pass] = p_mesh;
+@@ -380,14 +381,14 @@
+ }
+ 
+ void ParticlesStorage::particles_restart(RID p_particles) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 
+ 	particles->restart_request = true;
+ }
+ 
+ void ParticlesStorage::particles_set_subemitter(RID p_particles, RID p_subemitter_particles) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 	particles->has_subemitter = p_subemitter_particles.is_valid();
+ 	if (p_subemitter_particles.is_valid()) {
+@@ -476,21 +477,21 @@
+ }
+ 
+ void ParticlesStorage::particles_set_emission_transform(RID p_particles, const Transform3D &p_transform) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 
+ 	particles->emission_transform = p_transform;
+ }
+ 
+ void ParticlesStorage::particles_set_emitter_velocity(RID p_particles, const Vector3 &p_velocity) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 
+ 	particles->emitter_velocity = p_velocity;
+ }
+ 
+ void ParticlesStorage::particles_set_interp_to_end(RID p_particles, float p_interp) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 
+ 	particles->interp_to_end = p_interp;
+@@ -512,13 +513,13 @@
+ }
+ 
+ void ParticlesStorage::particles_add_collision(RID p_particles, RID p_particles_collision_instance) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 	particles->collisions.insert(p_particles_collision_instance);
+ }
+ 
+ void ParticlesStorage::particles_remove_collision(RID p_particles, RID p_particles_collision_instance) {
+-	Particles *particles = particles_owner.get_or_null(p_particles);
++	Particles *particles = _particles_for_edit(p_particles);
+ 	ERR_FAIL_NULL(particles);
+ 	particles->collisions.erase(p_particles_collision_instance);
+ }
+@@ -526,6 +527,12 @@
+ void ParticlesStorage::particles_set_canvas_sdf_collision(RID p_particles, bool p_enable, const Transform2D &p_xform, const Rect2 &p_to_screen, GLuint p_texture) {
+ 	Particles *particles = particles_owner.get_or_null(p_particles);
+ 	ERR_FAIL_NULL(particles);
++#ifdef ANDROID_ENABLED
++	// The canvas sends a disabled SDF every frame, including on plain draws.
++	if (p_enable || particles->has_sdf_collision) {
++		particles->flipbook.invalidate(particles->canvas_draw);
++	}
++#endif
+ 	particles->has_sdf_collision = p_enable;
+ 	particles->sdf_collision_transform = p_xform;
+ 	particles->sdf_collision_to_screen = p_to_screen;
+@@ -1040,11 +1047,35 @@
+ 	return Sts2Fx::area(Sts2Fx::Sheet(p_sheet), int(*cols), int(*rows), p_add, p->amount, p->lifetime, float(*lo), float(*hi), p_det);
+ }
+ 
+-bool ParticlesStorage::particles_prepare_canvas_draw(RID p_particles, bool p_compatible, float &r_remainder) {
++bool ParticlesStorage::particles_prepare_canvas_draw(RID p_particles, bool p_compatible, float &r_remainder, const Sts2ParticleDisplay::Key<Transform2D> *p_flipbook, RID p_canvas_material) {
+ 	Particles *particles = particles_owner.get_or_null(p_particles);
+ 	ERR_FAIL_NULL_V(particles, false);
+ 	r_remainder = -1.0f;
+-	if (!particles->canvas_draw.record(p_compatible && particles->use_local_coords && particles->supports_velocity_order())) {
++	const bool local = particles->use_local_coords && particles->supports_velocity_order();
++	uint64_t canvas_revision = 0;
++	uint64_t process_revision = 0;
++	if (p_flipbook && local && particles->emitting && !particles->one_shot && particles->interpolate && particles->fixed_fps > 0 &&
++			particles->process_material.is_valid() && !particles->has_sdf_collision && particles->collisions.is_empty()) {
++		auto *storage = MaterialStorage::get_singleton();
++		auto *canvas = storage->get_material(p_canvas_material);
++		auto *process = storage->get_material(particles->process_material);
++		if (canvas && process && canvas->shader_mode == RS::SHADER_CANVAS_ITEM && process->shader_mode == RS::SHADER_PARTICLES &&
++				canvas->next_pass.is_null() && process->next_pass.is_null() && !canvas->uniform_dirty && !canvas->texture_dirty &&
++				!process->uniform_dirty && !process->texture_dirty) {
++			if (!canvas->sts2_display_revision) {
++				canvas->sts2_display_revision = 1;
++			}
++			if (!process->sts2_display_revision) {
++				process->sts2_display_revision = 1;
++			}
++			canvas_revision = canvas->sts2_display_revision;
++			process_revision = process->sts2_display_revision;
++		}
++	}
++	// A material or light may have changed since simulation. A veto repacks
++	// the ordinary pose now, without touching an already submitted buffer.
++	const bool compatible = particles->flipbook.observe(canvas_revision ? p_flipbook : nullptr, canvas_revision, process_revision, p_compatible);
++	if (!particles->canvas_draw.record(compatible && local)) {
+ 		return _particles_resolve_local_2d(particles, false);
+ 	}
+ 	if (particles->canvas_draw.current(particles->back_instance_buffer)) {
+--- a/drivers/gles3/storage/particles_storage.h
++++ b/drivers/gles3/storage/particles_storage.h
+@@ -41,6 +41,9 @@
+ #include "platform_gl.h"
+ 
+ #include "sts2_particle_draw.h"
++#ifdef ANDROID_ENABLED
++#include "platform/android/sts2_particle_display.h"
++#endif
+ 
+ namespace GLES3 {
+ 
+@@ -243,6 +246,7 @@
+ 		double frame_remainder = 0;
+ #ifdef ANDROID_ENABLED
+ 		Sts2ParticleDraw canvas_draw;
++		Sts2ParticleDisplay::Flipbook<Transform2D> flipbook;
+ #endif
+ 		real_t collision_base_size = 0.01;
+ 
+@@ -292,6 +296,16 @@
+ 
+ 	mutable RID_Owner<Particles, true> particles_owner;
+ 
++	Particles *_particles_for_edit(RID p_rid) {
++		Particles *p = particles_owner.get_or_null(p_rid);
++#ifdef ANDROID_ENABLED
++		if (p) {
++			p->flipbook.invalidate(p->canvas_draw);
++		}
++#endif
++		return p;
++	}
++
+ 	/* Particles Collision */
+ 
+ 	struct ParticlesCollision {
+@@ -328,7 +342,7 @@
+ #ifdef ANDROID_ENABLED
+ 	String warmup_copy_2d() { return particles_shader.copy_shader.warmup_version(particles_shader.copy_shader_version, 0); }
+ 	String copy_cache_key() const { return particles_shader.copy_shader.cache_key(); }
+-	bool particles_prepare_canvas_draw(RID p_particles, bool p_compatible, float &r_remainder);
++	bool particles_prepare_canvas_draw(RID p_particles, bool p_compatible, float &r_remainder, const Sts2ParticleDisplay::Key<Transform2D> *p_flipbook, RID p_canvas_material);
+ 	float particles_fx_area(RID p_particles, RID p_canvas_material, uint8_t p_sheet, bool p_add, float p_det) const;
+ 	GLuint particles_get_velocity_buffer(RID p_particles) const { return particles_owner.get_or_null(p_particles)->canvas_draw.velocity_buffer; }
+ #endif
+--- a/drivers/gles3/storage/texture_storage.cpp
++++ b/drivers/gles3/storage/texture_storage.cpp
+@@ -970,6 +970,7 @@
+ 	sts2_spine_bounds.reset();
+ 	sts2_particle_shape = false;
+ 	sts2_plain_image = false;
++	sts2_display_source = false;
+ 	sts2_opaque = {};
+ 	Sts2Minify::cache.invalidate(tex_id, sts2_minify);
+ }
+@@ -1450,6 +1451,10 @@
+ 	Vector<RID> proxies_to_redirect = tex_from->proxies;
+ 
+ 	*tex_to = *tex_from;
++#ifdef ANDROID_ENABLED
++	// The previous sheet can still have this RID in a display key.
++	tex_to->sts2_display_source = false;
++#endif
+ 
+ 	tex_to->proxies = proxies_to_update; //restore proxies, so they can be updated
+ 
+@@ -1670,6 +1675,7 @@
+ 			texture->invalidate_canvas_coverage();
+ 		} else if (Sts2PowerSaving::textures.load(std::memory_order_relaxed) && !texture->is_proxy && !texture->is_from_native_handle &&
+ 				w == texture->alloc_width && h == texture->alloc_height) {
++			texture->sts2_display_source = true;
+ 			if (mipmaps == 1 && p_image->has_meta(SNAME("_sts2_spine_page"))) {
+ 				const int side = !compressed && real_format == Image::FORMAT_RGBA8 ? 1 :
+ 						compressed && real_format == Image::FORMAT_ASTC_4x4 ? 4 :
+--- a/drivers/gles3/storage/texture_storage.h
++++ b/drivers/gles3/storage/texture_storage.h
+@@ -173,6 +173,7 @@
+ 	std::shared_ptr<Sts2Spine::Contour> sts2_spine_bounds;
+ 	bool sts2_particle_shape = false;
+ 	bool sts2_plain_image = false;
++	bool sts2_display_source = false;
+ 	Sts2Opaque::Tiles sts2_opaque;
+ 	Sts2Minify::Art sts2_minify = Sts2Minify::NONE;
+ 
+--- /dev/null
++++ b/platform/android/sts2_particle_display.h
+@@ -0,0 +1,127 @@
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++
++namespace Sts2ParticleDisplay {
++// Per emitter. Never retain a Godot resource, a canvas command, or a GL name.
++template <class Transform>
++struct Key {
++	Transform transform;
++	uint64_t material = 0;
++	uint64_t texture = 0;
++	uint64_t parent = 0;
++	int light_mask = 0;
++	int mode = 0;
++	int columns = 0;
++	int rows = 0;
++	bool loop = false;
++
++	// CanvasItemMaterial's two ints and bool in a std140 block. Do not use
++	// the fourth (padding) word, or infer a grid from the sheet dimensions.
++	bool grid(const void *bytes, std::size_t size) {
++		if (size != 16) {
++			return false;
++		}
++		int32_t fields[3];
++		std::memcpy(fields, bytes, sizeof(fields));
++		if (fields[0] < 1 || fields[0] > 128 || fields[1] < 1 || fields[1] > 128 || (fields[2] != 0 && fields[2] != 1)) {
++			return false;
++		}
++		columns = fields[0];
++		rows = fields[1];
++		loop = fields[2] != 0;
++		return true;
++	}
++
++	bool operator==(const Key &other) const {
++		return material == other.material && texture == other.texture && parent == other.parent &&
++				light_mask == other.light_mask && mode == other.mode && columns == other.columns &&
++				rows == other.rows && loop == other.loop && transform == other.transform;
++	}
++};
++
++enum class Pack { FULL, POSITIONS, KEEP };
++
++template <class Transform, class Scalar>
++struct Cpu {
++	Key<Transform> key;
++	Scalar offset = 0;
++	bool valid = false;
++	bool uploaded = false;
++
++	void invalidate() { valid = false; }
++
++	Pack prepare(const Key<Transform> *next, Scalar next_offset) {
++		if (!next) {
++			invalidate();
++			return Pack::FULL;
++		}
++		const bool stable = valid && key == *next;
++		if (stable && offset == next_offset) {
++			return Pack::KEEP;
++		}
++		if (!stable) {
++			key = *next;
++		}
++		valid = true;
++		uploaded = false;
++		offset = next_offset;
++		return stable ? Pack::POSITIONS : Pack::FULL;
++	}
++
++	// The old packed order, basis, color and custom data are still exact.
++	// Always project from the simulation, never from last frame's projection.
++	template <class Particle>
++	void positions(float *out, const Particle *particles, int count, const int *order) const {
++		for (int i = 0; i < count; ++i, out += 16) {
++			const auto &p = particles[order ? order[i] : i];
++			if (p.active && p.time > 0) {
++				auto pos = p.transform[2];
++				if (offset != 0) {
++					pos += p.velocity * offset;
++				}
++				out[3] = pos[0];
++				out[7] = pos[1];
++			}
++		}
++	}
++
++	// An update is not a submission. Several updates can precede frame_pre_draw.
++	bool needs_upload() const { return !valid || !uploaded; }
++};
++
++template <class Transform>
++struct Flipbook {
++	Key<Transform> key;
++	uint64_t canvas_revision = 0;
++	uint64_t process_revision = 0;
++	bool valid = false;
++
++	// Revoke next update's permission, not the buffer of an earlier consumer.
++	template <class Draw>
++	void invalidate(Draw &draw) {
++		if (valid) {
++			valid = false;
++			draw.record(false);
++		}
++	}
++
++	bool observe(const Key<Transform> *next, uint64_t canvas, uint64_t process, bool plain) {
++		if (!next) {
++			const bool same_path = !valid;
++			valid = false;
++			return plain && same_path;
++		}
++		if (valid && canvas_revision == canvas && process_revision == process && key == *next) {
++			return true;
++		}
++		key = *next;
++		canvas_revision = canvas;
++		process_revision = process;
++		valid = true;
++		return false;
++	}
++};
++} // namespace Sts2ParticleDisplay
+--- a/scene/2d/cpu_particles_2d.cpp
++++ b/scene/2d/cpu_particles_2d.cpp
+@@ -41,6 +41,7 @@
+ #include "scene/resources/particle_process_material.h"
+ #ifdef ANDROID_ENABLED
+ #include "platform/android/sts2_power_saving.h"
++#include "scene/resources/compressed_texture.h"
+ #endif
+ 
+ void CPUParticles2D::set_emitting(bool p_emitting) {
+@@ -52,6 +53,7 @@
+ 		set_seed(Math::rand());
+ 	}
+ 
++	_sts2_invalidate_display();
+ 	emitting = p_emitting;
+ 	if (emitting) {
+ 		_set_emitting();
+@@ -70,6 +72,7 @@
+ void CPUParticles2D::set_amount(int p_amount) {
+ 	ERR_FAIL_COND_MSG(p_amount < 1, "Amount of particles must be greater than 0.");
+ 
++	_sts2_invalidate_display();
+ 	particles.resize(p_amount);
+ 	{
+ 		Particle *w = particles.ptrw();
+@@ -87,30 +90,37 @@
+ 
+ void CPUParticles2D::set_lifetime(double p_lifetime) {
+ 	ERR_FAIL_COND_MSG(p_lifetime <= 0, "Particles lifetime must be greater than 0.");
++	_sts2_invalidate_display();
+ 	lifetime = p_lifetime;
+ }
+ 
+ void CPUParticles2D::set_one_shot(bool p_one_shot) {
++	_sts2_invalidate_display();
+ 	one_shot = p_one_shot;
+ }
+ 
+ void CPUParticles2D::set_pre_process_time(double p_time) {
++	_sts2_invalidate_display();
+ 	pre_process_time = p_time;
+ }
+ 
+ void CPUParticles2D::set_explosiveness_ratio(real_t p_ratio) {
++	_sts2_invalidate_display();
+ 	explosiveness_ratio = p_ratio;
+ }
+ 
+ void CPUParticles2D::set_randomness_ratio(real_t p_ratio) {
++	_sts2_invalidate_display();
+ 	randomness_ratio = p_ratio;
+ }
+ 
+ void CPUParticles2D::set_lifetime_randomness(double p_random) {
++	_sts2_invalidate_display();
+ 	lifetime_randomness = p_random;
+ }
+ 
+ void CPUParticles2D::set_use_local_coordinates(bool p_enable) {
++	_sts2_invalidate_display();
+ 	local_coords = p_enable;
+ 
+ 	// Prevent sending item transforms when using global coords,
+@@ -130,6 +140,7 @@
+ }
+ 
+ void CPUParticles2D::set_speed_scale(double p_scale) {
++	_sts2_invalidate_display();
+ 	speed_scale = p_scale;
+ }
+ 
+@@ -174,6 +185,7 @@
+ }
+ 
+ void CPUParticles2D::set_draw_order(DrawOrder p_order) {
++	_sts2_invalidate_display();
+ 	draw_order = p_order;
+ }
+ 
+@@ -241,6 +253,7 @@
+ 		texture->disconnect_changed(callable_mp(this, &CPUParticles2D::_texture_changed));
+ 	}
+ 
++	_sts2_invalidate_display();
+ 	texture = p_texture;
+ 
+ 	if (texture.is_valid()) {
+@@ -252,6 +265,7 @@
+ }
+ 
+ void CPUParticles2D::_texture_changed() {
++	_sts2_invalidate_display();
+ 	if (texture.is_valid()) {
+ 		queue_redraw();
+ 		_update_mesh_texture();
+@@ -284,6 +298,7 @@
+ }
+ 
+ void CPUParticles2D::set_fixed_fps(int p_count) {
++	_sts2_invalidate_display();
+ 	fixed_fps = p_count;
+ }
+ 
+@@ -292,6 +307,7 @@
+ }
+ 
+ void CPUParticles2D::set_fractional_delta(bool p_enable) {
++	_sts2_invalidate_display();
+ 	fractional_delta = p_enable;
+ }
+ 
+@@ -315,6 +331,7 @@
+ }
+ 
+ void CPUParticles2D::restart(bool p_keep_seed) {
++	_sts2_invalidate_display();
+ 	time = 0;
+ 	frame_remainder = 0;
+ 	cycle = 0;
+@@ -337,6 +354,7 @@
+ }
+ 
+ void CPUParticles2D::set_direction(Vector2 p_direction) {
++	_sts2_invalidate_display();
+ 	direction = p_direction;
+ }
+ 
+@@ -345,6 +363,7 @@
+ }
+ 
+ void CPUParticles2D::set_spread(real_t p_spread) {
++	_sts2_invalidate_display();
+ 	spread = p_spread;
+ }
+ 
+@@ -355,6 +374,7 @@
+ void CPUParticles2D::set_param_min(Parameter p_param, real_t p_value) {
+ 	ERR_FAIL_INDEX(p_param, PARAM_MAX);
+ 
++	_sts2_invalidate_display();
+ 	parameters_min[p_param] = p_value;
+ 	if (parameters_min[p_param] > parameters_max[p_param]) {
+ 		set_param_max(p_param, p_value);
+@@ -370,6 +390,7 @@
+ void CPUParticles2D::set_param_max(Parameter p_param, real_t p_value) {
+ 	ERR_FAIL_INDEX(p_param, PARAM_MAX);
+ 
++	_sts2_invalidate_display();
+ 	parameters_max[p_param] = p_value;
+ 	if (parameters_min[p_param] > parameters_max[p_param]) {
+ 		set_param_min(p_param, p_value);
+@@ -396,6 +417,7 @@
+ void CPUParticles2D::set_param_curve(Parameter p_param, const Ref<Curve> &p_curve) {
+ 	ERR_FAIL_INDEX(p_param, PARAM_MAX);
+ 
++	_sts2_invalidate_display();
+ 	curve_parameters[p_param] = p_curve;
+ 
+ 	switch (p_param) {
+@@ -447,6 +469,7 @@
+ }
+ 
+ void CPUParticles2D::set_color(const Color &p_color) {
++	_sts2_invalidate_display();
+ 	color = p_color;
+ }
+ 
+@@ -455,6 +478,7 @@
+ }
+ 
+ void CPUParticles2D::set_color_ramp(const Ref<Gradient> &p_ramp) {
++	_sts2_invalidate_display();
+ 	color_ramp = p_ramp;
+ }
+ 
+@@ -463,6 +487,7 @@
+ }
+ 
+ void CPUParticles2D::set_color_initial_ramp(const Ref<Gradient> &p_ramp) {
++	_sts2_invalidate_display();
+ 	color_initial_ramp = p_ramp;
+ }
+ 
+@@ -472,6 +497,7 @@
+ 
+ void CPUParticles2D::set_particle_flag(ParticleFlags p_particle_flag, bool p_enable) {
+ 	ERR_FAIL_INDEX(p_particle_flag, PARTICLE_FLAG_MAX);
++	_sts2_invalidate_display();
+ 	particle_flags[p_particle_flag] = p_enable;
+ }
+ 
+@@ -482,6 +508,7 @@
+ 
+ void CPUParticles2D::set_emission_shape(EmissionShape p_shape) {
+ 	ERR_FAIL_INDEX(p_shape, EMISSION_SHAPE_MAX);
++	_sts2_invalidate_display();
+ 	emission_shape = p_shape;
+ 	notify_property_list_changed();
+ #ifdef TOOLS_ENABLED
+@@ -495,6 +522,7 @@
+ 	if (p_radius == emission_sphere_radius) {
+ 		return;
+ 	}
++	_sts2_invalidate_display();
+ 	emission_sphere_radius = p_radius;
+ #ifdef TOOLS_ENABLED
+ 	if (Engine::get_singleton()->is_editor_hint()) {
+@@ -507,6 +535,7 @@
+ 	if (p_extents == emission_rect_extents) {
+ 		return;
+ 	}
++	_sts2_invalidate_display();
+ 	emission_rect_extents = p_extents;
+ #ifdef TOOLS_ENABLED
+ 	if (Engine::get_singleton()->is_editor_hint()) {
+@@ -516,14 +545,17 @@
+ }
+ 
+ void CPUParticles2D::set_emission_points(const Vector<Vector2> &p_points) {
++	_sts2_invalidate_display();
+ 	emission_points = p_points;
+ }
+ 
+ void CPUParticles2D::set_emission_normals(const Vector<Vector2> &p_normals) {
++	_sts2_invalidate_display();
+ 	emission_normals = p_normals;
+ }
+ 
+ void CPUParticles2D::set_emission_colors(const Vector<Color> &p_colors) {
++	_sts2_invalidate_display();
+ 	emission_colors = p_colors;
+ }
+ 
+@@ -552,6 +584,7 @@
+ }
+ 
+ void CPUParticles2D::set_gravity(const Vector2 &p_gravity) {
++	_sts2_invalidate_display();
+ 	gravity = p_gravity;
+ }
+ 
+@@ -560,14 +593,17 @@
+ }
+ 
+ void CPUParticles2D::set_scale_curve_x(Ref<Curve> p_scale_curve) {
++	_sts2_invalidate_display();
+ 	scale_curve_x = p_scale_curve;
+ }
+ 
+ void CPUParticles2D::set_scale_curve_y(Ref<Curve> p_scale_curve) {
++	_sts2_invalidate_display();
+ 	scale_curve_y = p_scale_curve;
+ }
+ 
+ void CPUParticles2D::set_split_scale(bool p_split_scale) {
++	_sts2_invalidate_display();
+ 	split_scale = p_split_scale;
+ 	notify_property_list_changed();
+ }
+@@ -588,6 +624,7 @@
+ 	if (p_use_fixed_seed == use_fixed_seed) {
+ 		return;
+ 	}
++	_sts2_invalidate_display();
+ 	use_fixed_seed = p_use_fixed_seed;
+ 	notify_property_list_changed();
+ }
+@@ -597,6 +634,7 @@
+ }
+ 
+ void CPUParticles2D::set_seed(uint32_t p_seed) {
++	_sts2_invalidate_display();
+ 	seed = p_seed;
+ }
+ 
+@@ -605,6 +643,7 @@
+ 	if (show_gizmos == p_show_gizmos) {
+ 		return;
+ 	}
++	_sts2_invalidate_display();
+ 	show_gizmos = p_show_gizmos;
+ 	queue_redraw();
+ }
+@@ -615,6 +654,7 @@
+ }
+ 
+ void CPUParticles2D::request_particles_process(real_t p_requested_process_time) {
++	_sts2_invalidate_display();
+ 	_requested_process_time = p_requested_process_time;
+ }
+ 
+@@ -744,6 +784,7 @@
+ }
+ 
+ void CPUParticles2D::_particles_process(double p_delta) {
++	_sts2_invalidate_display();
+ 	p_delta *= speed_scale;
+ 
+ 	int pcount = particles.size();
+@@ -1131,11 +1172,66 @@
+ 	}
+ }
+ 
++#ifdef ANDROID_ENABLED
++bool CPUParticles2D::_sts2_display_key(Sts2ParticleDisplay::Key<Transform2D> &r_key) const {
++	if (!Sts2PowerSaving::textures.load(std::memory_order_relaxed) || !Sts2PowerSaving::stock_layers.load(std::memory_order_relaxed) ||
++			!local_coords || one_shot || !emitting || !active || get_script_instance() || get_use_parent_material() ||
++			_interpolation_data.interpolated_follow || is_physics_interpolated_and_enabled() || !Thread::is_main_thread() || !is_inside_tree() || !get_parent() ||
++			(draw_order != DRAW_ORDER_INDEX && draw_order != DRAW_ORDER_LIFETIME)) {
++		return false;
++	}
++	if (texture.is_valid()) {
++		if (texture->get_script_instance() || !Object::cast_to<CompressedTexture2D>(texture.ptr())) {
++			return false;
++		}
++		r_key.texture = texture->get_instance_id();
++	}
++	const Ref<Material> material = get_material();
++	if (material.is_valid()) {
++		const auto *canvas = Object::cast_to<CanvasItemMaterial>(material.ptr());
++		if (!canvas || canvas->get_script_instance() || canvas->get_next_pass().is_valid() ||
++				(canvas->get_blend_mode() != CanvasItemMaterial::BLEND_MODE_MIX && canvas->get_blend_mode() != CanvasItemMaterial::BLEND_MODE_ADD) ||
++				canvas->get_light_mode() == CanvasItemMaterial::LIGHT_MODE_LIGHT_ONLY) {
++			return false;
++		}
++		r_key.material = canvas->get_instance_id();
++		r_key.mode = int(canvas->get_blend_mode()) | (int(canvas->get_light_mode()) << 8);
++		if (canvas->get_particles_animation()) {
++			r_key.columns = canvas->get_particles_anim_h_frames();
++			r_key.rows = canvas->get_particles_anim_v_frames();
++			r_key.loop = canvas->get_particles_anim_loop();
++			if (r_key.columns < 1 || r_key.columns > 128 || r_key.rows < 1 || r_key.rows > 128) {
++				return false;
++			}
++		}
++	}
++	r_key.parent = get_parent()->get_instance_id();
++	r_key.transform = get_global_transform_const();
++	r_key.light_mask = get_light_mask();
++	return true;
++}
++#endif
++
+ void CPUParticles2D::_update_particle_data_buffer() {
+ 	MutexLock lock(update_mutex);
+ 
+ 	int pc = particles.size();
+ 
++#ifdef ANDROID_ENABLED
++	const real_t offset = sts2_interpolate ? Sts2PowerSaving::position_offset(fixed_fps, frame_remainder, speed_scale) : 0;
++	if (fixed_fps > 0) {
++		Sts2ParticleDisplay::Key<Transform2D> key;
++		const auto pack = sts2_display.prepare(_sts2_display_key(key) ? &key : nullptr, offset);
++		if (pack == Sts2ParticleDisplay::Pack::KEEP) {
++			return;
++		}
++		if (pack == Sts2ParticleDisplay::Pack::POSITIONS) {
++			sts2_display.positions(particle_data.ptrw(), particles.ptr(), pc, draw_order == DRAW_ORDER_INDEX ? nullptr : particle_order.ptr());
++			return;
++		}
++	}
++#endif
++
+ 	int *ow;
+ 	int *order = nullptr;
+ 
+@@ -1157,9 +1253,6 @@
+ 		}
+ 	}
+ 
+-#ifdef ANDROID_ENABLED
+-	const real_t offset = sts2_interpolate ? Sts2PowerSaving::position_offset(fixed_fps, frame_remainder, speed_scale) : 0;
+-#endif
+ 	for (int i = 0; i < pc; i++) {
+ 		int idx = order ? order[i] : i;
+ 
+@@ -1208,6 +1301,7 @@
+ 	if (do_redraw == p_do_redraw) {
+ 		return;
+ 	}
++	_sts2_invalidate_display();
+ 	do_redraw = p_do_redraw;
+ 
+ 	{
+@@ -1234,6 +1328,17 @@
+ void CPUParticles2D::_update_render_thread() {
+ 	MutexLock lock(update_mutex);
+ 
++#ifdef ANDROID_ENABLED
++	// frame_pre_draw can also run while paused or after a late material edit.
++	if (!sts2_display.needs_upload()) {
++		Sts2ParticleDisplay::Key<Transform2D> key;
++		if (_sts2_display_key(key) && sts2_display.key == key) {
++			return;
++		}
++		sts2_display.invalidate();
++	}
++	sts2_display.uploaded = true;
++#endif
+ 	RS::get_singleton()->multimesh_set_buffer(multimesh, particle_data);
+ }
+ 
+--- a/scene/2d/cpu_particles_2d.h
++++ b/scene/2d/cpu_particles_2d.h
+@@ -31,6 +31,9 @@
+ #pragma once
+ 
+ #include "scene/2d/node_2d.h"
++#ifdef ANDROID_ENABLED
++#include "platform/android/sts2_particle_display.h"
++#endif
+ 
+ class RandomNumberGenerator;
+ 
+@@ -82,8 +85,18 @@
+ 	bool active = false;
+ #ifdef ANDROID_ENABLED
+ 	bool sts2_interpolate = false;
+-	void _sts2_interpolate_ambient() { sts2_interpolate = true; }
++	Sts2ParticleDisplay::Cpu<Transform2D, real_t> sts2_display;
++	bool _sts2_display_key(Sts2ParticleDisplay::Key<Transform2D> &r_key) const;
++	void _sts2_interpolate_ambient() {
++		sts2_display.invalidate();
++		sts2_interpolate = true;
++	}
+ #endif
++	void _sts2_invalidate_display() {
++#ifdef ANDROID_ENABLED
++		sts2_display.invalidate();
++#endif
++	}
+ 
+ 	struct Particle {
+ 		Transform2D transform;
+--- a/servers/rendering/renderer_canvas_cull.cpp
++++ b/servers/rendering/renderer_canvas_cull.cpp
+@@ -749,6 +749,13 @@
+ #if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
+ 	canvas_item->sts2_dispatch_dirty = true;
+ #endif
++#ifdef ANDROID_ENABLED
++	// Only a single particle command can use display reuse. Reparenting can
++	// keep its final transform identical without rerecording the command.
++	if (canvas_item->commands && !canvas_item->commands->next && canvas_item->commands->type == Item::Command::TYPE_PARTICLES) {
++		static_cast<Item::CommandParticles *>(canvas_item->commands)->sts2_parent = p_parent;
++	}
++#endif
+ }
+ 
+ void RendererCanvasCull::canvas_item_set_visible(RID p_item, bool p_visible) {
+@@ -1925,6 +1932,9 @@
+ 	Item::CommandParticles *part = canvas_item->alloc_command<Item::CommandParticles>();
+ 	ERR_FAIL_NULL(part);
+ 	part->particles = p_particles;
++#ifdef ANDROID_ENABLED
++	part->sts2_parent = canvas_item->parent;
++#endif
+ 
+ 	part->texture = p_texture;
+ 
+--- a/servers/rendering/renderer_canvas_render.h
++++ b/servers/rendering/renderer_canvas_render.h
+@@ -277,6 +277,9 @@
+ 		struct CommandParticles : public Command {
+ 			RID particles;
+ 			RID texture;
++#ifdef ANDROID_ENABLED
++			RID sts2_parent;
++#endif
+ 
+ 			CommandParticles() { type = TYPE_PARTICLES; }
+ 		};

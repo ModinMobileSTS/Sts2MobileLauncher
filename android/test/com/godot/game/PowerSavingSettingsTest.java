@@ -77,7 +77,8 @@ public class PowerSavingSettingsTest {
 
 	private static MaterialSwitch powerSwitch(View page) {
 		ArrayList<View> matches = new ArrayList<>();
-		page.findViewsWithText(matches, "省电模式(实验)", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+		page.findViewsWithText(matches, page.getResources().getString(R.string.power_saving_mode_switch),
+			View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
 		assertEquals(1, matches.size());
 		return (MaterialSwitch) matches.get(0);
 	}

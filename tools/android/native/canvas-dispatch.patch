@@ -1,0 +1,291 @@
+--- a/core/core_bind.cpp
++++ b/core/core_bind.cpp
+@@ -41,6 +41,9 @@
+ #include "core/os/keyboard.h"
+ #include "core/os/thread_safe.h"
+ #include "core/variant/typed_array.h"
++#ifdef STS2_CANVAS_DISPATCH_HOST
++#include "platform/android/sts2_power_saving.h"
++#endif
+ #ifdef ANDROID_ENABLED
+ #include "core/io/file_access_pack.h"
+ #include "platform/android/sts2_power_saving.h"
+@@ -2083,6 +2086,9 @@
+ #endif
+ 
+ void Engine::_bind_methods() {
++#ifdef STS2_CANVAS_DISPATCH_HOST
++	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_reduce_art_textures"), &Sts2PowerSaving::enable_textures);
++#endif
+ 	ClassDB::bind_method(D_METHOD("set_physics_ticks_per_second", "physics_ticks_per_second"), &Engine::set_physics_ticks_per_second);
+ 	ClassDB::bind_method(D_METHOD("get_physics_ticks_per_second"), &Engine::get_physics_ticks_per_second);
+ 	ClassDB::bind_method(D_METHOD("set_max_physics_steps_per_frame", "max_physics_steps"), &Engine::set_max_physics_steps_per_frame);
+--- a/core/object/message_queue.cpp
++++ b/core/object/message_queue.cpp
+@@ -32,6 +32,14 @@
+ #include "core/os/sts2_trace.h"
+ #include "core/object/callable_method_pointer.h"
+ 
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
++#include "core/config/engine.h"
++#include "core/os/thread.h"
++#ifdef STS2_CANVAS_DISPATCH_HOST
++#include "core/string/print_string.h"
++#endif
++#include "platform/android/sts2_power_saving.h"
++#endif
+ #include "core/config/project_settings.h"
+ #include "core/object/class_db.h"
+ #include "core/object/script_language.h"
+@@ -60,6 +68,15 @@
+ 		mutex.unlock();                           \
+ 	}
+ 
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
++void CallQueue::_sts2_begin_batch() {
++	// A worker-started or carried-over batch stays on the original path.
++	sts2_batch_frame = this == MessageQueue::get_main_singleton() && Thread::is_main_thread() &&
++			Sts2PowerSaving::textures.load(std::memory_order_relaxed) && Engine::get_singleton() ?
++			Engine::get_singleton()->get_process_frames() : UINT64_MAX;
++}
++#endif
++
+ void CallQueue::_add_page() {
+ 	if (pages_used == page_bytes.size()) {
+ 		pages.push_back(allocator->alloc());
+@@ -241,6 +258,11 @@
+ 	}
+ 
+ 	flushing = true;
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
++	const bool merge_canvas = sts2_batch_frame != UINT64_MAX && Thread::is_main_thread() &&
++			Sts2PowerSaving::textures.load(std::memory_order_relaxed) && Engine::get_singleton() &&
++			sts2_batch_frame == Engine::get_singleton()->get_process_frames();
++#endif
+ 
+ 	uint32_t i = 0;
+ 	uint32_t offset = 0;
+@@ -262,6 +284,25 @@
+ 
+ 		Object *target = message->callable.get_object();
+ 
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
++		// Look only one message ahead, within this locked page. Never merge
++		// across a deferred barrier, lifecycle callback, custom callable or
++		// script. Native queue_redraw already coalesces its own pending update;
++		// this also covers adjacent call_deferred("queue_redraw") requests.
++		if (merge_canvas && target && advance == sizeof(Message) && offset < page_bytes[i] && message->callable.is_standard()) {
++			const Message *next = (const Message *)&page->data[offset];
++			if (message->type == next->type && message->callable == next->callable &&
++					((message->type == TYPE_NOTIFICATION && message->notification == Sts2PowerSaving::canvas_draw_notification && next->notification == message->notification) ||
++							((message->type & FLAG_MASK) == TYPE_CALL && next->args == 0 && message->callable.get_method() == SNAME("queue_redraw"))) &&
++					target->get_class_name() == SNAME("Node2D") && !target->get_script_instance()) {
++#ifdef STS2_CANVAS_DISPATCH_HOST
++				print_line(message->type == TYPE_NOTIFICATION ? "STS2 dispatch: adjacent draw" : "STS2 dispatch: adjacent redraw");
++#endif
++				message->~Message();
++				continue;
++			}
++		}
++#endif
+ 		UNLOCK_MUTEX;
+ 
+ #ifdef __ANDROID__
+--- a/core/object/message_queue.h
++++ b/core/object/message_queue.h
+@@ -75,6 +75,10 @@
+ 	uint32_t max_pages = 0;
+ 	uint32_t pages_used = 0;
+ 	bool flushing = false;
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
++	uint64_t sts2_batch_frame = UINT64_MAX;
++	void _sts2_begin_batch();
++#endif
+ 
+ #ifdef DEV_ENABLED
+ 	bool is_current_thread_override = false;
+@@ -90,6 +94,11 @@
+ 	};
+ 
+ 	_FORCE_INLINE_ void _ensure_first_page() {
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
++		if (!pages_used || !page_bytes[0]) {
++			_sts2_begin_batch();
++		}
++#endif
+ 		if (unlikely(pages.is_empty())) {
+ 			pages.push_back(allocator->alloc());
+ 			page_bytes.push_back(0);
+--- a/platform/android/sts2_power_saving.h
++++ b/platform/android/sts2_power_saving.h
+@@ -6,6 +6,9 @@
+ #include <string_view>
+ 
+ namespace Sts2PowerSaving {
++// Checked by CanvasItem; core queues cannot depend on scene headers.
++inline constexpr int canvas_draw_notification = 30;
++
+ // The full pack opts in once, before room loads. Texture imports may run on workers.
+ inline std::atomic<bool> textures{ false };
+ // Effects that depend on the game's screen consumers are not part of the
+--- a/scene/main/canvas_item.cpp
++++ b/scene/main/canvas_item.cpp
+@@ -39,8 +39,11 @@
+ #include "scene/resources/multimesh.h"
+ #include "scene/resources/style_box.h"
+ #include "scene/resources/world_2d.h"
+-#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
+ #include "platform/android/sts2_power_saving.h"
++static_assert(CanvasItem::NOTIFICATION_DRAW == Sts2PowerSaving::canvas_draw_notification);
++#endif
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
+ #include "platform/android/sts2_spine.h"
+ #endif
+ 
+@@ -144,6 +147,21 @@
+ 	RenderingServer::get_singleton()->canvas_item_clear(ci);
+ 	//todo updating = true - only allow drawing here
+ 	if (is_visible_in_tree()) {
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
++		// Resolve at delivery, not enqueue: a listener or script can attach in
++		// between. Always clear direct RenderingServer commands first. Control
++		// and all subclasses keep DRAW (including clip/transform refresh).
++		if (Sts2PowerSaving::textures.load(std::memory_order_relaxed) && get_class_name() == SNAME("Node2D") &&
++				!get_script_instance() && !get_child_count(true) && !notify_transform && !notify_local_transform &&
++				!_is_global_invalid() && !xform_change.in_list() && material.is_null() && !use_parent_material &&
++				clip_children_mode == CLIP_CHILDREN_DISABLED && !has_connections(SceneStringName(draw))) {
++#ifdef STS2_CANVAS_DISPATCH_HOST
++			print_line("STS2 dispatch: empty redraw");
++#endif
++			pending_update = false;
++			return;
++		}
++#endif
+ 		drawing = true;
+ 		Ref<TextServer> ts = TextServerManager::get_singleton()->get_primary_interface();
+ 		if (ts.is_valid()) {
+--- a/servers/rendering/renderer_canvas_cull.cpp
++++ b/servers/rendering/renderer_canvas_cull.cpp
+@@ -37,6 +37,9 @@
+ #include "rendering_server_default.h"
+ #include "rendering_server_globals.h"
+ #include "servers/rendering/storage/texture_storage.h"
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
++#include "platform/android/sts2_power_saving.h"
++#endif
+ #ifdef ANDROID_ENABLED
+ #include "platform/android/sts2_card_direct.h"
+ #include "platform/android/sts2_minify.h"
+@@ -419,6 +422,29 @@
+ 		}
+ 	}
+ 
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
++	// Resolve ordering, ownership and bounds normally. Only discard math whose
++	// result has no consumer. Never cache emptiness across a server command.
++	if (!ci->commands && ci->child_items.is_empty() && Sts2PowerSaving::textures.load(std::memory_order_relaxed)) {
++		if (!ci->sts2_dispatch_dirty && !ci->visibility_notifier && !ci->copy_back_buffer && !ci->vp_render &&
++				!ci->canvas_group && !ci->canvas_group_owner && !ci->clip && !p_canvas_clip && !ci->final_clip_owner &&
++				!ci->sort_y && !p_is_already_y_sorted && !ci->repeat_source && !p_repeat_source_item && !ci->repeat_source_item &&
++				!ci->update_when_visible && !ci->use_identity_transform && ci->skeleton.is_null() &&
++				!ci->use_parent_material && ci->material.is_null() && !ci->update_dependencies && !ci->update_item.in_list() &&
++				!ci->on_interpolate_transform_list && !(_interpolation_data.interpolation_enabled && ci->interpolated)) {
++#ifdef STS2_CANVAS_DISPATCH_HOST
++			static bool reported = false;
++			if (!reported) {
++				reported = true;
++				print_line("STS2 dispatch: empty cull");
++			}
++#endif
++			return;
++		}
++		ci->sts2_dispatch_dirty = false;
++	}
++#endif
++
+ 	// Always calculate final transform as if not using identity xform.
+ 	// This is so the expected transform is passed to children.
+ 	// However, if use_identity_xform is set,
+@@ -713,6 +739,9 @@
+ 	}
+ 
+ 	canvas_item->parent = p_parent;
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
++	canvas_item->sts2_dispatch_dirty = true;
++#endif
+ }
+ 
+ void RendererCanvasCull::canvas_item_set_visible(RID p_item, bool p_visible) {
+@@ -720,6 +749,9 @@
+ 	ERR_FAIL_NULL(canvas_item);
+ 
+ 	canvas_item->visible = p_visible;
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
++	canvas_item->sts2_dispatch_dirty = true;
++#endif
+ 
+ 	_mark_ysort_dirty(canvas_item);
+ }
+@@ -745,6 +777,9 @@
+ 	}
+ 
+ 	canvas_item->xform_curr = p_transform;
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
++	canvas_item->sts2_dispatch_dirty = true;
++#endif
+ }
+ 
+ void RendererCanvasCull::canvas_item_set_visibility_layer(RID p_item, uint32_t p_visibility_layer) {
+@@ -752,6 +787,9 @@
+ 	ERR_FAIL_NULL(canvas_item);
+ 
+ 	canvas_item->visibility_layer = p_visibility_layer;
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
++	canvas_item->sts2_dispatch_dirty = true;
++#endif
+ }
+ 
+ uint32_t RendererCanvasCull::canvas_item_get_visibility_layer(RID p_item) {
+@@ -2027,6 +2065,9 @@
+ 	ERR_FAIL_NULL(canvas_item);
+ 
+ 	canvas_item->material = p_material;
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
++	canvas_item->sts2_dispatch_dirty = true;
++#endif
+ 	_item_queue_update(canvas_item, true);
+ }
+ 
+@@ -2035,6 +2076,9 @@
+ 	ERR_FAIL_NULL(canvas_item);
+ 
+ 	canvas_item->use_parent_material = p_enable;
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
++	canvas_item->sts2_dispatch_dirty = true;
++#endif
+ 	_item_queue_update(canvas_item, true);
+ }
+ 
+@@ -2115,6 +2159,9 @@
+ 	ERR_FAIL_NULL(canvas_item);
+ 	canvas_item->xform_prev = p_transform * canvas_item->xform_prev;
+ 	canvas_item->xform_curr = p_transform * canvas_item->xform_curr;
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
++	canvas_item->sts2_dispatch_dirty = true;
++#endif
+ }
+ 
+ void RendererCanvasCull::canvas_item_set_canvas_group_mode(RID p_item, RS::CanvasGroupMode p_mode, float p_clear_margin, bool p_fit_empty, float p_fit_margin, bool p_blur_mipmaps) {
+--- a/servers/rendering/renderer_canvas_cull.h
++++ b/servers/rendering/renderer_canvas_cull.h
+@@ -52,6 +52,9 @@
+ 		bool use_parent_material;
+ 		int index;
+ 		bool children_order_dirty;
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
++		bool sts2_dispatch_dirty = true;
++#endif
+ 		int ysort_children_count;
+ 		Color ysort_modulate;
+ 		Transform2D ysort_xform; // Relative to y-sorted subtree's root item (identity for such root). Its `origin.y` is used for sorting.

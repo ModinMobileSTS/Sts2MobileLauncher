@@ -1,0 +1,77 @@
+--- a/modules/minimp3/audio_stream_mp3.cpp
++++ b/modules/minimp3/audio_stream_mp3.cpp
+@@ -34,6 +34,10 @@
+ 
+ #include "audio_stream_mp3.h"
+ 
++#ifdef ANDROID_ENABLED
++#include "sts2_mp3_batch.h"
++#endif
++
+ int AudioStreamPlaybackMP3::_mix_internal(AudioFrame *p_buffer, int p_frames) {
+ 	if (!active) {
+ 		return 0;
+@@ -51,6 +55,14 @@
+ 		beat_length_frames = mp3_stream->get_beat_count() * mp3_stream->sample_rate * 60 / mp3_stream->get_bpm();
+ 	}
+ 
++#ifdef ANDROID_ENABLED
++	if (const int batched = Sts2Mp3Batch::mix(mp3d, p_buffer, p_frames, mp3_stream->channels, frames_mixed,
++			beat_loop, beat_length_frames, loop_fade_remaining < FADE_SIZE)) {
++		frames_mixed += batched;
++		todo -= batched;
++	}
++#endif
++
+ 	while (todo && active) {
+ 		mp3dec_frame_info_t frame_info;
+ 		mp3d_sample_t *buf_frame = nullptr;
+--- /dev/null
++++ b/modules/minimp3/sts2_mp3_batch.h
+@@ -0,0 +1,46 @@
++#pragma once
++
++#include "platform/android/sts2_power_saving.h"
++
++#include <minimp3_ex.h>
++
++namespace Sts2Mp3Batch {
++// One resampler refill at most. Leave beat transitions, the fade and the
++// callback reaching EOF to Godot's original per-frame loop.
++template <class Frame>
++inline int mix(mp3dec_ex_t &decoder, Frame *output, int frames, int channels, uint32_t position, bool beat_loop, int beat_length, bool fading) {
++	if (!Sts2PowerSaving::textures.load(std::memory_order_relaxed) || frames < 8 || frames > 128 || fading ||
++			(beat_loop && int64_t(position) + frames >= beat_length) ||
++			(channels != 1 && channels != 2) || decoder.info.channels != channels || decoder.info.layer != 3 ||
++			decoder.flags != MP3D_SEEK_TO_SAMPLE || decoder.io || decoder.last_error || decoder.to_skip) {
++		return 0;
++	}
++
++	// Only borrow a complete run already decoded by minimp3. In particular,
++	// never refill across a packet, perform a seek or trigger an IO callback.
++	const int samples = frames * channels;
++	const uint64_t start = uint64_t(position) * channels;
++	if (decoder.cur_sample != start || start + samples >= decoder.samples ||
++			(decoder.detected_samples && start + samples >= decoder.detected_samples) ||
++			decoder.buffer_consumed < 0 || decoder.buffer_samples < samples || decoder.buffer_samples > MINIMP3_MAX_SAMPLES_PER_FRAME ||
++			decoder.buffer_consumed > decoder.buffer_samples - samples) {
++		return 0;
++	}
++
++	mp3dec_frame_info_t info;
++	mp3d_sample_t *pcm = nullptr;
++	// With a full packet span and no padding cut, read_frame returns exactly
++	// the requested samples and advances minimp3's own cursor, just once.
++	const int count = mp3dec_ex_read_frame(&decoder, &pcm, &info, samples);
++	if (channels == 2) {
++		for (int i = 0; i < count / 2; ++i) {
++			output[i] = Frame(pcm[2 * i], pcm[2 * i + 1]);
++		}
++		return count / 2;
++	}
++	for (int i = 0; i < count; ++i) {
++		output[i] = Frame(pcm[i], pcm[i]);
++	}
++	return count;
++}
++} // namespace Sts2Mp3Batch

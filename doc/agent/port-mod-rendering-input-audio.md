@@ -85,7 +85,11 @@
 - **性能记录遮罩**：选角后 `RoomFadeIn` 只归零 `threshold`，不会移除角色内嵌 shader。`FrameMask` 只在 shader 切换时核对代码指纹，逐帧读取阈值、背景和扫掠；不能凭子资源路径、`InTransition` 或房间类型推断透明。`FrameMaskPolicy` 证据位与 `FrameState.describe` 顺序一致，只追加。回归时将 `STS2_FRAME_TRANSITION_MATERIAL` 指向解包的 `materials/transitions/fool_transition_mat.tres` 或其他原版角色转场文件，检查实际像素与遮罩端点。
 - **`FramePreparation.Tests` 回归注意**：使用官方 Godot 4.5.1 .NET 真实 renderer（RenderWarmup/GLES 像素/CrystalSphere/Particles 检查**不能**用 `--headless`，无显示器用 Xvfb/Mesa）；Linux Ekyso Harmony 需 `LD_PRELOAD=libgcc_s.so.1`；`STS2_FRAME_REFERENCE_DLLS` 可传分号分隔原版 DLL 仅做只读 Cecil 合约检查；v0.113+ 宝箱/渲染加 `-p:Sts2Target1130=true -p:TreasureHolderLayoutShape=true`（普通旧形状仍须通过）。
 
-### 省电模式(实验)
+### 功耗优化
+
+- `PowerOptimizationPolicy` 读取同一启动快照，按实际程序集 MVID 和实时 MOD 状态判断。`PowerTextCpu` 只注册原版共享的九种纯色效果，核对 IL 与脚本；未知、动态、脚本变更均须保留时钟。先装 `HandAnimationSteps` 再装 `PowerHandCpu`；`PowerTweenCpu` 不得跨其他监听器合并等待。`PowerIntentCpu` 只在同一次 v115 普通攻击意图刷新里复用，收到状态通知立即丢弃。`PowerMapPathCpu` 只合绘不动的原版地图点，不拦截创建、手绘、旅行或随机数。格子共享检查不取代逐牌着色和交互验证。用 `CombatHotPath.Tests` 核对原版，`FramePreparation.Tests` 两布局、缺省/关/开和原版 PCK 核对像素、失效、重入与事件顺序。
+- `PowerShaderWarmupCpu` 保留 GLES 主包来源、正文、宿主和实际生成程序键检查，不按路径放宽。特效私有材质只能在原节点与发射器均销毁、源和参数一致后复用。后台静音提交成功且应用暂停后才允许暂停确认归属的普通音乐总线，恢复只释放自己的暂停；战斗、外接、未知路由不操作。`TYPE_TELEPHONY` 是通话端口，不计作媒体输出；仍须至少一个已知内置输出。`AndroidAudioLifecycle.Tests` 覆盖失焦、暂停、恢复顺序与路由，真机还要观察首声与恢复。
+- 地图合绘不能因开场章节横幅自行退树而永久失效；进入绘图工具、地图父层迁移或路径变化时须恢复原绘制。检查 `Main.PowerMapPathCpu.cs` 及无 MOD 真机 `map dots` 日志。
 
 - `PowerShaderCatalog` 仅接收实际 `Shader.Code`（LF）的 SHA-256；VisualShader 用 Godot 生成结果，`#include` 还要核对实际 `ShaderInclude.Code`。跨版本共用正文、按混合模式区分变体；来源与宿主结构独立检查，禁止用路径代替内容、改写共享资源或订阅全树来补覆盖。`PowerSavingArt` 仅遍历已审计工厂、宿主和原版嵌套场景，不能遍历真实卡牌所在的子视口、改写 Spine 槽或就地修改粒子过程材质。`PowerSavingUi` 保留菜单输入拦截、原版补间和受伤重播；`PowerSavingScreens` 与 `PowerSavingEffects` 对显式拷贝和消费者一并处理，灰度层移至已存在的子视口合成，额外内容恢复原边界。
 - 省电变体优先于普通兼容替换；原版和省电程序分别按实际画布用途准备，GLES 缓存和学习指纹包含启动省电开关。`FramePreparation.Tests` 可用 `STS2_FRAME_POWER_PCK` 指定本地各版原版 PCK（缺省复用 `STS2_FRAME_FLOOR_PCK`），真实 GLES 对照菜单、红边、读屏、嵌套卡牌、MOD、内容修改、预热与实例隔离。无原版输入时仍验证变体绘制与错误正文拒绝。实机核对菜单开合和点击、低血重播、攻击与异常卡、不同暗港图层及瀑布、兼容开关切换、冷缓存重启。

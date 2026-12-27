@@ -1,0 +1,817 @@
+--- a/scene/2d/line_2d.cpp
++++ b/scene/2d/line_2d.cpp
+@@ -32,6 +32,11 @@
+ 
+ #include "core/math/geometry_2d.h"
+ #include "line_builder.h"
++#ifdef ANDROID_ENABLED
++#include "platform/android/sts2_power_saving.h"
++#include "scene/resources/canvas_item_material.h"
++#include "scene/resources/compressed_texture.h"
++#endif
+ 
+ Line2D::Line2D() {
+ }
+@@ -41,11 +46,11 @@
+ 	if (_points.is_empty()) {
+ 		return Rect2(0, 0, 0, 0);
+ 	}
+-	Vector2 min = _points[0];
++	Vector2 min = get_point_position(0);
+ 	Vector2 max = min;
+-	for (int i = 1; i < _points.size(); i++) {
+-		min = min.min(_points[i]);
+-		max = max.max(_points[i]);
++	for (int i = 1; i < get_point_count(); i++) {
++		min = min.min(get_point_position(i));
++		max = max.max(get_point_position(i));
+ 	}
+ 	return Rect2(min, max - min).grow(_width);
+ }
+@@ -56,16 +61,17 @@
+ 
+ bool Line2D::_edit_is_selected_on_click(const Point2 &p_point, double p_tolerance) const {
+ 	const real_t d = _width / 2 + p_tolerance;
+-	const Vector2 *points = _points.ptr();
+-	for (int i = 0; i < _points.size() - 1; i++) {
++	const Vector<Vector2> live = get_points();
++	const Vector2 *points = live.ptr();
++	for (int i = 0; i < live.size() - 1; i++) {
+ 		Vector2 p = Geometry2D::get_closest_point_to_segment(p_point, points[i], points[i + 1]);
+ 		if (p_point.distance_to(p) <= d) {
+ 			return true;
+ 		}
+ 	}
+ 	// Closing segment between the first and last point.
+-	if (_closed && _points.size() > 2) {
+-		Vector2 p = Geometry2D::get_closest_point_to_segment(p_point, points[0], points[_points.size() - 1]);
++	if (_closed && live.size() > 2) {
++		Vector2 p = Geometry2D::get_closest_point_to_segment(p_point, points[0], points[live.size() - 1]);
+ 		if (p_point.distance_to(p) <= d) {
+ 			return true;
+ 		}
+@@ -76,13 +82,18 @@
+ #endif
+ 
+ void Line2D::set_points(const Vector<Vector2> &p_points) {
++#ifdef ANDROID_ENABLED
++	_sts2_prefix.first = 0;
++	_sts2_discard();
++	_sts2_external = !p_points.is_empty();
++#endif
+ 	_points = p_points;
+-	queue_redraw();
++	_line_changed();
+ }
+ 
+ void Line2D::set_closed(bool p_closed) {
+ 	_closed = p_closed;
+-	queue_redraw();
++	_line_changed();
+ }
+ 
+ bool Line2D::is_closed() const {
+@@ -94,7 +105,7 @@
+ 		p_width = 0.0;
+ 	}
+ 	_width = p_width;
+-	queue_redraw();
++	_line_changed();
+ }
+ 
+ float Line2D::get_width() const {
+@@ -106,13 +117,18 @@
+ 		_curve->disconnect_changed(callable_mp(this, &Line2D::_curve_changed));
+ 	}
+ 
++#ifdef ANDROID_ENABLED
++	if (_sts2_builder && _curve != p_curve) {
++		_sts2_builder->invalid = true;
++	}
++#endif
+ 	_curve = p_curve;
+ 
+ 	if (_curve.is_valid()) {
+ 		_curve->connect_changed(callable_mp(this, &Line2D::_curve_changed));
+ 	}
+ 
+-	queue_redraw();
++	_line_changed();
+ }
+ 
+ Ref<Curve> Line2D::get_curve() const {
+@@ -120,49 +136,94 @@
+ }
+ 
+ Vector<Vector2> Line2D::get_points() const {
++#ifdef ANDROID_ENABLED
++	if (_sts2_prefix.first) {
++		return _points.slice(_sts2_prefix.first);
++	}
++#endif
+ 	return _points;
+ }
+ 
+ void Line2D::set_point_position(int i, Vector2 p_pos) {
+-	ERR_FAIL_INDEX(i, _points.size());
++	ERR_FAIL_INDEX(i, get_point_count());
++#ifdef ANDROID_ENABLED
++	i += _sts2_prefix.first;
++	if (_sts2_builder && std::memcmp(&_points[i], &p_pos, sizeof(Vector2)) == 0) {
++		queue_redraw();
++		return;
++	}
++#endif
+ 	_points.set(i, p_pos);
+-	queue_redraw();
++	_line_changed();
+ }
+ 
+ Vector2 Line2D::get_point_position(int i) const {
+-	ERR_FAIL_INDEX_V(i, _points.size(), Vector2());
++	ERR_FAIL_INDEX_V(i, get_point_count(), Vector2());
++#ifdef ANDROID_ENABLED
++	i += _sts2_prefix.first;
++#endif
+ 	return _points.get(i);
+ }
+ 
+ int Line2D::get_point_count() const {
++#ifdef ANDROID_ENABLED
++	return _sts2_prefix.count(_points.size());
++#else
+ 	return _points.size();
++#endif
+ }
+ 
+ void Line2D::clear_points() {
+ 	int count = _points.size();
+ 	if (count > 0) {
++#ifdef ANDROID_ENABLED
++		_sts2_prefix.first = 0;
++		_sts2_external = false;
++		_sts2_discard();
++#endif
+ 		_points.clear();
+-		queue_redraw();
++		_line_changed();
+ 	}
+ }
+ 
+ void Line2D::add_point(Vector2 p_pos, int p_atpos) {
+-	if (p_atpos < 0 || _points.size() < p_atpos) {
++	if (p_atpos < 0 || get_point_count() < p_atpos) {
+ 		_points.push_back(p_pos);
+ 	} else {
++#ifdef ANDROID_ENABLED
++		_sts2_compact();
++#endif
+ 		_points.insert(p_atpos, p_pos);
+ 	}
+-	queue_redraw();
++	_line_changed();
+ }
+ 
+ void Line2D::remove_point(int i) {
++#ifdef ANDROID_ENABLED
++	// NBasicTrail, NCardTrail and NBezierTrail remove index zero, observing
++	// length and tail positions between removals. Keep those operations ordered.
++	if (i == 0 && _sts2_builder && get_point_count() > 1 && Sts2PowerSaving::textures.load(std::memory_order_relaxed)) {
++		if (_sts2_prefix.remove_front(_points.size())) {
++			_sts2_compact();
++		}
++		_line_changed();
++		return;
++	}
++	_sts2_compact();
++#endif
+ 	_points.remove_at(i);
+-	queue_redraw();
++#ifdef ANDROID_ENABLED
++	if (_points.is_empty()) {
++		_sts2_external = false;
++		_sts2_discard();
++	}
++#endif
++	_line_changed();
+ }
+ 
+ void Line2D::set_default_color(Color p_color) {
+ 	_default_color = p_color;
+-	queue_redraw();
++	_line_changed();
+ }
+ 
+ Color Line2D::get_default_color() const {
+@@ -174,13 +235,18 @@
+ 		_gradient->disconnect_changed(callable_mp(this, &Line2D::_gradient_changed));
+ 	}
+ 
++#ifdef ANDROID_ENABLED
++	if (_sts2_builder && _gradient != p_gradient) {
++		_sts2_builder->invalid = true;
++	}
++#endif
+ 	_gradient = p_gradient;
+ 
+ 	if (_gradient.is_valid()) {
+ 		_gradient->connect_changed(callable_mp(this, &Line2D::_gradient_changed));
+ 	}
+ 
+-	queue_redraw();
++	_line_changed();
+ }
+ 
+ Ref<Gradient> Line2D::get_gradient() const {
+@@ -189,7 +255,7 @@
+ 
+ void Line2D::set_texture(const Ref<Texture2D> &p_texture) {
+ 	_texture = p_texture;
+-	queue_redraw();
++	_line_changed();
+ }
+ 
+ Ref<Texture2D> Line2D::get_texture() const {
+@@ -198,7 +264,7 @@
+ 
+ void Line2D::set_texture_mode(const LineTextureMode p_mode) {
+ 	_texture_mode = p_mode;
+-	queue_redraw();
++	_line_changed();
+ }
+ 
+ Line2D::LineTextureMode Line2D::get_texture_mode() const {
+@@ -207,7 +273,7 @@
+ 
+ void Line2D::set_joint_mode(LineJointMode p_mode) {
+ 	_joint_mode = p_mode;
+-	queue_redraw();
++	_line_changed();
+ }
+ 
+ Line2D::LineJointMode Line2D::get_joint_mode() const {
+@@ -216,7 +282,7 @@
+ 
+ void Line2D::set_begin_cap_mode(LineCapMode p_mode) {
+ 	_begin_cap_mode = p_mode;
+-	queue_redraw();
++	_line_changed();
+ }
+ 
+ Line2D::LineCapMode Line2D::get_begin_cap_mode() const {
+@@ -225,7 +291,7 @@
+ 
+ void Line2D::set_end_cap_mode(LineCapMode p_mode) {
+ 	_end_cap_mode = p_mode;
+-	queue_redraw();
++	_line_changed();
+ }
+ 
+ Line2D::LineCapMode Line2D::get_end_cap_mode() const {
+@@ -234,6 +300,11 @@
+ 
+ void Line2D::_notification(int p_what) {
+ 	switch (p_what) {
++#ifdef ANDROID_ENABLED
++		case NOTIFICATION_EXIT_TREE: {
++			_sts2_discard();
++		} break;
++#endif
+ 		case NOTIFICATION_DRAW: {
+ 			_draw();
+ 		} break;
+@@ -245,7 +316,7 @@
+ 		p_limit = 0.f;
+ 	}
+ 	_sharp_limit = p_limit;
+-	queue_redraw();
++	_line_changed();
+ }
+ 
+ float Line2D::get_sharp_limit() const {
+@@ -254,7 +325,7 @@
+ 
+ void Line2D::set_round_precision(int p_precision) {
+ 	_round_precision = MAX(1, p_precision);
+-	queue_redraw();
++	_line_changed();
+ }
+ 
+ int Line2D::get_round_precision() const {
+@@ -263,22 +334,121 @@
+ 
+ void Line2D::set_antialiased(bool p_antialiased) {
+ 	_antialiased = p_antialiased;
+-	queue_redraw();
++	_line_changed();
+ }
+ 
+ bool Line2D::get_antialiased() const {
+ 	return _antialiased;
+ }
+ 
++void Line2D::_line_changed() {
++#ifdef ANDROID_ENABLED
++	if (_sts2_builder) {
++		_sts2_builder->dirty = true;
++	}
++#endif
++	queue_redraw();
++}
++
++#ifdef ANDROID_ENABLED
++Line2D::~Line2D() {
++	if (_sts2_builder) {
++		memdelete(_sts2_builder);
++	}
++}
++
++void Line2D::_sts2_compact() {
++	if (_sts2_prefix.first) {
++		const int count = _sts2_prefix.compact(_points.ptrw(), _points.size());
++		_points.resize(count);
++	}
++}
++
++void Line2D::_sts2_discard() {
++	_sts2_compact();
++	if (_sts2_builder) {
++		memdelete(_sts2_builder);
++		_sts2_builder = nullptr;
++	}
++}
++
++bool Line2D::_sts2_eligible(int p_count) {
++	if (!Sts2PowerSaving::textures.load(std::memory_order_relaxed) || _sts2_external ||
++			p_count > 256 || _round_precision > 16 || _closed || get_use_parent_material() ||
++			(_texture.is_valid() && !Object::cast_to<CompressedTexture2D>(_texture.ptr()))) {
++		return false;
++	}
++	// One pair and possibly a restart pair and a half-circle at each joint.
++	// Bound retained line storage (2048 vertices plus at most 6144 indices).
++	const int per_point = _joint_mode == LINE_JOINT_ROUND ? _round_precision + 6 : 5;
++	if (p_count * per_point + 2 * (_round_precision + 3) > 2048) {
++		return false;
++	}
++	const Ref<Material> material = get_material();
++	const bool stock = Sts2PowerSaving::stock_layers.load(std::memory_order_relaxed);
++	if ((!stock && (get_script_instance() || material.is_valid() || _curve.is_valid() || _gradient.is_valid())) ||
++			(_curve.is_valid() && (_curve->get_script_instance() || _curve->is_blocking_signals() ||
++					_curve->get_min_domain() != 0.f || _curve->get_max_domain() != 1.f)) ||
++			(_gradient.is_valid() && (_gradient->get_script_instance() || _gradient->is_blocking_signals()))) {
++		return false;
++	}
++	ObjectID id;
++	bool additive = false;
++	if (material.is_valid()) {
++		const CanvasItemMaterial *canvas = Object::cast_to<CanvasItemMaterial>(material.ptr());
++		if (!canvas || canvas->get_script_instance() || canvas->get_particles_animation() ||
++				canvas->get_light_mode() != CanvasItemMaterial::LIGHT_MODE_NORMAL || canvas->get_next_pass().is_valid()) {
++			return false;
++		}
++		additive = canvas->get_blend_mode() == CanvasItemMaterial::BLEND_MODE_ADD;
++		if (!additive && canvas->get_blend_mode() != CanvasItemMaterial::BLEND_MODE_MIX) {
++			return false;
++		}
++		id = canvas->get_instance_id();
++	}
++	// Curve::set_bake_resolution does not emit changed. A topology or
++	// material transition must take the ordinary path even on a redraw.
++	const int curve_size = _curve.is_valid() ? _curve->get_point_count() : 0;
++	const int resolution = _curve.is_valid() ? _curve->get_bake_resolution() : 0;
++	const int gradient_size = _gradient.is_valid() ? _gradient->get_point_count() : 0;
++	if ((_curve.is_valid() && curve_size < 2) || (_gradient.is_valid() && gradient_size < 2)) {
++		return false;
++	}
++	if (_sts2_builder) {
++		return !_sts2_builder->invalid && _sts2_builder->material_id == id && _sts2_builder->additive == additive &&
++				_sts2_builder->curve_size == curve_size && _sts2_builder->bake_resolution == resolution &&
++				_sts2_builder->gradient_size == gradient_size;
++	}
++	_sts2_builder = memnew(LineBuilder);
++	_sts2_builder->curve_size = curve_size;
++	_sts2_builder->bake_resolution = resolution;
++	_sts2_builder->gradient_size = gradient_size;
++	_sts2_builder->material_id = id;
++	_sts2_builder->additive = additive;
++	return true;
++}
++#endif
++
+ void Line2D::_draw() {
+-	int len = _points.size();
++	int len = get_point_count();
+ 	if (len <= 1 || _width == 0.f) {
+ 		return;
+ 	}
+ 
+-	// TODO Maybe have it as member rather than copying parameters and allocating memory?
++#ifdef ANDROID_ENABLED
++	if (!_sts2_eligible(len)) {
++		_sts2_discard();
++	}
++	LineBuilder local;
++	LineBuilder &lb = _sts2_builder ? *_sts2_builder : local;
++	lb.offset = _sts2_prefix.first;
++	if (!_sts2_builder) {
++		lb.input = _points;
++	}
++#else
+ 	LineBuilder lb;
+-	lb.points = _points;
++	lb.input = _points;
++#endif
+ 	lb.closed = _closed;
+ 	lb.default_color = _default_color;
+ 	lb.gradient = *_gradient;
+@@ -292,13 +462,25 @@
+ 	lb.curve = *_curve;
+ 
+ 	RID texture_rid;
++	float aspect = 1.f;
+ 	if (_texture.is_valid()) {
+ 		texture_rid = _texture->get_rid();
+-
+-		lb.tile_aspect = _texture->get_size().aspect();
++		aspect = _texture->get_size().aspect();
+ 	}
+ 
+-	lb.build();
++#ifdef ANDROID_ENABLED
++	if (_sts2_builder) {
++		if (lb.dirty || lb.tile_aspect != aspect) {
++			lb.tile_aspect = aspect;
++			lb.input = _points;
++			lb.rebuild();
++		}
++	} else
++#endif
++	{
++		lb.tile_aspect = aspect;
++		lb.build();
++	}
+ 	if (lb.indices.is_empty()) {
+ 		return;
+ 	}
+@@ -330,11 +512,11 @@
+ }
+ 
+ void Line2D::_gradient_changed() {
+-	queue_redraw();
++	_line_changed();
+ }
+ 
+ void Line2D::_curve_changed() {
+-	queue_redraw();
++	_line_changed();
+ }
+ 
+ // static
+--- a/scene/2d/line_2d.h
++++ b/scene/2d/line_2d.h
+@@ -31,6 +31,10 @@
+ #pragma once
+ 
+ #include "node_2d.h"
++#ifdef ANDROID_ENABLED
++#include "sts2_line_reuse.h"
++class LineBuilder;
++#endif
+ 
+ class Line2D : public Node2D {
+ 	GDCLASS(Line2D, Node2D);
+@@ -61,6 +65,9 @@
+ #endif
+ 
+ 	Line2D();
++#ifdef ANDROID_ENABLED
++	~Line2D();
++#endif
+ 
+ 	void set_points(const Vector<Vector2> &p_points);
+ 	Vector<Vector2> get_points() const;
+@@ -123,6 +130,15 @@
+ private:
+ 	void _gradient_changed();
+ 	void _curve_changed();
++	void _line_changed();
++#ifdef ANDROID_ENABLED
++	LineBuilder *_sts2_builder = nullptr;
++	Sts2Line::Prefix _sts2_prefix;
++	bool _sts2_external = false;
++	void _sts2_compact();
++	void _sts2_discard();
++	bool _sts2_eligible(int p_count);
++#endif
+ 
+ private:
+ 	Vector<Vector2> _points;
+--- a/scene/2d/line_builder.cpp
++++ b/scene/2d/line_builder.cpp
+@@ -31,6 +31,7 @@
+ #include "line_builder.h"
+ 
+ #include "core/math/geometry_2d.h"
++#include "sts2_line_reuse.h"
+ 
+ // Utility method.
+ static inline Vector2 interpolate(const Rect2 &r, const Vector2 &v) {
+@@ -42,9 +43,31 @@
+ LineBuilder::LineBuilder() {
+ }
+ 
++#ifdef ANDROID_ENABLED
++void LineBuilder::rebuild() {
++	const int count = input.size() - offset;
++	vertices.begin(2 * count);
++	colors.begin(gradient ? 2 * count : 1);
++	uvs.begin(texture_mode == Line2D::LINE_TEXTURE_NONE ? 0 : 2 * count);
++	indices.begin(6 * (count - 1));
++	_last_index[UP] = _last_index[DOWN] = 0;
++	build();
++	// Also seal all four streams on zero-length and closed-curve early exits.
++	vertices.finish();
++	colors.finish();
++	uvs.finish();
++	indices.finish();
++	input.clear(); // Do not force the next add_point to fork the points array.
++	dirty = false;
++}
++#endif
++
+ void LineBuilder::build() {
+ 	// Need at least 2 points to draw a line, so clear the output and return.
+-	if (points.size() < 2) {
++#ifndef ANDROID_ENABLED
++	constexpr int offset = 0;
++#endif
++	if (input.size() - offset < 2) {
+ 		vertices.clear();
+ 		colors.clear();
+ 		indices.clear();
+@@ -53,6 +76,7 @@
+ 	}
+ 
+ 	ERR_FAIL_COND(tile_aspect <= 0.f);
++	const Span<Vector2> points(input.ptr() + offset, input.size() - offset);
+ 
+ 	const float hw = width / 2.f;
+ 	const float hw_sq = hw * hw;
+@@ -432,74 +456,15 @@
+ }
+ 
+ void LineBuilder::strip_begin(Vector2 up, Vector2 down, Color color, float uvx) {
+-	int vi = vertices.size();
+-
+-	vertices.push_back(up);
+-	vertices.push_back(down);
+-
+-	if (_interpolate_color) {
+-		colors.push_back(color);
+-		colors.push_back(color);
+-	}
+-
+-	if (texture_mode != Line2D::LINE_TEXTURE_NONE) {
+-		uvs.push_back(Vector2(uvx, 0.f));
+-		uvs.push_back(Vector2(uvx, 1.f));
+-	}
+-
+-	_last_index[UP] = vi;
+-	_last_index[DOWN] = vi + 1;
++	Sts2Line::pair<false>(*this, _last_index, up, down, color, uvx, _interpolate_color, texture_mode != Line2D::LINE_TEXTURE_NONE);
+ }
+ 
+ void LineBuilder::strip_add_quad(Vector2 up, Vector2 down, Color color, float uvx) {
+-	int vi = vertices.size();
+-
+-	vertices.push_back(up);
+-	vertices.push_back(down);
+-
+-	if (_interpolate_color) {
+-		colors.push_back(color);
+-		colors.push_back(color);
+-	}
+-
+-	if (texture_mode != Line2D::LINE_TEXTURE_NONE) {
+-		uvs.push_back(Vector2(uvx, 0.f));
+-		uvs.push_back(Vector2(uvx, 1.f));
+-	}
+-
+-	indices.push_back(_last_index[UP]);
+-	indices.push_back(vi + 1);
+-	indices.push_back(_last_index[DOWN]);
+-	indices.push_back(_last_index[UP]);
+-	indices.push_back(vi);
+-	indices.push_back(vi + 1);
+-
+-	_last_index[UP] = vi;
+-	_last_index[DOWN] = vi + 1;
++	Sts2Line::pair<true>(*this, _last_index, up, down, color, uvx, _interpolate_color, texture_mode != Line2D::LINE_TEXTURE_NONE);
+ }
+ 
+ void LineBuilder::strip_add_tri(Vector2 up, Orientation orientation) {
+-	int vi = vertices.size();
+-
+-	vertices.push_back(up);
+-
+-	if (_interpolate_color) {
+-		colors.push_back(colors[colors.size() - 1]);
+-	}
+-
+-	Orientation opposite_orientation = orientation == UP ? DOWN : UP;
+-
+-	if (texture_mode != Line2D::LINE_TEXTURE_NONE) {
+-		// UVs are just one slice of the texture all along
+-		// (otherwise we can't share the bottom vertex)
+-		uvs.push_back(uvs[_last_index[opposite_orientation]]);
+-	}
+-
+-	indices.push_back(_last_index[opposite_orientation]);
+-	indices.push_back(vi);
+-	indices.push_back(_last_index[orientation]);
+-
+-	_last_index[opposite_orientation] = vi;
++	Sts2Line::triangle(*this, _last_index, up, orientation, _interpolate_color, texture_mode != Line2D::LINE_TEXTURE_NONE);
+ }
+ 
+ void LineBuilder::strip_add_arc(Vector2 center, float angle_delta, Orientation orientation) {
+--- a/scene/2d/line_builder.h
++++ b/scene/2d/line_builder.h
+@@ -32,11 +32,21 @@
+ 
+ #include "line_2d.h"
+ 
++#ifdef ANDROID_ENABLED
++// Keep real Vectors for RS, including its queued COW references. Godot rounds
++// allocations to powers of two. Only changes of bucket resize the allocation.
++template <typename T>
++struct Sts2LineVector : Vector<T> {
++	T *data() { return this->ptrw(); }
++	void resize(int p_count) { CRASH_COND(this->resize_uninitialized(p_count) != OK); }
++};
++#endif
++
+ class LineBuilder {
+ public:
+ 	// TODO Move in a struct and reference it
+ 	// Input
+-	Vector<Vector2> points;
++	Vector<Vector2> input;
+ 	Line2D::LineJointMode joint_mode = Line2D::LINE_JOINT_SHARP;
+ 	Line2D::LineCapMode begin_cap_mode = Line2D::LINE_CAP_NONE;
+ 	Line2D::LineCapMode end_cap_mode = Line2D::LINE_CAP_NONE;
+@@ -51,12 +61,26 @@
+ 	float tile_aspect = 1.f; // w/h
+ 	// TODO offset_joints option (offers alternative implementation of round joints)
+ 
+-	// TODO Move in a struct and reference it
+-	// Output
++#ifdef ANDROID_ENABLED
++	Sts2Line::Stream<Vector2, Sts2LineVector<Vector2>> vertices;
++	Sts2Line::Stream<Color, Sts2LineVector<Color>> colors;
++	Sts2Line::Stream<Vector2, Sts2LineVector<Vector2>> uvs;
++	Sts2Line::Stream<int, Sts2LineVector<int>> indices;
++	ObjectID material_id;
++	bool additive = false;
++	bool dirty = true;
++	bool invalid = false;
++	int curve_size = 0;
++	int bake_resolution = 0;
++	int gradient_size = 0;
++	int offset = 0;
++	void rebuild();
++#else
+ 	Vector<Vector2> vertices;
+ 	Vector<Color> colors;
+ 	Vector<Vector2> uvs;
+ 	Vector<int> indices;
++#endif
+ 
+ 	LineBuilder();
+ 
+--- /dev/null
++++ b/scene/2d/sts2_line_reuse.h
+@@ -0,0 +1,123 @@
++#pragma once
++
++#include <cstring>
++#include <type_traits>
++
++namespace Sts2Line {
++
++// Shared append operations: both paths use the same winding, color and UV
++// propagation, including when the source element aliases a growing stream.
++template <bool connect, class Mesh, class V, class C>
++inline void pair(Mesh &mesh, int (&last)[2], V up, V down, C color, float uvx, bool interpolate, bool textured) {
++	const int vi = mesh.vertices.size();
++	mesh.vertices.push_back(up);
++	mesh.vertices.push_back(down);
++	if (interpolate) {
++		mesh.colors.push_back(color);
++		mesh.colors.push_back(color);
++	}
++	if (textured) {
++		mesh.uvs.push_back(V(uvx, 0.f));
++		mesh.uvs.push_back(V(uvx, 1.f));
++	}
++	if constexpr (connect) {
++		mesh.indices.push_back(last[0]);
++		mesh.indices.push_back(vi + 1);
++		mesh.indices.push_back(last[1]);
++		mesh.indices.push_back(last[0]);
++		mesh.indices.push_back(vi);
++		mesh.indices.push_back(vi + 1);
++	}
++	last[0] = vi;
++	last[1] = vi + 1;
++}
++
++template <class Mesh, class V>
++inline void triangle(Mesh &mesh, int (&last)[2], V up, int orientation, bool interpolate, bool textured) {
++	const int vi = mesh.vertices.size();
++	mesh.vertices.push_back(up);
++	if (interpolate) {
++		mesh.colors.push_back(mesh.colors[mesh.colors.size() - 1]);
++	}
++	const int opposite = 1 - orientation;
++	if (textured) {
++		mesh.uvs.push_back(mesh.uvs[last[opposite]]);
++	}
++	mesh.indices.push_back(last[opposite]);
++	mesh.indices.push_back(vi);
++	mesh.indices.push_back(last[orientation]);
++	last[opposite] = vi;
++}
++
++// Storage exposes only its initialized prefix to the renderer. Never hold a
++// writable pointer over submission: a queued render command can own a COW ref.
++template <class T, class Storage>
++class Stream : public Storage {
++	T *write_ptr = nullptr;
++	int used = -1;
++	int limit = 0;
++	int initial = 0;
++
++public:
++	void begin(int minimum) {
++		used = 0;
++		limit = Storage::size();
++		initial = minimum;
++		write_ptr = limit ? Storage::data() : nullptr;
++	}
++
++	int size() const { return used < 0 ? int(Storage::size()) : used; }
++
++	// The argument can be an element of this stream; take it by value before growth.
++	void push_back(T element) {
++		if (used < 0) {
++			Storage::push_back(element);
++			return;
++		}
++		if (used == limit) {
++			// Grow to the next power of two, including after an exact-size submit.
++			limit = 1;
++			while (limit <= used) {
++				limit *= 2;
++			}
++			if (limit < initial) {
++				limit = initial;
++			}
++			Storage::resize(limit);
++			write_ptr = Storage::data();
++		}
++		write_ptr[used++] = element;
++	}
++
++	void finish() {
++		if (used != limit) {
++			Storage::resize(used);
++		}
++		write_ptr = nullptr;
++		used = -1;
++	}
++};
++
++// Front removals leave a contiguous live suffix. Indexed reads see the new
++// first point immediately; compaction never reverses or resamples the trail.
++struct Prefix {
++	int first = 0;
++
++	int count(int physical_count) const { return physical_count - first; }
++
++	bool remove_front(int physical_count) {
++		++first;
++		return first >= physical_count - first;
++	}
++
++	template <class T>
++	int compact(T *points, int physical_count) {
++		static_assert(std::is_trivially_copyable_v<T>);
++		const int live = physical_count - first;
++		std::memmove(points, points + first, sizeof(T) * live);
++		first = 0;
++		return live;
++	}
++};
++
++} // namespace Sts2Line

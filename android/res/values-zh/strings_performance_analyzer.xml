@@ -128,7 +128,7 @@
     <string name="perf_copied">已复制</string>
     <string name="perf_copy">复制</string>
     <string name="perf_combat_scale">战斗渲染缩放</string>
-    <string name="perf_power_saving">省电模式</string>
+    <string name="perf_power_saving">功耗优化</string>
     <string name="perf_low_level_opt">底层优化</string>
     <string name="perf_enabled">开启</string>
     <string name="perf_disabled">关闭</string>

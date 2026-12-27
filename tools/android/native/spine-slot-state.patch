@@ -1,0 +1,203 @@
+--- /dev/null
++++ b/platform/android/sts2_spine_slots.h
+@@ -0,0 +1,21 @@
++#pragma once
++
++namespace Sts2Spine {
++// A batch may contain only slots whose last draw actually completed. The
++// extension queues every transition out of this state, including detach.
++// Re-test at dispatch: a listener can arrive after the parent pose, and a
++// manual pose need not run at all on the next process tick.
++struct SlotProcess {
++	bool retained = false;
++
++	template <typename Observer>
++	bool can_sleep(bool enabled, bool visible, bool pending, Observer observed) {
++		if (!retained) return false;
++		if (!enabled || !visible || pending || observed()) {
++			retained = false;
++			return false;
++		}
++		return true;
++	}
++};
++} // namespace Sts2Spine
+--- a/scene/main/canvas_item.cpp
++++ b/scene/main/canvas_item.cpp
+@@ -45,6 +45,7 @@
+ #endif
+ #if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
+ #include "platform/android/sts2_spine.h"
++#include "scene/resources/canvas_item_material.h"
+ #endif
+ 
+ #define ERR_DRAW_GUARD \
+@@ -138,6 +139,9 @@
+ }
+ 
+ void CanvasItem::_redraw_callback() {
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++	sts2_slot.retained = false;
++#endif
+ 	if (!is_inside_tree()) {
+ 		pending_update = false;
+ 		return;
+@@ -415,6 +419,9 @@
+ 		} break;
+ 		case NOTIFICATION_EXIT_TREE: {
+ 			ERR_MAIN_THREAD_GUARD;
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++			sts2_slot.retained = false;
++#endif
+ 
+ 			if (xform_change.in_list()) {
+ 				get_tree()->xform_change_list.remove(&xform_change);
+@@ -444,6 +451,9 @@
+ 
+ 		case NOTIFICATION_VISIBILITY_CHANGED: {
+ 			ERR_MAIN_THREAD_GUARD;
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++			sts2_slot.retained = false;
++#endif
+ 
+ 			emit_signal(SceneStringName(visibility_changed));
+ 		} break;
+@@ -1333,8 +1343,71 @@
+ 	return warnings;
+ }
+ 
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++bool CanvasItem::_sts2_observed() const {
++	if (get_script_instance() || get_script().get_type() != Variant::NIL) return true;
++	// For absent signals this just probes the live map, with neither ClassDB
++	// traversal nor array allocation. Never keep a signal snapshot across calls.
++	List<Object::Connection> connections;
++	get_signal_connection_list(SceneStringName(draw), &connections);
++	if (!connections.is_empty()) return true;
++	get_signal_connection_list(SNAME("property_list_changed"), &connections);
++	return !connections.is_empty();
++}
++
++bool CanvasItem::_sts2_sleeping_slot() {
++	return sts2_slot.can_sleep(Sts2PowerSaving::textures.load(std::memory_order_relaxed) &&
++			Sts2PowerSaving::stock_layers.load(std::memory_order_relaxed), visible && parent_visible_in_tree,
++			pending_update, [this]() { return _sts2_observed(); });
++}
++
++bool CanvasItem::_sts2_spine_slots_v1(const PackedInt64Array &p_ids, const Ref<Material> &p_normal, const Ref<Shader> &p_skin) {
++	if (!Thread::is_main_thread() || !Sts2PowerSaving::textures.load(std::memory_order_relaxed) ||
++			!Sts2PowerSaving::stock_layers.load(std::memory_order_relaxed) || get_class_name() != SNAME("SpineSprite") ||
++			!is_visible_in_tree() || material.is_valid() || use_parent_material || clip_children_mode != CLIP_CHILDREN_DISABLED ||
++			_sts2_observed() || has_connections(SNAME("world_transforms_changed"))) return false;
++	const int count = get_child_count();
++	if (!count || p_ids.size() != int64_t(count) * 2 || p_skin.is_null()) return false;
++	auto *normal = Object::cast_to<CanvasItemMaterial>(p_normal.ptr());
++	if (!normal || normal->get_script_instance() || normal->get_blend_mode() != CanvasItemMaterial::BLEND_MODE_MIX ||
++			normal->get_light_mode() != CanvasItemMaterial::LIGHT_MODE_NORMAL || normal->get_particles_animation() ||
++			normal->get_next_pass().is_valid()) return false;
++
++	// Pairs are [child ObjectID, GPU material ObjectID or zero for normal].
++	// Identity and order come from the current tree, never from a cached RID.
++	const int64_t *ids = p_ids.ptr();
++	for (int i = 0; i < count; ++i) {
++		CanvasItem *slot = Object::cast_to<CanvasItem>(get_child(i));
++		if (!slot || slot->get_instance_id() != ObjectID(uint64_t(ids[2 * i])) || slot->get_class_name() != SNAME("SpineMesh2D") ||
++				!slot->visible || !slot->parent_visible_in_tree || !slot->behind || slot->top_level || slot->z_index || !slot->z_relative ||
++				slot->visibility_layer != 1 || slot->pending_update || slot->light_mask != light_mask || slot->use_parent_material || slot->get_child_count() ||
++				slot->clip_children_mode != CLIP_CHILDREN_DISABLED || !slot->instance_shader_parameters.is_empty() || slot->_sts2_observed()) return false;
++		if (ids[2 * i + 1]) {
++			auto *gpu = Object::cast_to<ShaderMaterial>(slot->material.ptr());
++			if (!gpu || gpu->get_instance_id() != ObjectID(uint64_t(ids[2 * i + 1])) || gpu->get_script_instance() ||
++					gpu->get_shader() != p_skin || gpu->get_next_pass().is_valid()) return false;
++		} else if (slot->material != p_normal) return false;
++	}
++	for (int i = 0; i < count; ++i) {
++		static_cast<CanvasItem *>(get_child(i))->sts2_slot.retained = true;
++	}
++	static bool logged = false;
++	if (!logged) {
++		logged = true;
++		print_line("Spine: checked private slot batch");
++	}
++	return true;
++}
++#endif
++
+ void CanvasItem::_bind_methods() {
+ 	ClassDB::bind_method(D_METHOD("_top_level_raise_self"), &CanvasItem::_top_level_raise_self);
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++	ClassDB::bind_static_method("CanvasItem", D_METHOD("_sts2_spine_slots_v1", "sprite", "ids", "normal", "skin"),
++			+[](CanvasItem *p_sprite, const PackedInt64Array &p_ids, const Ref<Material> &p_normal, const Ref<Shader> &p_skin) {
++				return p_sprite && p_sprite->_sts2_spine_slots_v1(p_ids, p_normal, p_skin);
++			});
++#endif
+ 
+ #ifdef TOOLS_ENABLED
+ 	ClassDB::bind_method(D_METHOD("_edit_set_state", "state"), &CanvasItem::_edit_set_state);
+--- a/scene/main/canvas_item.h
++++ b/scene/main/canvas_item.h
+@@ -32,6 +32,10 @@
+ 
+ #include "scene/main/node.h"
+ #include "scene/resources/font.h"
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++#include "platform/android/sts2_spine_slots.h"
++class Shader;
++#endif
+ 
+ class CanvasLayer;
+ class MultiMesh;
+@@ -105,6 +109,11 @@
+ 	bool notify_local_transform = false;
+ 	bool notify_transform = false;
+ 	bool hide_clip_children = false;
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++	Sts2Spine::SlotProcess sts2_slot;
++	bool _sts2_spine_slots_v1(const PackedInt64Array &p_ids, const Ref<Material> &p_normal, const Ref<Shader> &p_skin);
++	bool _sts2_observed() const;
++#endif
+ 
+ 	ClipChildrenMode clip_children_mode = CLIP_CHILDREN_DISABLED;
+ 
+@@ -144,6 +153,10 @@
+ 
+ 	static CanvasItem *current_item_drawn;
+ 	friend class Viewport;
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++	friend class SceneTree;
++	bool _sts2_sleeping_slot();
++#endif
+ 	void _refresh_texture_repeat_cache() const;
+ 	void _update_texture_repeat_changed(bool p_propagate);
+ 	void _refresh_texture_filter_cache() const;
+--- a/scene/main/scene_tree.cpp
++++ b/scene/main/scene_tree.cpp
+@@ -53,6 +53,9 @@
+ #include "scene/gui/tab_bar.h"
+ #include "scene/gui/text_edit.h"
+ #include "scene/gui/tree.h"
++#ifdef GLES3_ENABLED
++#include "scene/main/canvas_item.h"
++#endif
+ #ifndef _3D_DISABLED
+ #include "scene/3d/label_3d.h"
+ #endif
+@@ -1265,7 +1268,17 @@
+ 			}
+ 		} else {
+ 			if (n->data.process_internal) {
+-				n->notification(Node::NOTIFICATION_INTERNAL_PROCESS);
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED) && !defined(TOOLS_ENABLED)
++				// The private extension callback only polls redraw eligibility.
++				// Never elide script notifications or the ordinary process callback.
++				if (main_process && n->_get_extension() && n->get_class_name() == SNAME("SpineMesh2D")) {
++					CanvasItem *slot = Object::cast_to<CanvasItem>(n);
++					if (!slot || !slot->_sts2_sleeping_slot()) n->notification(Node::NOTIFICATION_INTERNAL_PROCESS);
++				} else
++#endif
++				{
++					n->notification(Node::NOTIFICATION_INTERNAL_PROCESS);
++				}
+ 			}
+ 			if (!n->data.process) {
+ 				continue;

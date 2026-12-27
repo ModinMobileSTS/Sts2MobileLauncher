@@ -1,0 +1,353 @@
+--- a/scene/gui/rich_text_label.cpp
++++ b/scene/gui/rich_text_label.cpp
+@@ -40,6 +40,12 @@
+ #include "scene/resources/atlas_texture.h"
+ #include "scene/theme/theme_db.h"
+ #include "servers/display_server.h"
++#ifdef ANDROID_ENABLED
++#include "core/io/file_access_pack.h"
++#include "core/object/script_language.h"
++#include "core/os/thread.h"
++#include "platform/android/sts2_power_saving.h"
++#endif
+ 
+ #include "modules/modules_enabled.gen.h" // For regex.
+ #ifdef MODULE_REGEX_ENABLED
+@@ -2281,6 +2287,131 @@
+ 	return get_accessibility_element();
+ }
+ 
++#ifdef ANDROID_ENABLED
++static Sts2RichTextColors sts2_text_colors;
++
++bool RichTextLabel::_sts2_register_color(const Ref<RichTextEffect> &p_effect, const String &p_path) {
++	if (!Thread::is_main_thread() || !Sts2PowerSaving::textures.load(std::memory_order_relaxed) ||
++			p_effect.is_null() || !p_effect->get_script_instance()) {
++		return false;
++	}
++	const Ref<Script> script = p_effect->get_script_instance()->get_script();
++	if (script.is_null() || !script->is_valid() || script->get_class_name() != SNAME("CSharpScript") ||
++			script->get_path() != p_path || !p_path.begins_with("res://src/Core/RichTextTags/RichText") ||
++			script->get_global_name() != StringName(p_path.get_file().get_basename()) || PackedData::gles_input_owner(p_path) != 1 ||
++			(!sts2_text_colors.count && PackedData::gles_input_owner("res://addons/mega_text/MegaRichTextLabel.cs") != 1)) {
++		return false;
++	}
++	return sts2_text_colors.add(p_effect->get_instance_id(), script->get_instance_id());
++}
++
++uint16_t RichTextLabel::_sts2_active_colors() const {
++	if (!get_script_instance()) {
++		return 0;
++	}
++	const Ref<Script> label = get_script_instance()->get_script();
++	if (label.is_null() || !label->is_valid() || label->get_class_name() != SNAME("CSharpScript") ||
++			label->get_path() != "res://addons/mega_text/MegaRichTextLabel.cs") {
++		return 0;
++	}
++	uint16_t mask = 0;
++	for (Item *it = main; it; it = _get_next_item(it, true)) {
++		switch (it->type) {
++			case ITEM_FRAME:
++			case ITEM_TEXT:
++			case ITEM_NEWLINE:
++			case ITEM_FONT:
++			case ITEM_FONT_SIZE:
++			case ITEM_COLOR:
++			case ITEM_OUTLINE_SIZE:
++			case ITEM_OUTLINE_COLOR:
++			case ITEM_UNDERLINE:
++			case ITEM_STRIKETHROUGH:
++			case ITEM_PARAGRAPH:
++			case ITEM_LANGUAGE:
++			case ITEM_BGCOLOR:
++			case ITEM_FGCOLOR:
++				break;
++			case ITEM_CUSTOMFX: {
++				const Ref<RichTextEffect> &effect = static_cast<ItemCustomFX *>(it)->custom_effect;
++				if (effect.is_null() || !effect->get_script_instance()) {
++					return 0;
++				}
++				const Ref<Script> script = effect->get_script_instance()->get_script();
++				const uint16_t bit = script.is_valid() ? sts2_text_colors.match(effect->get_instance_id(), script->get_instance_id()) : 0;
++				if (!bit) {
++					return 0;
++				}
++				mask |= bit;
++			} break;
++			default:
++				return 0; // Including built-in animation, fades, images, tables and new item types.
++		}
++	}
++	return mask;
++}
++
++void RichTextLabel::_sts2_watch_colors(uint16_t p_mask, bool p_connect) {
++	const Callable wake = callable_mp(this, &RichTextLabel::_sts2_resume_colors);
++	auto watch = [&](Object *p_object) {
++		if (p_connect) {
++			p_object->connect(SNAME("script_changed"), wake);
++		} else {
++			p_object->disconnect(SNAME("script_changed"), wake);
++		}
++	};
++	watch(this);
++	// Each active effect is held by an ItemCustomFX until clear/remove_paragraph.
++	for (int i = 0; p_mask; ++i, p_mask >>= 1) {
++		if (p_mask & 1) {
++			watch(ObjectDB::get_instance(ObjectID(sts2_text_colors.colors[i].object)));
++		}
++	}
++}
++
++void RichTextLabel::_sts2_suspend_colors() {
++	if (sts2_idle.mask || !is_processing_internal() || !Thread::is_main_thread() || !sts2_text_colors.count) {
++		return;
++	}
++	// Keep the original draw, theme, resize, translation and font invalidation paths.
++	// Only retire the clock that would otherwise rebuild identical draw commands.
++	if (sts2_idle.suspend(Sts2PowerSaving::textures.load(std::memory_order_relaxed),
++			{ threaded, scroll_active, selection.enabled, get_use_parent_material(), get_material().is_valid(), has_connections(SNAME("draw")) },
++			[this]() { return _sts2_active_colors(); })) {
++		_sts2_watch_colors(sts2_idle.mask, true);
++		set_process_internal(false);
++		static bool reported = false;
++		if (!reported) {
++			reported = true;
++			print_line("RichText: static effect clock suspended");
++		}
++	}
++}
++
++void RichTextLabel::_sts2_resume_colors() {
++	const uint16_t mask = sts2_idle.invalidate();
++	if (mask) {
++		_sts2_watch_colors(mask, false);
++		set_process_internal(true);
++		queue_redraw();
++	}
++}
++
++void RichTextLabel::set_material(const Ref<Material> &p_material) {
++	if (sts2_idle.mask && p_material != get_material()) {
++		_sts2_resume_colors();
++	}
++	Control::set_material(p_material);
++}
++
++void RichTextLabel::set_use_parent_material(bool p_use_parent_material) {
++	if (sts2_idle.mask && p_use_parent_material != get_use_parent_material()) {
++		_sts2_resume_colors();
++	}
++	Control::set_use_parent_material(p_use_parent_material);
++}
++#endif
++
+ void RichTextLabel::_notification(int p_what) {
+ 	switch (p_what) {
+ 		case NOTIFICATION_ACCESSIBILITY_INVALIDATE: {
+@@ -2587,6 +2713,9 @@
+ 					draw_style_box(theme_cache.focus_style, ac_element_bounds_cache[ae]);
+ 				}
+ 			}
++#ifdef ANDROID_ENABLED
++			_sts2_suspend_colors();
++#endif
+ 		} break;
+ 
+ 		case NOTIFICATION_INTERNAL_PROCESS: {
+@@ -3647,6 +3776,9 @@
+ 
+ void RichTextLabel::set_threaded(bool p_threaded) {
+ 	if (threaded != p_threaded) {
++#ifdef ANDROID_ENABLED
++		_sts2_resume_colors();
++#endif
+ 		_stop_thread();
+ 		threaded = p_threaded;
+ 		queue_redraw();
+@@ -3936,6 +4068,12 @@
+ }
+ 
+ void RichTextLabel::_add_item(Item *p_item, bool p_enter, bool p_ensure_newline) {
++#ifdef ANDROID_ENABLED
++	// Includes programmatic push_wave etc., which do not re-enable the clock themselves.
++	if (sts2_idle.mask) {
++		_sts2_resume_colors();
++	}
++#endif
+ 	if (!internal_stack_editing) {
+ 		stack_externally_modified = true;
+ 	}
+@@ -4272,6 +4410,9 @@
+ 		return false;
+ 	}
+ 
++#ifdef ANDROID_ENABLED
++	_sts2_resume_colors();
++#endif
+ 	stack_externally_modified = true;
+ 
+ 	if (main->lines.size() == 1) {
+@@ -4953,6 +5094,13 @@
+ 
+ void RichTextLabel::clear() {
+ 	_stop_thread();
++#ifdef ANDROID_ENABLED
++	const uint16_t mask = sts2_idle.invalidate();
++	if (mask) {
++		_sts2_watch_colors(mask, false);
++		queue_redraw();
++	}
++#endif
+ 	set_process_internal(false);
+ 	MutexLock data_lock(data_mutex);
+ 
+@@ -5051,6 +5199,9 @@
+ 		return;
+ 	}
+ 
++#ifdef ANDROID_ENABLED
++	_sts2_resume_colors();
++#endif
+ 	scroll_active = p_active;
+ 	vscroll->set_drag_node_enabled(p_active);
+ 	queue_redraw();
+@@ -6541,6 +6692,9 @@
+ 		return;
+ 	}
+ 
++#ifdef ANDROID_ENABLED
++	_sts2_resume_colors();
++#endif
+ 	selection.enabled = p_enabled;
+ 	if (!p_enabled) {
+ 		if (selection.active) {
+@@ -7463,6 +7617,9 @@
+ 	ClassDB::bind_method(D_METHOD("push_cell"), &RichTextLabel::push_cell);
+ 	ClassDB::bind_method(D_METHOD("push_fgcolor", "fgcolor"), &RichTextLabel::push_fgcolor);
+ 	ClassDB::bind_method(D_METHOD("push_bgcolor", "bgcolor"), &RichTextLabel::push_bgcolor);
++#ifdef ANDROID_ENABLED
++	ClassDB::bind_static_method("RichTextLabel", D_METHOD("_sts2_register_color", "effect", "path"), &RichTextLabel::_sts2_register_color);
++#endif
+ 	ClassDB::bind_method(D_METHOD("push_customfx", "effect", "env"), &RichTextLabel::push_customfx);
+ 	ClassDB::bind_method(D_METHOD("push_context"), &RichTextLabel::push_context);
+ 	ClassDB::bind_method(D_METHOD("pop_context"), &RichTextLabel::pop_context);
+--- a/scene/gui/rich_text_label.h
++++ b/scene/gui/rich_text_label.h
+@@ -36,6 +36,9 @@
+ #include "scene/gui/scroll_bar.h"
+ #include "scene/resources/image_texture.h"
+ #include "scene/resources/text_paragraph.h"
++#ifdef ANDROID_ENABLED
++#include "scene/gui/sts2_richtext_idle.h"
++#endif
+ 
+ class CharFXTransform;
+ class RichTextEffect;
+@@ -554,6 +557,14 @@
+ 	Variant current_meta;
+ 
+ 	Array custom_effects;
++#ifdef ANDROID_ENABLED
++	Sts2RichTextIdle sts2_idle;
++	static bool _sts2_register_color(const Ref<RichTextEffect> &p_effect, const String &p_path);
++	uint16_t _sts2_active_colors() const;
++	void _sts2_suspend_colors();
++	void _sts2_watch_colors(uint16_t p_mask, bool p_connect);
++	void _sts2_resume_colors();
++#endif
+ 
+ 	HashMap<RID, Rect2> ac_element_bounds_cache;
+ 
+@@ -773,6 +784,10 @@
+ 	} theme_cache;
+ 
+ public:
++#ifdef ANDROID_ENABLED
++	virtual void set_material(const Ref<Material> &p_material) override;
++	virtual void set_use_parent_material(bool p_use_parent_material) override;
++#endif
+ 	virtual RID get_focused_accessibility_element() const override;
+ 	PackedStringArray get_accessibility_configuration_warnings() const override;
+ 
+--- /dev/null
++++ b/scene/gui/sts2_richtext_idle.h
+@@ -0,0 +1,78 @@
++#pragma once
++
++#include <cstdint>
++
++// Only the managed, stock-only IL audit may register a color. Hold no script
++// resources here: a new object, or a different script on the same object, is
++// not the effect that passed the audit. Access is confined to the main thread.
++struct Sts2RichTextColors {
++	struct Color {
++		uint64_t object;
++		uint64_t script;
++	};
++	Color colors[9] = {};
++	int count = 0;
++
++	bool add(uint64_t p_object, uint64_t p_script) {
++		if (!p_object || !p_script || count == 9) {
++			return false;
++		}
++		for (int i = 0; i < count; ++i) {
++			if (colors[i].object == p_object) {
++				return false;
++			}
++		}
++		colors[count++] = { p_object, p_script };
++		return true;
++	}
++
++	uint16_t match(uint64_t p_object, uint64_t p_script) const {
++		for (int i = 0; i < count; ++i) {
++			if (colors[i].object == p_object && colors[i].script == p_script) {
++				return uint16_t(1u << i);
++			}
++		}
++		return 0;
++	}
++};
++
++// A nonempty mask is also the set of effect script_changed subscriptions.
++// Never inspect the whole CustomEffects array: every card installs animated
++// effects too, even when none of them occurs in the parsed item tree.
++struct Sts2RichTextIdle {
++	static constexpr uint16_t REJECTED = 0xffff;
++	uint16_t mask = 0;
++
++	bool sleeping() const { return mask != 0 && mask != REJECTED; }
++
++	struct Label {
++		bool threaded;
++		bool scrolling;
++		bool selectable;
++		bool parent_material;
++		bool material;
++		bool draw_observer;
++	};
++
++	template <class Inspect>
++	bool suspend(bool p_enabled, Label p_label, Inspect p_inspect) {
++		if (mask || !p_enabled) {
++			return false;
++		}
++		if (!p_label.threaded && !p_label.scrolling && !p_label.selectable && !p_label.parent_material &&
++				!p_label.material && !p_label.draw_observer) {
++			mask = p_inspect();
++		}
++		if (!mask) {
++			mask = REJECTED;
++			return false;
++		}
++		return true;
++	}
++
++	uint16_t invalidate() {
++		const uint16_t previous = sleeping() ? mask : 0;
++		mask = 0;
++		return previous;
++	}
++};

@@ -1,0 +1,65 @@
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -852,7 +852,8 @@
+ 	if (state.reduce_spine && !p_to_backbuffer && state.sts2_opaque_size.x && index > 1 && state.current_batch_index) {
+ 		const auto &canvas = state.sts2_opaque_canvas;
+ 		const Sts2Opaque::View view = { state.sts2_opaque_size.x, state.sts2_opaque_size.y,
+-				float(canvas[0].x), float(canvas[1].y), float(canvas[2].x), float(canvas[2].y) };
++				float(canvas[0].x), float(canvas[1].y), float(canvas[2].x), float(canvas[2].y),
++				state.fx_window && !window_rt->sts2_window_exposed };
+ 		for (uint32_t k = state.current_batch_index + 1; k && !sweep.full();) {
+ 			const Batch &b = state.canvas_instance_batches[--k];
+ 			if (b.instance_buffer_index != state.current_instance_buffer_index) {
+--- a/drivers/gles3/storage/sts2_opaque_tiles.h
++++ b/drivers/gles3/storage/sts2_opaque_tiles.h
+@@ -133,6 +133,7 @@
+ struct View {
+ 	int width, height;
+ 	float sx, sy, tx, ty;
++	bool budget_splits = false;
+ };
+ 
+ struct Box {
+@@ -148,6 +149,15 @@
+ 	Box visible, hole;
+ 	bool hidden() const { return visible.area() == hole.area(); }
+ 
++	// Pixel-equivalent policy, not a timing measurement. Charge the scissor
++	// enable/disable pair, one box per segment and each replay beyond the
++	// original submission. Full occlusion needs none of these operations.
++	int submission_budget() const {
++		const int segments = (hole.b > visible.b) + (hole.t < visible.t) +
++				(hole.l > visible.l) + (hole.r < visible.r);
++		return segments ? 32768 + segments * 16384 + (segments - 1) * 65536 : 0;
++	}
++
+ 	template <typename Draw>
+ 	void draw(Draw submit) const {
+ 		if (hole.b > visible.b) submit(visible.l, visible.b, visible.r - visible.l, hole.b - visible.b);
+@@ -260,6 +270,10 @@
+ 				return;
+ 			}
+ 			if (cut.area() < MIN_AREA || cut.area() <= best) continue;
++			// A null proof denotes a mipmapped or private minify victim in the
++			// renderer. Keep its previous policy, as for non-stock passes.
++			const int cost = v.budget_splits && tiles ? Cut{ batch, visible, cut }.submission_budget() : 0;
++			if (cost && cut.area() <= best + cost) continue;
+ 			int saved = cut.area();
+ 			if (r.msdf[3] > 0) {
+ 				// A sparse background already avoids transparent margins. Charge
+@@ -272,9 +286,13 @@
+ 					y.pixels(piece.b, piece.t, s[1], s[3], 0.25f);
+ 					saved += piece.intersect(cut).area();
+ 				}
++			} else if (cost) {
++				// Victim bounds round out. Do not credit uncertain edge pixels.
++				const Box interior = { visible.l + 1, visible.b + 1, visible.r - 1, visible.t - 1 };
++				saved = interior.intersect(cut).area();
+ 			}
+-			if (saved >= MIN_AREA && saved > best) {
+-				best = saved;
++			if (saved >= MIN_AREA && saved - cost > best) {
++				best = saved - cost;
+ 				hole = cut;
+ 			}
+ 		}

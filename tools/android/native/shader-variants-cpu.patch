@@ -1,0 +1,108 @@
+--- a/scene/resources/particle_process_material.cpp
++++ b/scene/resources/particle_process_material.cpp
+@@ -34,6 +34,10 @@
+ #ifdef ANDROID_ENABLED
+ #include "scene/resources/placeholder_textures.h"
+ #endif
++#if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
++#include "platform/android/sts2_power_saving.h"
++#include "sts2_turbulence_variant.h"
++#endif
+ 
+ Mutex ParticleProcessMaterial::dirty_materials_mutex;
+ SelfList<ParticleProcessMaterial>::List ParticleProcessMaterial::dirty_materials;
+@@ -164,9 +168,23 @@
+ 	if (tex_parameters[PARAM_ORBIT_VELOCITY].is_valid()) {
+ 		r_key.orbit_uses_curve_xyz = !Object::cast_to<CurveTexture>(tex_parameters[PARAM_ORBIT_VELOCITY].ptr());
+ 	}
+-	if (turbulence_enabled || collision_mode != COLLISION_DISABLED || collision_scale || sub_emitter_mode != SUB_EMITTER_DISABLED) {
++	if (turbulence_enabled) {
++		using namespace Sts2Turbulence;
++		static_assert(ROTATE_Y == (1U << PARTICLE_FLAG_ROTATE_Y) && DISABLE_Z == (1U << PARTICLE_FLAG_DISABLE_Z));
++		static_assert(POINT == EMISSION_SHAPE_POINT && SURFACE == EMISSION_SHAPE_SPHERE_SURFACE && BOX == EMISSION_SHAPE_BOX);
++		static_assert(SCALE == (1U << PARAM_SCALE) && INFLUENCE == (1U << PARAM_TURB_INFLUENCE_OVER_LIFE));
++		if (particle_flags[PARTICLE_FLAG_ROTATE_Y] && Sts2PowerSaving::textures.load(std::memory_order_relaxed) &&
++				Sts2PowerSaving::stock_layers.load(std::memory_order_relaxed) && !get_script_instance()) {
++			r_key.particle_flags = canonical_flags(r_key.particle_flags, r_key.emission_shape, r_key.texture_mask,
++					r_key.texture_color, r_key.alpha_curve, collision_mode != COLLISION_DISABLED, collision_scale,
++					sub_emitter_mode != SUB_EMITTER_DISABLED, !r_key.attractor_enabled || r_key.has_emission_color ||
++							r_key.limiter_curve || r_key.emission_curve || r_key.has_initial_ramp || turbulence_color_ramp.is_valid());
++		}
+ 		return;
+ 	}
++	if (collision_mode != COLLISION_DISABLED || collision_scale || sub_emitter_mode != SUB_EMITTER_DISABLED) {
++		return;
++	}
+ 
+ 	// Eligibility must not depend on any of the four merged slots. Allow at most
+ 	// nine material samplers, leaving room for GL_TEXTURE0 (heightmap) on ES 3.
+@@ -1324,7 +1342,8 @@
+ 	String path_hint;
+ #if defined(ANDROID_ENABLED) && defined(GLES3_ENABLED)
+ 	if (_sts2_gl_2d(particle_flags[PARTICLE_FLAG_DISABLE_Z])) {
+-		path_hint = "sts2-ppm:" + itos(get_warmup_key());
++		// Keep the exact shader_map identity even if stock admission changed during generation.
++		path_hint = "sts2-ppm:" + itos(mk.warmup_key());
+ 	}
+ #endif
+ 	RID new_shader = RS::get_singleton()->shader_create_from_code(code, path_hint);
+--- a/scene/resources/particle_process_material.h
++++ b/scene/resources/particle_process_material.h
+@@ -135,6 +135,15 @@
+ 			memset(this, 0, sizeof(MaterialKey));
+ 		}
+ 
++#ifdef ANDROID_ENABLED
++		uint64_t warmup_key() const {
++			uint64_t result = 0;
++			static_assert(sizeof(*this) <= sizeof(result));
++			memcpy(&result, this, sizeof(*this));
++			return result;
++		}
++#endif
++
+ 		static uint32_t hash(const MaterialKey &p_key) {
+ 			return hash_djb2_buffer((const uint8_t *)&p_key, sizeof(MaterialKey));
+ 		}
+@@ -523,11 +532,7 @@
+ 	// Value identity used by shader_map, without creating the shader or
+ 	// extending the lifetime of its owning material and textures.
+ 	uint64_t get_warmup_key() const {
+-		const MaterialKey key = _compute_key();
+-		uint64_t result = 0;
+-		static_assert(sizeof(key) <= sizeof(result));
+-		memcpy(&result, &key, sizeof(key));
+-		return result;
++		return _compute_key().warmup_key();
+ 	}
+ 	static Ref<ParticleProcessMaterial> from_warmup_key(uint64_t p_key);
+ #endif
+--- /dev/null
++++ b/scene/resources/sts2_turbulence_variant.h
+@@ -0,0 +1,26 @@
++#pragma once
++
++#include <stdint.h>
++
++namespace Sts2Turbulence {
++// ParticleProcessMaterial property values, checked against the generator at the call site.
++constexpr unsigned ROTATE_Y = 2, DISABLE_Z = 4;
++constexpr unsigned POINT = 0, SURFACE = 2, BOX = 3;
++constexpr unsigned SCALE = 1U << 8, INFLUENCE = 1U << 12;
++
++// Only the six stock layouts seen both with and without rotate_y. That flag
++// is read solely in the 3D orientation branch. Never coalesce samplers, even
++// if two layouts have the same count, or change the generated shader/UBO.
++inline unsigned canonical_flags(unsigned flags, unsigned shape, unsigned textures, bool color, bool alpha,
++		bool collision, bool collision_scale, bool sub_emitter, bool extra_layout) {
++	if (flags != (DISABLE_Z | ROTATE_Y) || !color || collision || collision_scale || sub_emitter || extra_layout ||
++			(textures != SCALE && textures != (SCALE | INFLUENCE))) {
++		return flags;
++	}
++	const bool influence = textures & INFLUENCE;
++	if ((shape == POINT && alpha) || (shape == BOX && (!alpha || influence)) || (shape == SURFACE && alpha && influence)) {
++		return DISABLE_Z;
++	}
++	return flags;
++}
++} // namespace Sts2Turbulence

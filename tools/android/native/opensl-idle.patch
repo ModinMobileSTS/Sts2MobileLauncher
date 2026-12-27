@@ -1,0 +1,319 @@
+--- a/platform/android/audio_driver_opensl.cpp
++++ b/platform/android/audio_driver_opensl.cpp
+@@ -29,7 +29,12 @@
+ /**************************************************************************/
+ 
+ #include "audio_driver_opensl.h"
++#include "core/os/thread.h"
++#include "sts2_opensl_idle.h"
++#include "sts2_power_saving.h"
+ 
++AudioDriverOpenSL *AudioDriverOpenSL::s_ad = nullptr;
++
+ #define MAX_NUMBER_INTERFACES 3
+ #define MAX_NUMBER_OUTPUT_DEVICES 6
+ 
+@@ -37,36 +42,27 @@
+ 
+ void AudioDriverOpenSL::_buffer_callback(
+ 		SLAndroidSimpleBufferQueueItf queueItf) {
+-	bool mix = true;
+-
+-	if (pause) {
+-		mix = false;
+-	} else {
+-		mix = mutex.try_lock();
+-	}
+-
+-	if (mix) {
++	int16_t *ptr = buffers[last_free];
++	last_free = (last_free + 1) % BUFFER_COUNT;
++	if (!pause.load(std::memory_order_relaxed) && mutex.try_lock()) {
++#ifdef DEBUG_ENABLED
++		const bool direct = false; // Keep the debugger's mute and mix probes.
++#else
++		const bool direct = Sts2PowerSaving::textures.load(std::memory_order_relaxed);
++#endif
++		Sts2OpenSL::stereo_output = direct ? ptr : nullptr;
+ 		audio_server_process(buffer_size, mixdown_buffer);
+-	} else {
+-		int32_t *src_buff = mixdown_buffer;
+-		for (unsigned int i = 0; i < buffer_size * 2; i++) {
+-			src_buff[i] = 0;
++		Sts2OpenSL::stereo_output = nullptr;
++		mutex.unlock();
++		if (!direct) {
++			for (unsigned int i = 0; i < buffer_size * 2; i++) {
++				ptr[i] = mixdown_buffer[i] >> 16;
++			}
+ 		}
++	} else {
++		memset(ptr, 0, buffer_size * 2 * sizeof(int16_t));
+ 	}
+ 
+-	if (mix) {
+-		mutex.unlock();
+-	}
+-
+-	const int32_t *src_buff = mixdown_buffer;
+-
+-	int16_t *ptr = (int16_t *)buffers[last_free];
+-	last_free = (last_free + 1) % BUFFER_COUNT;
+-
+-	for (unsigned int i = 0; i < buffer_size * 2; i++) {
+-		ptr[i] = src_buff[i] >> 16;
+-	}
+-
+ 	(*queueItf)->Enqueue(queueItf, ptr, 4 * buffer_size);
+ }
+ 
+@@ -179,6 +175,8 @@
+ 	ERR_FAIL_COND(res != SL_RESULT_SUCCESS);
+ 
+ 	active = true;
++	s_ad = this;
++	Sts2OpenSL::quiet.reset();
+ }
+ 
+ void AudioDriverOpenSL::_record_buffer_callback(SLAndroidSimpleBufferQueueItf queueItf) {
+@@ -266,6 +264,7 @@
+ }
+ 
+ Error AudioDriverOpenSL::input_start() {
++	wake_for_source();
+ 	if (recordItf || recordBufferQueueItf) {
+ 		return ERR_ALREADY_IN_USE;
+ 	}
+@@ -319,6 +318,7 @@
+ }
+ 
+ void AudioDriverOpenSL::finish() {
++	s_ad = nullptr;
+ 	if (recordItf) {
+ 		(*recordItf)->SetRecordState(recordItf, SL_RECORDSTATE_STOPPED);
+ 		recordItf = nullptr;
+@@ -345,7 +345,35 @@
+ 	}
+ }
+ 
++void AudioDriverOpenSL::wake_for_source() {
++	Sts2OpenSL::quiet.reset();
++	// Worker submissions are observed by AudioServer::update. Never call
++	// OpenSL under the mix lock or from the audio callback itself.
++	if (Thread::is_main_thread()) {
++		update_idle(false);
++	}
++}
++
++void AudioDriverOpenSL::update_idle(bool p_idle) {
++	auto *driver = s_ad;
++	if (!driver || driver->idle == p_idle || driver->pause || !driver->playItf || (p_idle && driver->recordItf)) {
++		return;
++	}
++	const SLPlayItf itf = driver->playItf;
++	if ((*itf)->SetPlayState(itf, p_idle ? SL_PLAYSTATE_PAUSED : SL_PLAYSTATE_PLAYING) == SL_RESULT_SUCCESS) {
++		driver->idle = p_idle;
++		static bool first[2] = { true, true };
++		if (first[p_idle]) {
++			first[p_idle] = false;
++			print_line(p_idle ? "OpenSL: idle output paused" : "OpenSL: output resumed");
++		}
++	}
++}
++
+ void AudioDriverOpenSL::set_pause(bool p_pause) {
++	// Focus changes own the device and supersede an idle transition.
++	idle = false;
++	Sts2OpenSL::quiet.reset();
+ 	pause = p_pause;
+ 
+ 	if (active && playItf) {
+--- a/platform/android/audio_driver_opensl.h
++++ b/platform/android/audio_driver_opensl.h
+@@ -44,7 +44,8 @@
+ 		BUFFER_COUNT = 2
+ 	};
+ 
+-	bool pause = false;
++	std::atomic<bool> pause{ false };
++	bool idle = false; // Only changed on the engine main thread.
+ 
+ 	uint32_t buffer_size = 0;
+ 	int16_t *buffers[BUFFER_COUNT] = {};
+@@ -103,6 +104,8 @@
+ 	virtual Error input_stop() override;
+ 
+ 	void set_pause(bool p_pause);
++	static void update_idle(bool p_idle);
++	static void wake_for_source();
+ 
+ 	AudioDriverOpenSL();
+ };
+--- a/servers/audio_server.cpp
++++ b/servers/audio_server.cpp
+@@ -29,6 +29,11 @@
+ /**************************************************************************/
+ 
+ #include "audio_server.h"
++#ifdef ANDROID_ENABLED
++#include "platform/android/audio_driver_opensl.h"
++#include "platform/android/sts2_opensl_idle.h"
++#include "platform/android/sts2_power_saving.h"
++#endif
+ 
+ #include "core/config/project_settings.h"
+ #include "core/debugger/engine_debugger.h"
+@@ -285,6 +290,27 @@
+ 		//master master, send to output
+ 		int cs = master->channels.size();
+ 
++#if defined(ANDROID_ENABLED) && !defined(DEBUG_ENABLED)
++		if (auto *output = Sts2OpenSL::stereo_output) {
++			// The OpenSL driver is always one stereo pair. Other drivers
++			// keep the full-precision S32 path and arbitrary channel count.
++			output += 2 * from_buf;
++			const Bus::Channel &channel = master->channels[0];
++			if (channel.active) {
++				const AudioFrame *input = channel.buffer.ptr() + from;
++				for (int j = 0; j < to_copy; ++j) {
++					output[2 * j] = Sts2OpenSL::to_s16(input[j].left);
++					output[2 * j + 1] = Sts2OpenSL::to_s16(input[j].right);
++				}
++			} else {
++				memset(output, 0, to_copy * 2 * sizeof(int16_t));
++			}
++			todo -= to_copy;
++			to_mix -= to_copy;
++			continue;
++		}
++#endif
++
+ 		// Take away 1 from the stride, as we are manually incrementing by 1 for stereo.
+ 		uintptr_t stride_minus_one = (cs * 2) - 1;
+ 
+@@ -336,6 +362,28 @@
+ }
+ 
+ void AudioServer::_mix_step() {
++#ifdef ANDROID_ENABLED
++	// An empty, inactive graph cannot have a tail. Never elide a callback,
++	// video, live stream or effect (including generators processing silence).
++	if (Sts2OpenSL::stereo_output && Sts2PowerSaving::stock_layers.load(std::memory_order_relaxed)) {
++		bool empty = playback_list.begin() == nullptr && mix_callback_list.begin() == nullptr;
++		if (empty) {
++			for (const Bus *bus : buses) {
++				if (!bus->effects.is_empty() || bus->channels[0].active || bus->channels[0].used || bus->solo ||
++						bus->channels[0].peak_volume.left != AUDIO_MIN_PEAK_DB || bus->channels[0].peak_volume.right != AUDIO_MIN_PEAK_DB) {
++					empty = false;
++					break;
++				}
++			}
++		}
++		Sts2OpenSL::quiet.mixed(empty);
++		if (empty) {
++			mix_frames += buffer_size;
++			to_mix = buffer_size;
++			return;
++		}
++	}
++#endif
+ 	bool solo_mode = false;
+ 
+ 	for (int i = 0; i < buses.size(); i++) {
+@@ -1127,6 +1175,9 @@
+ 	_update_bus_effects(p_bus);
+ 
+ 	unlock();
++#ifdef ANDROID_ENABLED
++	AudioDriverOpenSL::wake_for_source();
++#endif
+ }
+ 
+ void AudioServer::remove_bus_effect(int p_bus, int p_effect) {
+@@ -1270,6 +1321,9 @@
+ 	playback_node->state.store(AudioStreamPlaybackListNode::PLAYING);
+ 
+ 	playback_list.insert(playback_node);
++#ifdef ANDROID_ENABLED
++	AudioDriverOpenSL::wake_for_source();
++#endif
+ }
+ 
+ void AudioServer::stop_playback_stream(Ref<AudioStreamPlayback> p_playback) {
+@@ -1535,6 +1589,12 @@
+ }
+ 
+ void AudioServer::update() {
++#ifdef ANDROID_ENABLED
++	if (Sts2PowerSaving::stock_layers.load(std::memory_order_relaxed)) {
++		AudioDriverOpenSL::update_idle(Sts2OpenSL::quiet.can_pause() &&
++				playback_list.begin() == nullptr && mix_callback_list.begin() == nullptr);
++	}
++#endif
+ #ifdef DEBUG_ENABLED
+ 	if (EngineDebugger::is_profiling(SNAME("servers"))) {
+ 		// Driver time includes server time + effects times
+@@ -1707,6 +1767,9 @@
+ 	ci->callback = p_callback;
+ 	ci->userdata = p_userdata;
+ 	mix_callback_list.insert(ci);
++#ifdef ANDROID_ENABLED
++	AudioDriverOpenSL::wake_for_source();
++#endif
+ }
+ 
+ void AudioServer::remove_mix_callback(AudioCallback p_callback, void *p_userdata) {
+@@ -1791,6 +1854,9 @@
+ #endif
+ 	unlock();
+ 
++#ifdef ANDROID_ENABLED
++	AudioDriverOpenSL::wake_for_source();
++#endif
+ 	// Samples bus sync.
+ }
+ 
+--- /dev/null
++++ b/platform/android/sts2_opensl_idle.h
+@@ -0,0 +1,41 @@
++#pragma once
++
++#include <atomic>
++#include <cstdint>
++
++namespace Sts2OpenSL {
++// The OpenSL queue contains two 1024-frame buffers at 44.1 kHz. Wait for
++// at least a second of wholly empty 512-frame mixer steps AFTER all tails.
++class QuietOutput {
++	static constexpr unsigned QUIET_STEPS = 88;
++	std::atomic<unsigned> empty_steps{ 0 };
++
++public:
++	void reset() { empty_steps.store(0, std::memory_order_relaxed); }
++
++	void mixed(bool empty) {
++		unsigned n = empty_steps.load(std::memory_order_relaxed);
++		if (!empty) {
++			if (n) reset();
++		} else if (n < QUIET_STEPS) {
++			// A source may have just been attached by a different thread.
++			empty_steps.compare_exchange_strong(n, n + 1, std::memory_order_relaxed);
++		}
++	}
++
++	bool can_pause() const { return empty_steps.load(std::memory_order_relaxed) == QUIET_STEPS; }
++};
++
++inline QuietOutput quiet;
++
++// OpenSL always consumes packed stereo S16. Preserve Godot's 20-bit
++// intermediate quantization, including arithmetic rounding of negatives.
++inline int16_t to_s16(float v) {
++	const int32_t scaled = int32_t((v < -1.f ? -1.f : v > 1.f ? 1.f : v) * 1048575.f);
++	return int16_t(scaled >> 5);
++}
++
++// The callback supplies its destination instead of writing a temporary S32
++// block and immediately reading it back. Never shared with another thread.
++inline thread_local int16_t *stereo_output = nullptr;
++} // namespace Sts2OpenSL

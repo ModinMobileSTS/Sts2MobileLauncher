@@ -1,0 +1,162 @@
+--- a/core/core_bind.cpp
++++ b/core/core_bind.cpp
+@@ -2118,6 +2118,7 @@
+ 	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_prepare_2d", "material", "kind", "uses"), &ShaderGLES3::warmup_2d);
+ 	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_stats"), &ShaderGLES3::warmup_stats);
+ 	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_prepare_2d_v3", "input", "kind", "uses", "path", "startup", "expected", "mask"), &Sts2ShaderPreparation::prepare);
++	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_prepare_combat_v1", "anchor", "bar"), &Sts2ShaderPreparation::prepare_combat);
+ 	ClassDB::bind_static_method("Engine", D_METHOD("_sts2_gles_drain_misses", "enable"), &Sts2ShaderPreparation::drain);
+ #endif
+ #endif
+--- a/drivers/gles3/shader_gles3.cpp
++++ b/drivers/gles3/shader_gles3.cpp
+@@ -41,6 +41,9 @@
+ #ifdef ANDROID_ENABLED
+ #include <EGL/egl.h>
+ #include "sts2_shader_learning.h"
++#include "sts2_combat_warmup.h"
++#include "servers/rendering/renderer_canvas_cull.h"
++#include "servers/rendering/rendering_server_globals.h"
+ #include "core/io/resource_loader.h"
+ #include "core/os/os.h"
+ #include "scene/resources/canvas_item_material.h"
+@@ -979,6 +982,55 @@
+ 	return ShaderGLES3::warmup_2d(p_input, p_kind, p_uses);
+ }
+ 
++// These two programs have no standalone resource to feed the disk scan.
++// The scene and Shader.Code were checked by the caller. Verify the compiled
++// anchor and the generated target key independently before any GL work.
++String Sts2ShaderPreparation::prepare_combat(RID p_anchor, bool p_bar) {
++	if (!sts2_gl_ready() || !Sts2CombatWarmup::supported(RasterizerGLES3::is_gles_over_gl(), GLES3::Config::get_singleton()->float_texture_supported)) {
++		return String();
++	}
++	auto *ms = GLES3::MaterialStorage::get_singleton();
++	auto *shader = ms->get_shader(p_anchor);
++	if (!shader || shader->mode != RS::SHADER_CANVAS_ITEM || !shader->data) {
++		return String();
++	}
++	auto plain = [](const GLES3::CanvasShaderData *data, bool doom) {
++		return data->valid && Sts2CombatWarmup::plain_layout(data->blend_mode == GLES3::CanvasShaderData::BLEND_MODE_MIX,
++				data->uses_screen_texture, data->uses_sdf, data->ubo_size, data->ubo_offsets.size(), data->texture_uniforms.size(), doom);
++	};
++	auto *anchor = static_cast<GLES3::CanvasShaderData *>(shader->data);
++	if (p_bar) {
++		if (!plain(anchor, true) || anchor->texture_uniforms[0].name != SNAME("noise_tex") || anchor->texture_uniforms[1].name != SNAME("gradient_tex")) {
++			return String();
++		}
++		constexpr uint64_t mask = CanvasShaderGLES3::DISABLE_LIGHTING | CanvasShaderGLES3::USE_NINEPATCH | CanvasShaderGLES3::STS2_BAR;
++		static_assert(mask == 133);
++		const String path = "res://scenes/combat/health_bar.tscn";
++		const String key = "C:fa7b62523470356194bdf709eb2639ab149a07cc";
++		Sts2ShaderPreparation scope(path, true, key, mask);
++		GLint previous = 0;
++		glGetIntegerv(GL_CURRENT_PROGRAM, &previous);
++		String result = ms->shaders.canvas_shader.warmup_version(RasterizerCanvasGLES3::get_singleton()->data.canvas_shader_default_version, mask);
++		if (previous && glIsProgram(previous)) {
++			glUseProgram(previous);
++		}
++		return result;
++	}
++	// Existing flag checks the preprocessed source and all four std140 offsets.
++	if (!anchor->valid || !anchor->sts2_card_ripple || anchor->uses_screen_texture || anchor->uses_sdf || !RSG::canvas) {
++		return String();
++	}
++	const RID portrait = RSG::canvas->sts2_portrait_shader();
++	auto *target = ms->get_shader(portrait);
++	if (!target || target->mode != RS::SHADER_CANVAS_ITEM || !target->data) {
++		return String();
++	}
++	if (!plain(static_cast<GLES3::CanvasShaderData *>(target->data), false)) {
++		return String();
++	}
++	return prepare(portrait, 1, 0, "res://scenes/cards/card.tscn", true, "C:3acc4a1b9285b7814f24c615f12dc979c2bc5c9a", 1);
++}
++
+ // These are usage bits, not a GLSL specialization. A shared shader can be
+ // drawn several ways, each requiring a separate program in the same file.
+ enum Sts2DrawUse {
+--- /dev/null
++++ b/drivers/gles3/sts2_combat_warmup.h
+@@ -0,0 +1,18 @@
++#pragma once
++
++#include "platform/android/sts2_power_saving.h"
++
++namespace Sts2CombatWarmup {
++// The recorded GLES commands have DISABLE_LIGHTING and no USE_RGBA_SHADOWS.
++// A different base mask is not permission to extrapolate another program.
++inline bool supported(bool gles_over_gl, bool float_textures) {
++	return !gles_over_gl && float_textures && Sts2PowerSaving::textures.load(std::memory_order_relaxed) &&
++			Sts2PowerSaving::stock_layers.load(std::memory_order_relaxed);
++}
++
++// DoomForeground is the bar host marker (two samplers), not the mask.
++// The renderer-owned RGB10 portrait has no material uniforms at all.
++inline bool plain_layout(bool mix, bool screen, bool sdf, uint32_t bytes, int offsets, int samplers, bool doom) {
++	return mix && !screen && !sdf && bytes == 0 && offsets == 0 && samplers == (doom ? 2 : 0);
++}
++} // namespace Sts2CombatWarmup
+--- a/drivers/gles3/sts2_shader_learning.h
++++ b/drivers/gles3/sts2_shader_learning.h
+@@ -16,6 +16,7 @@
+ 	~Sts2ShaderPreparation() { current = previous; }
+ 
+ 	static String prepare(const Variant &p_input, int p_kind, int p_uses, const String &p_path, bool p_startup, const String &p_expected, int64_t p_mask);
++	static String prepare_combat(RID p_anchor, bool p_bar);
+ 	static PackedStringArray drain(bool p_enable);
+ };
+ 
+--- a/servers/rendering/renderer_canvas_cull.cpp
++++ b/servers/rendering/renderer_canvas_cull.cpp
+@@ -203,6 +203,21 @@
+ 				item->update_when_visible || item->skeleton.is_valid() || item->canvas_group_owner };
+ }
+ 
++RID RendererCanvasCull::sts2_portrait_shader() {
++	if (sts2_card_shader.is_null()) {
++		RendererMaterialStorage *storage = RSG::material_storage;
++		sts2_card_shader = storage->shader_allocate();
++		storage->shader_initialize(sts2_card_shader, false);
++		storage->shader_set_code(sts2_card_shader, String("shader_type canvas_item;\nrender_mode unshaded;\n") + Sts2CardDirect::rgb10_fragment);
++		sts2_card_owner.material = storage->material_allocate();
++		storage->material_initialize(sts2_card_owner.material);
++		storage->material_set_shader(sts2_card_owner.material, sts2_card_shader);
++		Sts2Minify::portrait_owner = &sts2_card_owner;
++		Sts2Minify::portrait_material = sts2_card_owner.material.get_id();
++	}
++	return sts2_card_shader;
++}
++
+ bool RendererCanvasCull::_sts2_draw_card_portrait(Item *p_group, RendererCanvasRender::Item *p_first, const Color &p_modulate) {
+ 	const int count = p_group->child_items.size();
+ 	if (!count || p_group->child_items[0] != p_first || p_group->custom_rect) {
+@@ -244,15 +259,7 @@
+ 			}
+ 		}
+ 		if (sts2_card_shader.is_null()) {
+-			RendererMaterialStorage *storage = RSG::material_storage;
+-			sts2_card_shader = storage->shader_allocate();
+-			storage->shader_initialize(sts2_card_shader, false);
+-			storage->shader_set_code(sts2_card_shader, String("shader_type canvas_item;\nrender_mode unshaded;\n") + Sts2CardDirect::rgb10_fragment);
+-			sts2_card_owner.material = storage->material_allocate();
+-			storage->material_initialize(sts2_card_owner.material);
+-			storage->material_set_shader(sts2_card_owner.material, sts2_card_shader);
+-			Sts2Minify::portrait_owner = &sts2_card_owner;
+-			Sts2Minify::portrait_material = sts2_card_owner.material.get_id();
++			sts2_portrait_shader();
+ 		}
+ 		// Only the transient owner for this draw. _cull_canvas_item resolves it
+ 		// anew before every draw, even on a pooled card or in another viewport.
+--- a/servers/rendering/renderer_canvas_cull.h
++++ b/servers/rendering/renderer_canvas_cull.h
+@@ -230,6 +230,9 @@
+ #endif
+ 
+ public:
++#ifdef ANDROID_ENABLED
++	RID sts2_portrait_shader();
++#endif
+ 	void render_canvas(RID p_render_target, Canvas *p_canvas, const Transform2D &p_transform, RendererCanvasRender::Light *p_lights, RendererCanvasRender::Light *p_directional_lights, const Rect2 &p_clip_rect, RS::CanvasItemTextureFilter p_default_filter, RS::CanvasItemTextureRepeat p_default_repeat, bool p_snap_2d_transforms_to_pixel, bool p_snap_2d_vertices_to_pixel, uint32_t p_canvas_cull_mask, RenderingMethod::RenderInfo *r_render_info = nullptr);
+ 
+ 	bool was_sdf_used();

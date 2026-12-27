@@ -353,7 +353,7 @@ tools/debug/benchmark-gameplay.sh PROFILE_ID 180 silent
 
 `game.power` 记录采集前后的供电状态。提供 trace processor 且两端都在放电、没有外接供电、采样电量没有回升并且窗口内功率采样连续时，`device_battery_w` 为 Perfetto 电池功率的时间加权均值（瓦），包含屏幕和系统，不是应用独占功耗。保持亮度与温度相近，短窗口不宜推断续航。`swap_mean_mib` / `swap_peak_mib` 是进程换出量，不是压缩后占用；同时阅读 RSS。探针不在出牌时遍历 Mono 堆。
 
-开启「省电模式(实验)」并重启后，`Spine atlas: first reduced page` 记录首张已实际缩小的图集页尺寸。配套 OpenGL ES 引擎另记 `Spine GLES: first 120 active passes`：`slots` 为走合批路径的可见部件数，`merged` 为合入前一个批次的部件数，`transparent` 为省略的透明绘制。统计从进程首次命中开始，120 次有效画布提交不等于 120 帧，也不限定战斗。两行仅用于确认路径命中，不是耗电量或帧率测试结果。
+开启「功耗优化」并重启后，`Spine atlas: first reduced page` 记录首张已实际缩小的图集页尺寸。配套 OpenGL ES 引擎另记 `Spine GLES: first 120 active passes`：`slots` 为走合批路径的可见部件数，`merged` 为合入前一个批次的部件数，`transparent` 为省略的透明绘制。统计从进程首次命中开始，120 次有效画布提交不等于 120 帧，也不限定战斗。两行仅用于确认路径命中，不是耗电量或帧率测试结果。
 
 `Spine GLES cache` 还会分别报告颜色与 UV、索引复用所省的上传字节。`Canvas GLES` 的 `hits` 表示整批实例复用，`partial` 表示只上传变化的范围，`replay` 为重放的静态指令列表数，`saved_bytes` 为省下的上传字节数与请求量。`Spine GPU skinning: first weighted attachment` 记录首个符合 GPU 蒙皮条件的网格规模，不代表所有角色都走该路径。以上均不是设备功耗读数。
 

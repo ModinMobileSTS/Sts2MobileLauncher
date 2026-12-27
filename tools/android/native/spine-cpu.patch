@@ -1,0 +1,448 @@
+--- a/spine_godot/spine-cpp/include/spine/Bone.h
++++ b/spine_godot/spine-cpp/include/spine/Bone.h
+@@ -279,6 +279,8 @@
+ 		float _c, _d, _worldY;
+ 		bool _sorted;
+ 		bool _active;
++		bool _sts2Valid = false;
++		float _sts2Rx, _sts2Ry, _sts2CosX, _sts2CosY, _sts2SinX, _sts2SinY;
+         Inherit _inherit;
+ 	};
+ }
+--- a/spine_godot/spine-cpp/include/spine/Skeleton.h
++++ b/spine_godot/spine-cpp/include/spine/Skeleton.h
+@@ -134,6 +134,20 @@
+         /// Runtimes Guide.
+ 		void updateWorldTransform(Physics physics);
+ 
++		// Only the checked sprite update opts in. Other users of this skeleton,
++		// including other callbacks on this thread, keep the original path.
++		void updatePrivateWorldTransform(Physics physics) {
++			_sts2LocalAngles = true;
++			updateWorldTransform(physics);
++			_sts2LocalAngles = false;
++		}
++
++		bool consumeSkinChange() {
++			const bool changed = _sts2SkinChanged;
++			_sts2SkinChanged = false;
++			return changed;
++		}
++
+ 		void updateWorldTransform(Physics physics, Bone *parent);
+ 
+ 		/// Sets the bones, constraints, and slots to their setup pose values.
+@@ -259,6 +273,9 @@
+         Vector<PhysicsConstraint *> _physicsConstraints;
+ 		Vector<Updatable *> _updateCache;
+ 		Skin *_skin;
++		friend class Bone;
++		bool _sts2SkinChanged = true;
++		bool _sts2LocalAngles = false;
+ 		Color _color;
+ 		float _scaleX, _scaleY;
+ 		float _x, _y;
+--- a/spine_godot/spine-cpp/src/spine/Bone.cpp
++++ b/spine_godot/spine-cpp/src/spine/Bone.cpp
+@@ -123,10 +123,29 @@
+ 		case Inherit_Normal: {
+ 			float rx = (rotation + shearX) * MathUtil::Deg_Rad;
+ 			float ry = (rotation + 90 + shearY) * MathUtil::Deg_Rad;
+-			float la = MathUtil::cos(rx) * scaleX;
+-			float lb = MathUtil::cos(ry) * scaleY;
+-			float lc = MathUtil::sin(rx) * scaleX;
+-			float ld = MathUtil::sin(ry) * scaleY;
++			// Cache only the exact inputs to MathUtil (including signed zero).
++			// Constraints may pass applied angles different from _rotation.
++			float la, lb, lc, ld;
++			if (_skeleton._sts2LocalAngles) {
++				if (!_sts2Valid || memcmp(&_sts2Rx, &rx, sizeof(rx)) || memcmp(&_sts2Ry, &ry, sizeof(ry))) {
++					_sts2Rx = rx;
++					_sts2Ry = ry;
++					_sts2CosX = MathUtil::cos(rx);
++					_sts2CosY = MathUtil::cos(ry);
++					_sts2SinX = MathUtil::sin(rx);
++					_sts2SinY = MathUtil::sin(ry);
++					_sts2Valid = true;
++				}
++				la = _sts2CosX * scaleX;
++				lb = _sts2CosY * scaleY;
++				lc = _sts2SinX * scaleX;
++				ld = _sts2SinY * scaleY;
++			} else {
++				la = MathUtil::cos(rx) * scaleX;
++				lb = MathUtil::cos(ry) * scaleY;
++				lc = MathUtil::sin(rx) * scaleX;
++				ld = MathUtil::sin(ry) * scaleY;
++			}
+ 			_a = pa * la + pb * lc;
+ 			_b = pa * lb + pb * ld;
+ 			_c = pc * la + pd * lc;
+--- a/spine_godot/spine-cpp/src/spine/Skeleton.cpp
++++ b/spine_godot/spine-cpp/src/spine/Skeleton.cpp
+@@ -354,6 +354,7 @@
+ 	}
+ 
+ 	_skin = newSkin;
++	_sts2SkinChanged = true;
+ 	updateCache();
+ }
+ 
+--- /dev/null
++++ b/spine_godot/spine-cpu.h
+@@ -0,0 +1,52 @@
++#pragma once
++
++#include <spine/spine.h>
++#include <cstring>
++#include <cstdint>
++
++namespace Sts2SpineCpu {
++// These views belong to the mesh's own private PackedArrays, not to borrowed
++// Spine attachments. Invalidate before ANY writable access (including COW),
++// and rebind to the new buffers only after the last such access. No snapshot
++// allocation or per-slot GDExtension access on a static pose.
++struct PoseView {
++	const void *xy = nullptr;
++	const void *uv = nullptr;
++	const int32_t *triangles = nullptr;
++	float rgba[4];
++
++	void bind(const void *positions, const void *coords, const int32_t *indices, const spine::Color &color) {
++		xy = positions;
++		uv = coords;
++		triangles = indices;
++		rgba[0] = color.r;
++		rgba[1] = color.g;
++		rgba[2] = color.b;
++		rgba[3] = color.a;
++	}
++
++	bool matches(const float *positions, const float *coords, size_t bytes, const unsigned short *indices,
++			size_t count, const spine::Color &color) const {
++		const float tint[] = { color.r, color.g, color.b, color.a };
++		if (!xy || std::memcmp(xy, positions, bytes) || std::memcmp(rgba, tint, sizeof(rgba)) ||
++				std::memcmp(uv, coords, bytes)) return false;
++		for (size_t i = 0; i < count; ++i) if (triangles[i] != indices[i]) return false;
++		return true;
++	}
++};
++
++inline bool ordinary(spine::Slot &slot) {
++	auto *attachment = slot.getAttachment();
++	if (!attachment) return true;
++	if (slot.getData().getBlendMode() != spine::BlendMode_Normal || slot.getDeform().size() || slot.hasDarkColor()) return false;
++	if (attachment->getRTTI().isExactly(spine::RegionAttachment::rtti)) {
++		auto *region = static_cast<spine::RegionAttachment *>(attachment);
++		return !region->getSequence() && region->getRegion() && region->getUVs().size() == 8;
++	}
++	if (!attachment->getRTTI().isExactly(spine::MeshAttachment::rtti)) return false;
++	auto *mesh = static_cast<spine::MeshAttachment *>(attachment);
++	return !mesh->getSequence() && mesh->getRegion() && mesh->getWorldVerticesLength() &&
++			(mesh->getWorldVerticesLength() % 2 == 0) && mesh->getUVs().size() == mesh->getWorldVerticesLength() &&
++			mesh->getTriangles().size() && mesh->getTriangles().size() % 3 == 0;
++}
++} // namespace Sts2SpineCpu
+--- a/spine_godot/SpineSprite.h
++++ b/spine_godot/SpineSprite.h
+@@ -38,6 +38,7 @@
+ #include <godot_cpp/classes/rendering_server.hpp>
+ #include <godot_cpp/classes/canvas_item_material.hpp>
+ #include "spine-skinning.h"
++#include "spine-cpu.h"
+ #else
+ #include "scene/2d/node_2d.h"
+ #endif
+@@ -77,6 +78,10 @@
+ 	bool attributes_changed = true;
+ 	bool idle_empty = false;
+ 	bool standard_material = false;
++	bool retained = false;
++	bool static_pose = false;
++	int64_t drawn_gpu_material = 0;
++	Sts2SpineCpu::PoseView cpu_view;
+ 	RID drawn_mesh;
+ 	RID drawn_texture;
+ 	Color drawn_tint;
+@@ -204,7 +209,10 @@
+ 	void generate_meshes_for_slots(Ref<SpineSkeleton> skeleton_ref);
+ 	void remove_meshes();
+ 	void sort_slot_nodes();
+-	void update_meshes(Ref<SpineSkeleton> skeleton_ref);
++	PackedInt64Array slot_ids;
++	bool private_order = false;
++	bool private_pose();
++	void update_meshes(Ref<SpineSkeleton> skeleton_ref, bool ordinary);
+ 	void set_modified_bones() { modified_bones = true; }
+ 	void draw();
+ 	void draw_bone(spine::Bone *bone, const Color &color);
+--- a/spine_godot/SpineSprite.cpp
++++ b/spine_godot/SpineSprite.cpp
+@@ -102,6 +102,9 @@
+ 	int sprite_count;
+ 	spine::Vector<unsigned short> quad_indices;
+ 	const StringName draw_signal{ "draw" };
++	const StringName canvas_type{ "CanvasItem" };
++	const StringName slot_check{ "_sts2_spine_slots_v1" };
++	bool batch_available = false;
+ 	spine::Vector<float> scratch_vertices;
+ #ifdef SPINE_GODOT_EXTENSION
+ 	PackedVector2Array scratch_points;
+@@ -218,6 +221,7 @@
+ 			return;
+ 		}
+ 	}
++	retained = false;
+ 	drawn_mesh = RID();
+ 	queue_redraw();
+ }
+@@ -248,11 +252,16 @@
+ 			break;
+ 		case NOTIFICATION_VISIBILITY_CHANGED:
+ 		case NOTIFICATION_EXIT_TREE:
++			retained = false;
++			cpu_view.xy = nullptr;
+ 			drawn_mesh = RID();
+ 			idle_empty = false;
+ 			break;
+ 		case NOTIFICATION_DRAW: {
+ 			clear_triangles(this);
++			retained = false;
++			cpu_view.xy = nullptr;
++			drawn_gpu_material = 0;
+ 			drawn_mesh = RID();
+ 			const bool reuse = Sts2Skinning::shader.is_valid() && private_slot();
+ 			idle_empty = !renderer_object && reuse;
+@@ -267,7 +276,11 @@
+ 			if (reuse && standard_material && !get_use_parent_material()) {
+ 				drawn_texture = renderer_object->canvas_texture->get_rid();
+ 				drawn_mesh = gpu_slot.active ? gpu_slot.binding->mesh->get_rid() : mesh;
+-				if (gpu_slot.active) drawn_tint = gpu_slot.binding->tint;
++				if (gpu_slot.active) {
++					drawn_tint = gpu_slot.binding->tint;
++					if (SpineSpriteStatics::instance().batch_available) drawn_gpu_material = gpu_slot.binding->material->get_instance_id();
++				}
++				retained = drawn_mesh.is_valid();
+ 			}
+ 			break;
+ 		}
+@@ -476,7 +489,13 @@
+ }
+ 
+ void SpineSprite::_bind_methods() {
+-	ClassDB::bind_static_method("SpineSprite", D_METHOD("_sts2_enable_gpu_skinning"), &Sts2Skinning::enable);
++	ClassDB::bind_static_method("SpineSprite", D_METHOD("_sts2_enable_gpu_skinning"), +[]() {
++		Sts2Skinning::enable();
++		if (Sts2Skinning::shader.is_valid()) {
++			auto &statics = SpineSpriteStatics::instance();
++			statics.batch_available = ClassDB::class_has_method(statics.canvas_type, statics.slot_check);
++		}
++	});
+ 	ClassDB::bind_method(D_METHOD("set_skeleton_data_res", "skeleton_data_res"), &SpineSprite::set_skeleton_data_res);
+ 	ClassDB::bind_method(D_METHOD("get_skeleton_data_res"), &SpineSprite::get_skeleton_data_res);
+ 	ClassDB::bind_method(D_METHOD("get_skeleton"), &SpineSprite::get_skeleton);
+@@ -679,6 +698,8 @@
+ 	}
+ 	mesh_instances.clear();
+ 	slot_nodes.clear();
++	slot_ids.clear();
++	private_order = false;
+ }
+ 
+ void SpineSprite::sort_slot_nodes() {
+@@ -885,6 +906,33 @@
+ 	return false;
+ }
+ 
++// Check after animation callbacks and immediately before the world pass.
++// The engine rejects world-transform observers, so no script can run between
++// this proof and mesh consumption. The child list is never trusted by size.
++bool SpineSprite::private_pose() {
++	auto &statics = SpineSpriteStatics::instance();
++	if (!statics.batch_available || !Sts2Skinning::shader.is_valid() || normal_material.is_valid() ||
++			additive_material.is_valid() || screen_material.is_valid() || multiply_material.is_valid()) return false;
++	auto *pose = skeleton->get_spine_object();
++	const int n = mesh_instances.size();
++	if (pose->consumeSkinChange() || !n || pose->getDrawOrder().size() != size_t(n) ||
++			pose->getSlots().size() != size_t(n) || slot_nodes.size() != size_t(n)) return false;
++	const bool first = slot_ids.is_empty();
++	if (first && slot_ids.resize(int64_t(n) * 2) != OK) return false;
++	auto *ids = slot_ids.ptrw();
++	if (first) {
++		for (int i = 0; i < n; ++i) ids[i * 2] = mesh_instances[i]->get_instance_id();
++	}
++	for (int i = 0; i < n; ++i) {
++		auto *child = mesh_instances[i];
++		if ((!child->idle_empty && !child->retained) || !Sts2SpineCpu::ordinary(*pose->getDrawOrder()[i])) return false;
++		ids[i * 2 + 1] = child->drawn_gpu_material;
++	}
++	// Do not dispatch this proof through a possibly scripted sprite.
++	return ClassDB::class_call_static(statics.canvas_type, statics.slot_check, this, slot_ids,
++			statics.default_materials[spine::BlendMode_Normal], Sts2Skinning::shader);
++}
++
+ void SpineSprite::update_skeleton(float delta) {
+ 	if (!skeleton_data_res.is_valid() ||
+ 		!skeleton_data_res->is_skeleton_data_loaded() ||
+@@ -901,12 +949,21 @@
+ 	animation_state->apply(skeleton);
+ 	emit_signal(SNAME("before_world_transforms_change"), this);
+ 	skeleton->update(delta * time_scale);
+-	skeleton->update_world_transform(SpineConstant::Physics_Update);
++	bool ordinary = private_pose();
++	if (ordinary) skeleton->get_spine_object()->updatePrivateWorldTransform(spine::Physics_Update);
++	else skeleton->update_world_transform(SpineConstant::Physics_Update);
+ 	modified_bones = false;
+ 	emit_signal(SNAME("world_transforms_changed"), this);
+-	if (modified_bones) skeleton->update_world_transform(SpineConstant::Physics_Update);
+-	sort_slot_nodes();
+-	update_meshes(skeleton);
++	if (modified_bones) {
++		ordinary = false;
++		skeleton->update_world_transform(SpineConstant::Physics_Update);
++	}
++	if (!ordinary) sort_slot_nodes();
++	else if (!private_order) {
++		for (size_t i = 0; i < slot_nodes.size(); ++i) slot_nodes[i].setSize(0, nullptr);
++	}
++	private_order = ordinary;
++	update_meshes(skeleton, ordinary);
+ #if VERSION_MAJOR > 3
+ 	queue_redraw();
+ #else
+@@ -914,7 +971,7 @@
+ #endif
+ }
+ 
+-void SpineSprite::update_meshes(Ref<SpineSkeleton> skeleton_ref) {
++void SpineSprite::update_meshes(Ref<SpineSkeleton> skeleton_ref, bool ordinary) {
+ 	auto &statics = SpineSpriteStatics::instance();
+ 	const bool reuse = Sts2Skinning::shader.is_valid();
+ 	spine::Skeleton *skeleton = skeleton_ref->get_spine_object();
+@@ -922,6 +979,9 @@
+ 		spine::Slot *slot = skeleton->getDrawOrder()[i];
+ 		spine::Attachment *attachment = slot->getAttachment();
+ 		SpineMesh2D *mesh_instance = mesh_instances[i];
++		auto *previous_page = mesh_instance->renderer_object;
++		const bool gpu_before = mesh_instance->gpu_slot.active;
++		mesh_instance->static_pose = false;
+ 		mesh_instance->renderer_object = nullptr;
+ 		mesh_instance->gpu_slot.active = false;
+ 
+@@ -983,25 +1043,27 @@
+ 					} else {
+ 						return false;
+ 					}
+-					return child->get_index() - mesh_instance->get_index() == j - i && child->is_visible() && !child->get_use_parent_material();
++					return ordinary || (child->get_index() - mesh_instance->get_index() == j - i && child->is_visible() && !child->get_use_parent_material());
+ 				}
+ 				return false;
+ 			};
+ 
++			const bool same_gpu = ordinary && gpu_before && mesh_instance->gpu_slot.attachment_id == mesh->getId();
+ 			// Preserve slot order, events, deformation, attachment-specific overrides
+ 			// and clipping. Route only simple weighted geometry before CPU skinning.
+ 			if (Sts2Skinning::shader.is_valid() && mesh->getBones().size() && !mesh->getSequence() &&
+ 				!slot->getDeform().size() && !skeleton_clipper->isClipping() && normal_material.is_null() &&
+ 				slot->getData().getBlendMode() == spine::BlendMode_Normal && !slot_nodes[slot->getData().getIndex()].size() &&
+-				mesh_instance->gpu_slot.worthwhile(*mesh, adjacent) && !mesh_instance->get_use_parent_material() &&
+-				mesh_instance->private_slot() && mesh_instance->gpu_slot.prepare(*mesh, *skeleton)) {
++				mesh_instance->gpu_slot.worthwhile(*mesh, adjacent) &&
++				(ordinary || (!mesh_instance->get_use_parent_material() && mesh_instance->private_slot())) &&
++				mesh_instance->gpu_slot.prepare(*mesh, *skeleton)) {
+ 				auto &skin = *mesh_instance->gpu_slot.binding;
+ 				const auto &color = mesh->getColor();
+ 				skin.tint = Color(tint.r * color.r, tint.g * color.g, tint.b * color.b, tint.a * color.a);
+ 				mesh_instance->activate((SpineRendererObject *) ((spine::AtlasRegion *) mesh->getRegion())->page->texture);
+-				mesh_instance->set_light_mask(get_light_mask());
++				if (!ordinary) mesh_instance->set_light_mask(get_light_mask());
+ 				mesh_instance->standard_material = true;
+-				mesh_instance->set_material(skin.material);
++				if (!same_gpu) mesh_instance->set_material(skin.material);
+ 				skeleton_clipper->clipEnd(*slot);
+ 				continue;
+ 			}
+@@ -1038,30 +1100,44 @@
+ 		}
+ 
+ 		if (indices->size() > 0) {
+-			mesh_instance->set_light_mask(get_light_mask());
++			if (!ordinary) mesh_instance->set_light_mask(get_light_mask());
+ 			static_assert(sizeof(Vector2) == 2 * sizeof(float));
+ 			const int num_vertices = (int) (vertices->size() / 2);
+ 			const size_t bytes = num_vertices * sizeof(Vector2);
++			auto &view = mesh_instance->cpu_view;
++			if (ordinary && !gpu_before && previous_page == renderer_object && mesh_instance->retained &&
++					!mesh_instance->indices_changed && !mesh_instance->attributes_changed &&
++					mesh_instance->num_vertices == num_vertices && mesh_instance->num_indices == int(indices->size()) &&
++					view.matches(vertices->buffer(), uvs->buffer(), bytes, indices->buffer(), indices->size(), tint)) {
++				mesh_instance->renderer_object = renderer_object;
++				mesh_instance->static_pose = true;
++				continue;
++			}
++			view.xy = nullptr;
+ 			const bool resized = mesh_instance->vertices.size() != num_vertices;
+ 			if (resized) {
+ 				mesh_instance->vertices.resize(num_vertices);
+ 				mesh_instance->uvs.resize(num_vertices);
+ 				mesh_instance->colors.resize(num_vertices);
+ 			}
+-			memcpy(mesh_instance->vertices.ptrw(), vertices->buffer(), bytes);
++			auto *positions = mesh_instance->vertices.ptrw();
++			memcpy(positions, vertices->buffer(), bytes);
+ 			// Compare live data, not attachment IDs: clipping and sequences can
+ 			// change UVs at equal size. Dirty survives multiple poses before draw.
+ 			const Color color(tint.r, tint.g, tint.b, tint.a);
+-			if (!reuse || resized || mesh_instance->colors.ptr()[0] != color ||
+-					memcmp(mesh_instance->uvs.ptr(), uvs->buffer(), bytes) != 0) {
+-				memcpy(mesh_instance->uvs.ptrw(), uvs->buffer(), bytes);
++			const Vector2 *coords = reuse && !resized && mesh_instance->colors.ptr()[0] == color ? mesh_instance->uvs.ptr() : nullptr;
++			if (!coords || memcmp(coords, uvs->buffer(), bytes) != 0) {
++				auto *dest = mesh_instance->uvs.ptrw();
++				memcpy(dest, uvs->buffer(), bytes);
++				coords = dest;
+ 				std::fill_n(mesh_instance->colors.ptrw(), num_vertices, color);
+ 				mesh_instance->attributes_changed = true;
+ 			}
+ 
++			const int32_t *old_indices = nullptr;
+ 			auto indices_changed = false;
+ 			if (mesh_instance->indices.size() == indices->size()) {
+-				auto old_indices = mesh_instance->indices.ptr();
++				old_indices = mesh_instance->indices.ptr();
+ 				auto new_indices = indices->buffer();
+ 				for (int j = 0; j < (int) indices->size(); j++) {
+ 					if (old_indices[j] != new_indices[j]) {
+@@ -1075,11 +1151,19 @@
+ 
+ 			if (indices_changed) {
+ 				mesh_instance->indices.resize((int) indices->size());
+-				std::copy_n(indices->buffer(), indices->size(), mesh_instance->indices.ptrw());
++				auto *dest = mesh_instance->indices.ptrw();
++				std::copy_n(indices->buffer(), indices->size(), dest);
++				old_indices = dest;
+ 				mesh_instance->indices_changed = true;
+ 			}
+ 
+ 			mesh_instance->activate(renderer_object);
++			if (ordinary) {
++				view.bind(positions, coords, old_indices, tint);
++				mesh_instance->standard_material = true;
++				if (gpu_before) mesh_instance->set_material(statics.default_materials[spine::BlendMode_Normal]);
++				continue;
++			}
+ 
+ 			spine::BlendMode blend_mode = slot->getData().getBlendMode();
+ 			Ref<Material> custom_material;
+@@ -1136,7 +1220,10 @@
+ 	// Also cover early exits (hidden bone, empty slot, fully clipped mesh)
+ 	// and manual poses applied after the child's internal-process callback.
+ 	if (reuse) {
+-		for (int i = 0, n = (int)mesh_instances.size(); i < n; ++i) mesh_instances[i]->refresh_draw();
++		for (int i = 0, n = (int)mesh_instances.size(); i < n; ++i) {
++			auto *child = mesh_instances[i];
++			if (!child->static_pose && !(ordinary && child->idle_empty)) child->refresh_draw();
++		}
+ 	}
+ }
+ 

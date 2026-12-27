@@ -1,0 +1,360 @@
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -447,6 +447,11 @@
+ 			!p_light_list && !p_directional_light_list && !p_snap_2d_vertices_to_pixel && !target->is_transparent &&
+ 			!target->hdr && !target->direct_to_screen && !target->overridden.is_overridden && target->view_count == 1 &&
+ 			target->msaa == RS::VIEWPORT_MSAA_DISABLED && !target->render_region.has_area();
++	// plain_canvas includes the texture opt-in and no lights; fx_window
++	// additionally requires stock_layers and the ordinary main viewport.
++	state.allow_multitex = Sts2MultiTex::enabled(state.plain_canvas, state.fx_window,
++			data.sts2_multitex && !target->sts2_window_exposed && p_canvas_transform[0].x > 0 && p_canvas_transform[1].y > 0 &&
++					!p_canvas_transform[0].y && !p_canvas_transform[1].x, GLES3::Config::get_singleton()->max_texture_image_units);
+ 	const bool direct_clips = state.clip_alpha && !p_light_list && !p_directional_light_list &&
+ 			p_modulate == Color(1, 1, 1, 1) && !target->direct_to_screen && !target->is_transparent &&
+ 			!target->hdr && !target->overridden.is_overridden && target->view_count == 1;
+@@ -527,6 +532,9 @@
+ 
+ 		Item *direct_fill = nullptr;
+ #ifdef ANDROID_ENABLED
++		if (backbuffer_copy || backbuffer_gen_mipmaps) {
++			state.allow_multitex = false;
++		}
+ 		// Keep the first child as a ticket until recording the fused clip.
+ 		if (ci->canvas_group_owner && direct_clips && !canvas_group_owner && !backbuffer_copy &&
+ 				!material_screen_texture_cached && (ci->next == ci->canvas_group_owner ?
+@@ -803,6 +811,24 @@
+ 		}
+ 	}
+ 
++#ifdef ANDROID_ENABLED
++	if (state.allow_multitex && !p_to_backbuffer && !p_backbuffer_has_mipmaps && !r_sdf_used && index > 1 && state.current_batch_index) {
++		Sts2MultiTex::plan(&state.canvas_instance_batches[0], state.current_batch_index + 1, state.instance_data_array,
++				state.current_instance_buffer_index, state.last_item_index, index, [](const Batch &b) {
++			const auto *t = b.direct_texture;
++			return b.command_type == Item::Command::TYPE_RECT && !b.clip_child && !b.card_ripple && !b.sts2_minify && !b.flags &&
++					b.specialization == (CanvasShaderGLES3::DISABLE_LIGHTING | CanvasShaderGLES3::STS2_PLAIN_RECT) &&
++					b.material.is_null() && !b.material_data && b.blend_mode == GLES3::CanvasShaderData::BLEND_MODE_MIX &&
++					b.repeat == RS::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED &&
++					(b.filter == RS::CANVAS_ITEM_TEXTURE_FILTER_LINEAR || b.filter == RS::CANVAS_ITEM_TEXTURE_FILTER_NEAREST) &&
++					t && t->sts2_plain_image && t->active && t->tex_id && t->target == GL_TEXTURE_2D && !t->redraw_if_visible &&
++					!t->is_proxy && !t->is_from_native_handle && !t->render_target && !t->is_render_target && t->proxies.is_empty() &&
++					t->canvas_texture && t->canvas_texture->diffuse == b.tex && t->canvas_texture->normal_map.is_null() &&
++					t->canvas_texture->specular.is_null() && t->canvas_texture->texture_filter == RS::CANVAS_ITEM_TEXTURE_FILTER_DEFAULT &&
++					t->canvas_texture->texture_repeat == RS::CANVAS_ITEM_TEXTURE_REPEAT_DEFAULT;
++		});
++	}
++#endif
+ 	// A full buffer has already been uploaded by _add_to_batch(). Even with
+ 	// no tail, submit those batches and discard empty recording state.
+ 	if (index > 0) {
+@@ -891,9 +917,17 @@
+ 			continue;
+ 		}
+ 
+-		const Batch &batch = state.canvas_instance_batches[i];
++		Batch &batch = state.canvas_instance_batches[i];
+ #ifdef ANDROID_ENABLED
+ 		const auto *cut = sweep.take(i);
++		if (batch.sts2_multi.extra) {
++			// A cut on ANY member still draws or skips its original batch.
++			if (cut || sweep.pending_through(i + batch.sts2_multi.extra) || !data.sts2_multitex) {
++				batch.sts2_multi.extra = 0;
++			} else {
++				batch.specialization |= CanvasShaderGLES3::STS2_MULTITEX;
++			}
++		}
+ 		if (cut && cut->hidden()) {
+ 			static unsigned skipped = 0;
+ 			if (skipped < 120 && ++skipped == 120) print_line("Canvas GLES: 120 opaque-covered rectangles");
+@@ -919,7 +953,7 @@
+ 
+ 		GLES3::CanvasMaterialData *material_data = batch.material_data;
+ 		const CanvasShaderGLES3::ShaderVariant variant = CanvasShaderGLES3::MODE_DEFAULT;
+-		const uint64_t specialization = batch.specialization | base_specialization;
++		uint64_t specialization = batch.specialization | base_specialization;
+ 		RID shader_version = data.canvas_shader_default_version;
+ 
+ 		if (material_data && material_data->shader_data->version.is_valid() && material_data->shader_data->valid) {
+@@ -952,7 +986,18 @@
+ 
+ 		const bool shader_changed = !last_batch || shader_version != last_shader_version || batch.specialization != last_batch->specialization;
+ 		if (shader_changed) {
+-			if (!material_storage->shaders.canvas_shader.version_bind_shader(shader_version, variant, specialization)) {
++			bool bound = material_storage->shaders.canvas_shader.version_bind_shader(shader_version, variant, specialization);
++#ifdef ANDROID_ENABLED
++			if (!bound && batch.sts2_multi.extra) {
++				// Don't drop even the first draw if this driver rejects the variant.
++				data.sts2_multitex = state.allow_multitex = false;
++				batch.sts2_multi.extra = 0;
++				batch.specialization &= ~CanvasShaderGLES3::STS2_MULTITEX;
++				specialization = batch.specialization | base_specialization;
++				bound = material_storage->shaders.canvas_shader.version_bind_shader(shader_version, variant, specialization);
++			}
++#endif
++			if (!bound) {
+ 				// Compiling a specialization may have unbound the previous program.
+ 				last_batch = nullptr;
+ 				continue;
+@@ -1132,6 +1177,7 @@
+ #endif
+ 		_render_batch(quad_array, i, r_render_info);
+ #ifdef ANDROID_ENABLED
++		i += batch.sts2_multi.extra;
+ 		if (fx_active && i + 1 == fx_end) {
+ 			state.fx_buffer->composite();
+ 			fx_active = false;
+@@ -1557,11 +1603,14 @@
+ 					}
+ 				}
+ 				Batch &candidate = state.canvas_instance_batches[state.current_batch_index];
+-				candidate.sts2_single_rect = state.plain_canvas && !candidate.instance_count && !c->next && c == p_item->commands &&
++				const bool single_rect = state.plain_canvas && !candidate.instance_count && !c->next && c == p_item->commands &&
+ 						!(rect->flags & ~(CANVAS_RECT_REGION | CANVAS_RECT_FLIP_H | CANVAS_RECT_FLIP_V)) &&
+ 						!p_item->material_owner && p_item->material.is_null() && !p_item->canvas_group && !p_item->use_canvas_group &&
+ 						!p_item->copy_back_buffer && !p_item->distance_field && !p_item->skeleton.is_valid() &&
+-						!p_item->repeat_source_item && p_item->repeat_size == Point2() && !p_item->final_clip_owner;
++						!p_item->repeat_source_item && p_item->repeat_size == Point2();
++				candidate.sts2_single_rect = single_rect && !p_item->final_clip_owner;
++				candidate.sts2_multi.ordinary = single_rect && state.allow_multitex && !p_item->canvas_group_owner &&
++						candidate.clip == p_item->final_clip_owner && rect->texture.is_valid();
+ 				// Only replay after the live clip, blend, texture and sampler have
+ 				// been prepared. Never omit a command that could break the batch.
+ 				if (state.static_instances && c == p_item->commands && c->next && c->next->next && lights_disabled &&
+@@ -2208,12 +2257,27 @@
+ 	switch (batch.command_type) {
+ 		case Item::Command::TYPE_RECT:
+ 		case Item::Command::TYPE_NINEPATCH: {
++			uint32_t count = batch.instance_count;
++#ifdef ANDROID_ENABLED
++			if (batch.sts2_multi.extra) {
++				Sts2MultiTex::bind_aux(&batch, [&](unsigned unit, GLES3::Texture *t) {
++					glActiveTexture(GL_TEXTURE0 + unit);
++					glBindTexture(GL_TEXTURE_2D, t->tex_id);
++					t->gl_set_filter(batch.filter);
++					t->gl_set_repeat(batch.repeat);
++				});
++				state.diffuse_unit_active = false;
++				count += batch.sts2_multi.extra;
++				static unsigned runs = 0;
++				if (runs < 120 && ++runs == 120) print_line("Canvas GLES: 120 multi-texture runs");
++			}
++#endif
+ 			_bind_instance_attributes(batch, false);
+-			glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr, batch.instance_count);
++			glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr, count);
+ 
+ 			if (r_render_info) {
+-				r_render_info->info[RS::VIEWPORT_RENDER_INFO_TYPE_CANVAS][RS::VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME] += state.canvas_instance_batches[p_index].instance_count;
+-				r_render_info->info[RS::VIEWPORT_RENDER_INFO_TYPE_CANVAS][RS::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME] += 2 * state.canvas_instance_batches[p_index].instance_count;
++				r_render_info->info[RS::VIEWPORT_RENDER_INFO_TYPE_CANVAS][RS::VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME] += count;
++				r_render_info->info[RS::VIEWPORT_RENDER_INFO_TYPE_CANVAS][RS::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME] += 2 * count;
+ 				r_render_info->info[RS::VIEWPORT_RENDER_INFO_TYPE_CANVAS][RS::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME]++;
+ 			}
+ 
+@@ -2522,6 +2586,7 @@
+ 	new_batch.clip_child = nullptr;
+ 	new_batch.card_ripple = nullptr;
+ 	new_batch.sts2_single_rect = false;
++	new_batch.sts2_multi = {};
+ 	new_batch.sts2_minify = 0;
+ 	new_batch.specialization &= ~(CanvasShaderGLES3::STS2_BAR | CanvasShaderGLES3::STS2_ICON_MASK);
+ #endif
+@@ -3725,6 +3790,7 @@
+ 	glGetIntegerv(GL_MAJOR_VERSION, &major);
+ 	glGetIntegerv(GL_MINOR_VERSION, &minor);
+ 	data.vertex_attrib_binding = major > 3 || (major == 3 && minor >= 1);
++	data.sts2_multitex = major >= 3;
+ #endif
+ 
+ 	polygon_buffers.last_id = 1;
+--- a/drivers/gles3/rasterizer_canvas_gles3.h
++++ b/drivers/gles3/rasterizer_canvas_gles3.h
+@@ -42,6 +42,8 @@
+ #include "drivers/gles3/shaders/canvas_occlusion.glsl.gen.h"
+ 
+ #ifdef ANDROID_ENABLED
++#include "storage/sts2_multitex.h"
++
+ struct Sts2CanvasInstanceCache;
+ struct Sts2FxBuffer;
+ namespace Sts2Spine {
+@@ -270,6 +272,7 @@
+ 		uint32_t max_instance_buffer_size = 16384 * 128;
+ #ifdef ANDROID_ENABLED
+ 		bool vertex_attrib_binding = false;
++		bool sts2_multitex = false;
+ 		GLuint sts2_contour_vertices = 0;
+ #endif
+ 	} data;
+@@ -307,6 +310,7 @@
+ 		const Item *clip_child = nullptr;
+ 		const Item *card_ripple = nullptr;
+ 		bool sts2_single_rect = false;
++		Sts2MultiTex::Tag sts2_multi;
+ 		GLuint sts2_minify = 0;
+ #endif
+ 		uint32_t flags = 0;
+@@ -380,6 +384,7 @@
+ 		bool clip_alpha = false;
+ 		bool plain_canvas = false;
+ 		bool fx_window = false;
++		bool allow_multitex = false;
+ 		Sts2FxBuffer *fx_buffer = nullptr;
+ 		Transform2D sts2_opaque_canvas;
+ 		Size2i sts2_opaque_size;
+--- a/drivers/gles3/shaders/canvas.glsl
++++ b/drivers/gles3/shaders/canvas.glsl
+@@ -14,6 +14,7 @@
+ STS2_PLAIN_RECT = false
+ STS2_BAR = false
+ STS2_ICON_MASK = false
++STS2_MULTITEX = false
+ 
+ #[vertex]
+ 
+@@ -359,6 +360,11 @@
+ #endif
+ 
+ uniform sampler2D color_texture; //texunit:0
++#ifdef STS2_MULTITEX
++uniform sampler2D sts2_rect_1; //texunit:1
++uniform sampler2D sts2_rect_2; //texunit:2
++uniform sampler2D sts2_rect_3; //texunit:3
++#endif
+ 
+ uniform mediump uint batch_flags;
+ uniform highp uint specular_shininess_in;
+@@ -599,7 +605,19 @@
+ void main() {
+ #ifdef STS2_PLAIN_RECT
+ 	// Only unlit, unshaded-by-material quads without UV clamps, MSDF or LCD.
++#ifdef STS2_MULTITEX
++	// Static sampler names (ES 3.0). Only single-level, non-mipmapped
++	// filtering is admitted: no implicit derivatives in divergent branches.
++	uint unit = read_draw_data_lights.x;
++	vec4 texel;
++	if (unit == 0u) texel = textureLod(color_texture, uv_interp, 0.0);
++	else if (unit == 1u) texel = textureLod(sts2_rect_1, uv_interp, 0.0);
++	else if (unit == 2u) texel = textureLod(sts2_rect_2, uv_interp, 0.0);
++	else texel = textureLod(sts2_rect_3, uv_interp, 0.0);
++	frag_color = (color_interp * texel) * canvas_modulation;
++#else
+ 	frag_color = (color_interp * texture(color_texture, uv_interp)) * canvas_modulation;
++#endif
+ #else
+ 	vec4 color = color_interp;
+ 	vec2 uv = uv_interp;
+--- /dev/null
++++ b/drivers/gles3/storage/sts2_multitex.h
+@@ -0,0 +1,67 @@
++#pragma once
++
++#include <cstdint>
++
++namespace Sts2MultiTex {
++// Units 1..3 are material units, never used by the default quad program.
++// Stay clear of the seven reserved canvas units at the top of the range.
++inline bool enabled(bool power_pass, bool stock_window, bool supported, int units) {
++	return power_pass && stock_window && supported && units >= 11;
++}
++
++struct Tag {
++	bool ordinary = false;
++	uint8_t extra = 0; // Only the first batch owns the run.
++	uint8_t unit = 0;
++};
++
++// Operate only on the still-resident tail before its normal upload. Each
++// original batch stays drawable: the ordinary unlit shader ignores lights.
++// In particular, a later opaque cut or a rejected specialization can cancel
++// an entire run without building another VBO or reconstructing any commands.
++template <typename Batch, typename Row, typename Eligible>
++inline void plan(Batch *batches, uint32_t count, Row *rows, uint32_t buffer, uint32_t base, uint32_t size, Eligible eligible) {
++	Batch *head = nullptr;
++	const void *textures[4];
++	uint8_t used = 0;
++	for (uint32_t i = 0; i < count; ++i) {
++		Batch &b = batches[i];
++		if (!b.sts2_multi.ordinary || b.instance_count != 1 || b.instance_buffer_index != buffer ||
++				b.start - base >= size || !eligible(b)) {
++			head = nullptr;
++			continue;
++		}
++		auto &row = rows[b.start - base];
++		if (!(row.world[0] > 0 && row.world[3] > 0 && row.world[1] == 0 && row.world[2] == 0)) {
++			head = nullptr;
++			continue;
++		}
++		if (head && b.clip == head->clip && b.filter == head->filter && head->sts2_multi.extra < 255 &&
++				b.start == head->start + head->sts2_multi.extra + 1) {
++			uint8_t unit = 0;
++			while (unit < used && textures[unit] != b.direct_texture) ++unit;
++			if (unit < 4) {
++				if (unit == used) textures[used++] = b.direct_texture;
++				b.sts2_multi.unit = unit;
++				row.lights[0] = unit;
++				++head->sts2_multi.extra;
++				continue;
++			}
++		}
++		head = &b;
++		textures[0] = b.direct_texture;
++		used = 1;
++	}
++}
++
++// Bind each new slot once in first-use order. Even unused active samplers
++// must not retain a previous material's attachment (framebuffer feedback).
++template <typename Batch, typename Bind>
++inline void bind_aux(const Batch *head, Bind bind) {
++	unsigned next = 1;
++	for (unsigned i = 1; next < 4 && i <= head->sts2_multi.extra; ++i) {
++		if (head[i].sts2_multi.unit == next) bind(next++, head[i].direct_texture);
++	}
++	while (next < 4) bind(next++, head->direct_texture);
++}
++} // namespace Sts2MultiTex
+--- a/drivers/gles3/storage/sts2_opaque_tiles.h
++++ b/drivers/gles3/storage/sts2_opaque_tiles.h
+@@ -243,6 +243,7 @@
+ public:
+ 	void barrier() { covered = 0; }
+ 	bool full() const { return used == 32; }
++	bool pending_through(uint32_t last) const { return used && cuts[used - 1].batch <= last; }
+ 	const Cut *take(uint32_t batch) { return used && cuts[used - 1].batch == batch ? &cuts[--used] : nullptr; }
+ 
+ 	template <typename Instance>
+--- a/drivers/gles3/storage/texture_storage.cpp
++++ b/drivers/gles3/storage/texture_storage.cpp
+@@ -969,6 +969,7 @@
+ 	sts2_alpha = {};
+ 	sts2_spine_bounds.reset();
+ 	sts2_particle_shape = false;
++	sts2_plain_image = false;
+ 	sts2_opaque = {};
+ 	Sts2Minify::cache.invalidate(tex_id, sts2_minify);
+ }
+@@ -1720,6 +1721,13 @@
+ 			if ((w == 800 || w == 2472 || w == 1236 || w == 250 || w == 252) && p_image->has_meta(SNAME("_sts2_fx_sheet"))) {
+ 				texture->sts2_alpha.fx_sheet = int(p_image->get_meta(SNAME("_sts2_fx_sheet")));
+ 			}
++			// Only static normalized images. A subsequent upload, proxy or native
++			// handle clears this bit along with the other level-zero proofs.
++			texture->sts2_plain_image = mipmaps == 1 && !texture->sts2_particle_shape && !texture->sts2_spine_bounds &&
++					!texture->sts2_alpha.fx_sheet && !texture->sts2_minify &&
++					(real_format == Image::FORMAT_RGBA8 || real_format == Image::FORMAT_RGB8 ||
++							real_format == Image::FORMAT_ETC2_RGBA8 || real_format == Image::FORMAT_ETC2_RGB8 ||
++							real_format == Image::FORMAT_ASTC_4x4 || real_format == Image::FORMAT_ASTC_8x8);
+ 		}
+ 	}
+ #endif
+--- a/drivers/gles3/storage/texture_storage.h
++++ b/drivers/gles3/storage/texture_storage.h
+@@ -172,6 +172,7 @@
+ 	Sts2Alpha::Coverage sts2_alpha;
+ 	std::shared_ptr<Sts2Spine::Contour> sts2_spine_bounds;
+ 	bool sts2_particle_shape = false;
++	bool sts2_plain_image = false;
+ 	Sts2Opaque::Tiles sts2_opaque;
+ 	Sts2Minify::Art sts2_minify = Sts2Minify::NONE;
+ 

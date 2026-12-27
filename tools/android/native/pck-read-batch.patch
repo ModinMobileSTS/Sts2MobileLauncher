@@ -1,0 +1,218 @@
+--- a/core/io/file_access_pack.cpp
++++ b/core/io/file_access_pack.cpp
+@@ -33,6 +33,9 @@
+ #include "core/io/file_access_encrypted.h"
+ #ifdef ANDROID_ENABLED
+ #include "core/io/resource_loader.h"
++#include "platform/android/file_access_filesystem_jandroid.h"
++#include "platform/android/sts2_pck_read.h"
++#include "platform/android/sts2_power_saving.h"
+ #endif
+ #include "core/object/script_language.h"
+ #include "core/os/os.h"
+@@ -512,6 +515,37 @@
+ 	return to_read;
+ }
+ 
++#ifdef ANDROID_ENABLED
++Error FileAccessPack::read_main_header(FileAccess *p_file, uint8_t *p_dst, uint32_t p_length) {
++	if (!Sts2PowerSaving::textures.load(std::memory_order_relaxed)) {
++		return ERR_UNAVAILABLE;
++	}
++	FileAccessPack *entry = Object::cast_to<FileAccessPack>(p_file);
++	const PackedData *packs = PackedData::get_singleton();
++	// Use the opened entry's actual source, not its res:// name. Overrides,
++	// sparse packs, encrypted streams and non-JNI backends stay untouched.
++	if (!entry || !packs || packs->disabled || packs->main_pack.is_empty() || entry->pf.pack != packs->main_pack ||
++			entry->pf.bundle || entry->pf.encrypted || entry->eof || entry->is_big_endian() ||
++			!Sts2Pck::fits(entry->off, entry->pf.size, entry->pos, p_length)) {
++		return ERR_UNAVAILABLE;
++	}
++	auto *source = Object::cast_to<FileAccessFilesystemJAndroid>(entry->f.ptr());
++	if (!source) {
++		return ERR_UNAVAILABLE;
++	}
++	// FileAccessPack::get_buffer reports the requested length even on a
++	// physical short read. Check prior reads and consume the actual JNI count.
++	if (source->get_position() != entry->off + entry->pos ||
++			!Sts2Pck::read_exact(entry->pos, p_dst, p_length, [source](uint8_t *dst, uint32_t bytes) {
++				return source->get_buffer(dst, bytes);
++			})) {
++		entry->eof = true;
++		return ERR_FILE_CORRUPT;
++	}
++	return OK;
++}
++#endif
++
+ void FileAccessPack::set_big_endian(bool p_big_endian) {
+ 	ERR_FAIL_COND_MSG(f.is_null(), "File must be opened before use.");
+ 
+--- a/core/io/file_access_pack.h
++++ b/core/io/file_access_pack.h
+@@ -204,6 +204,10 @@
+ 	virtual bool eof_reached() const override;
+ 
+ 	virtual uint64_t get_buffer(uint8_t *p_dst, uint64_t p_length) const override;
++#ifdef ANDROID_ENABLED
++	// ERR_UNAVAILABLE means no bytes consumed; only then may the caller use scalar reads.
++	static Error read_main_header(FileAccess *p_file, uint8_t *p_dst, uint32_t p_length);
++#endif
+ 
+ 	virtual void set_big_endian(bool p_big_endian) override;
+ 
+--- a/core/io/resource_format_binary.cpp
++++ b/core/io/resource_format_binary.cpp
+@@ -1057,9 +1057,21 @@
+ 		script_class = get_unicode_string();
+ 	}
+ 
+-	for (int i = 0; i < ResourceFormatSaverBinaryInstance::RESERVED_FIELDS; i++) {
+-		f->get_32(); //skip a few reserved fields
++#ifdef ANDROID_ENABLED
++	uint8_t reserved[sizeof(uint32_t) * ResourceFormatSaverBinaryInstance::RESERVED_FIELDS];
++	const Error batch = ver_format == FORMAT_VERSION ? FileAccessPack::read_main_header(f.ptr(), reserved, sizeof(reserved)) : ERR_UNAVAILABLE;
++	if (batch != OK && batch != ERR_UNAVAILABLE) {
++		error = batch;
++		f.unref();
++		ERR_FAIL_MSG(vformat("Could not read binary resource header: '%s'.", local_path));
+ 	}
++	if (batch == ERR_UNAVAILABLE)
++#endif
++	{
++		for (int i = 0; i < ResourceFormatSaverBinaryInstance::RESERVED_FIELDS; i++) {
++			f->get_32(); //skip a few reserved fields
++		}
++	}
+ 
+ 	if (p_no_resources) {
+ 		return;
+--- /dev/null
++++ b/platform/android/sts2_pck_read.h
+@@ -0,0 +1,39 @@
++#pragma once
++
++#include <cstdint>
++
++namespace Sts2Pck {
++// GST2 v1 after magic and version, through the image description. Android
++// reads this little-endian block directly. No size or payload follows it into
++// the batch: the decoder may skip mips or reject the format.
++struct TextureHeader {
++	uint32_t width, height, flags, mipmap_limit;
++	uint32_t reserved[3];
++	uint32_t data_format;
++	uint16_t image_width, image_height;
++	uint32_t mipmaps, format;
++};
++static_assert(sizeof(TextureHeader) == 44);
++
++// This is an entry-relative position on an already-open FileChannel, whose
++// absolute offsets are signed longs. Never batch across an entry boundary.
++inline bool fits(uint64_t offset, uint64_t size, uint64_t pos, uint32_t bytes) {
++	return offset && offset <= INT64_MAX && size <= INT64_MAX - offset && pos <= size && bytes <= size - pos;
++}
++
++// A channel may return a positive short read. Continue on that same cursor
++// only; zero (EOF or I/O error) must not restart the scalar parser mid-field.
++template <class Read>
++inline bool read_exact(uint64_t &pos, uint8_t *dst, uint32_t remaining, Read read) {
++	while (remaining) {
++		const uint64_t count = read(dst, remaining);
++		if (!count || count > remaining) {
++			return false;
++		}
++		pos += count;
++		dst += count;
++		remaining -= uint32_t(count);
++	}
++	return true;
++}
++} // namespace Sts2Pck
+--- a/scene/resources/compressed_texture.cpp
++++ b/scene/resources/compressed_texture.cpp
+@@ -35,6 +35,7 @@
+ #include "core/io/file_access_pack.h"
+ #include "platform/android/sts2_fx_policy.h"
+ #include "platform/android/sts2_minify.h"
++#include "platform/android/sts2_pck_read.h"
+ #include "platform/android/sts2_power_saving.h"
+ #include "platform/android/sts2_spine_atlas.h"
+ #endif
+@@ -58,17 +59,29 @@
+ 	if (version > FORMAT_VERSION) {
+ 		ERR_FAIL_V_MSG(ERR_FILE_CORRUPT, "Compressed texture file is too new.");
+ 	}
+-	r_width = f->get_32();
+-	r_height = f->get_32();
+-	uint32_t df = f->get_32(); //data format
++	uint32_t df;
++#ifdef ANDROID_ENABLED
++	Sts2Pck::TextureHeader fields;
++	const Error batch = version == 1 ? FileAccessPack::read_main_header(f.ptr(), reinterpret_cast<uint8_t *>(&fields), sizeof(fields)) : ERR_UNAVAILABLE;
++	ERR_FAIL_COND_V(batch != OK && batch != ERR_UNAVAILABLE, batch);
++	if (batch == OK) {
++		r_width = fields.width;
++		r_height = fields.height;
++		df = fields.flags;
++		mipmap_limit = int(fields.mipmap_limit);
++	} else
++#endif
++	{
++		r_width = f->get_32();
++		r_height = f->get_32();
++		df = f->get_32(); //data format
++		mipmap_limit = int(f->get_32());
++		//reserved
++		f->get_32();
++		f->get_32();
++		f->get_32();
++	}
+ 
+-	//skip reserved
+-	mipmap_limit = int(f->get_32());
+-	//reserved
+-	f->get_32();
+-	f->get_32();
+-	f->get_32();
+-
+ #ifdef TOOLS_ENABLED
+ 
+ 	r_request_3d = request_3d_callback && df & FORMAT_BIT_DETECT_3D;
+@@ -86,7 +99,14 @@
+ 		p_size_limit = 0;
+ 	}
+ 
+-	image = load_image_from_file(f, p_size_limit);
++#ifdef ANDROID_ENABLED
++	if (batch == OK) {
++		image = _load_image_payload(f, p_size_limit, fields.data_format, fields.image_width, fields.image_height, fields.mipmaps, Image::Format(fields.format));
++	} else
++#endif
++	{
++		image = load_image_from_file(f, p_size_limit);
++	}
+ 
+ 	if (image.is_null() || image->is_empty()) {
+ 		return ERR_CANT_OPEN;
+@@ -375,7 +395,10 @@
+ 	uint32_t h = f->get_16();
+ 	uint32_t mipmaps = f->get_32();
+ 	Image::Format format = Image::Format(f->get_32());
++	return _load_image_payload(f, p_size_limit, data_format, w, h, mipmaps, format);
++}
+ 
++Ref<Image> CompressedTexture2D::_load_image_payload(const Ref<FileAccess> &f, int p_size_limit, uint32_t data_format, uint32_t w, uint32_t h, uint32_t mipmaps, Image::Format format) {
+ 	if (data_format == DATA_FORMAT_PNG || data_format == DATA_FORMAT_WEBP) {
+ 		//look for a PNG or WebP file inside
+ 
+--- a/scene/resources/compressed_texture.h
++++ b/scene/resources/compressed_texture.h
+@@ -62,6 +62,7 @@
+ private:
+ 	friend class ResourceFormatLoaderCompressedTexture2D;
+ 	Error _load_import(const String &p_path, const String &p_original_path);
++	static Ref<Image> _load_image_payload(const Ref<FileAccess> &f, int p_size_limit, uint32_t data_format, uint32_t w, uint32_t h, uint32_t mipmaps, Image::Format format);
+ 	String path_to_file;
+ 	mutable RID texture;
+ 	Image::Format format = Image::FORMAT_L8;

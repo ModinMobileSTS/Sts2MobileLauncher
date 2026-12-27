@@ -1,0 +1,46 @@
+--- a/core/object/object.cpp
++++ b/core/object/object.cpp
+@@ -40,6 +40,12 @@
+ #include "core/string/translation_server.h"
+ #include "core/variant/typed_array.h"
+ 
++#ifdef ANDROID_ENABLED
++#include "core/os/main_loop.h"
++#include "core/os/thread.h"
++#include "platform/android/sts2_power_saving.h"
++#endif
++
+ #ifdef DEBUG_ENABLED
+ 
+ struct _ObjectDebugLock {
+@@ -1864,6 +1870,30 @@
+ 	ClassDB::bind_method(D_METHOD("get_signal_connection_list", "signal"), &Object::_get_signal_connection_list);
+ 	ClassDB::bind_method(D_METHOD("get_incoming_connections"), &Object::_get_incoming_connections);
+ 
++#ifdef ANDROID_ENABLED
++	// One-shot slots are removed before the first callback runs. Query the
++	// live tail, not the emission snapshot or frame number: both an intervening
++	// listener and a reentrant wait must start a new group.
++	ClassDB::bind_static_method("Object", D_METHOD("_sts2_hand_frame_tail_v1", "callback"), +[](const Callable &p_callback) -> bool {
++		if (!Thread::is_main_thread() || !Sts2PowerSaving::textures.load(std::memory_order_relaxed) || !p_callback.is_custom()) {
++			return false;
++		}
++		const Object *tree = OS::get_singleton()->get_main_loop();
++		if (!tree) {
++			return false;
++		}
++		_ObjectSignalLock lock(tree);
++		const SignalData *signal = tree->signal_map.getptr(SNAME("process_frame"));
++		if (!signal || signal->slot_map.is_empty()) {
++			return false;
++		}
++		const Connection &last = signal->slot_map.last()->value.conn;
++		// The caller reuses the same Callable Variant. Never compare delegates
++		// via managed code while holding the object signal lock.
++		return last.flags == CONNECT_ONE_SHOT && last.callable.is_custom() && last.callable.get_custom() == p_callback.get_custom();
++	});
++#endif
++
+ 	ClassDB::bind_method(D_METHOD("connect", "signal", "callable", "flags"), &Object::connect, DEFVAL(0));
+ 	ClassDB::bind_method(D_METHOD("disconnect", "signal", "callable"), &Object::disconnect);
+ 	ClassDB::bind_method(D_METHOD("is_connected", "signal", "callable"), &Object::is_connected);
