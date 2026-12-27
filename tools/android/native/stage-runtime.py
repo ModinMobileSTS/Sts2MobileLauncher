@@ -144,7 +144,7 @@ def stage(out, mode):
     patches.extend(['opensl-idle.patch', 'occlusion-budget.patch', 'shader-variants-cpu.patch', 'pck-read-batch.patch',
                     'mp3-batch.patch', 'canvas-dispatch.patch', 'tween-tail.patch', 'gles-multitex-batch.patch',
                     'power-shader-warmup.patch', 'line-reuse.patch', 'cpu-particle-display.patch', 'richtext-idle.patch',
-                    'spine-slot-state.patch'])
+                    'spine-slot-state.patch', 'gles-multitex-runs.patch', 'canvas-z-buckets.patch'])
     check_build(engine, {ENGINE}, [*patches, 'apply-series.sh', 'build-godot.sh', 'PatchGodotSwap.java'])
     root = out.parent
     notices = {

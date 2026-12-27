@@ -95,7 +95,7 @@ struct Draw {
 };
 
 void boundaries() {
-    // Never let a rollover, a nonresident row or a transformed item be
+    // Never let a rollover, a nonresident row or a different clip be
     // absorbed by its neighbors. The fifth distinct image starts a new run.
     GLuint images[5] = {};
     Draw b[11];
@@ -105,11 +105,28 @@ void boundaries() {
         b[i].direct_texture = &images[i % 5];
     }
     b[0].instance_buffer_index = 1;
-    rows[1].world[2] = .5f;
+    b[2].clip = 1;
     b[4].sts2_multi.ordinary = false;
     Sts2MultiTex::plan(b, 11, rows, 2, 6, 9, [](const Draw &d) { return d.direct_texture != nullptr; });
     for (unsigned i = 0; i < 11; ++i) assert(b[i].sts2_multi.extra == (i == 5 ? 3 : 0));
     assert(rows[4].lights[0] == 0 && rows[7].lights[0] == 3 && rows[8].lights[0] == 0);
+
+    // A row gap and a truncated final range must split runs, even when
+    // the first row would fit. No row outside the submitted tail may change.
+    Draw spans[5];
+    const unsigned starts[] = {7, 9, 12, 13, 14};
+    for (unsigned i = 0; i < 5; ++i) {
+        spans[i].start = starts[i];
+        spans[i].direct_texture = &images[i];
+    }
+    spans[0].instance_count = spans[1].instance_count = spans[4].instance_count = 2;
+    Row ranges[9];
+    ranges[7].lights[0] = ranges[8].lights[0] = 17;
+    Sts2MultiTex::plan(spans, 5, ranges, 2, 7, 8, [](const Draw &) { return true; });
+    assert(spans[0].sts2_multi.extra == 1 && Sts2MultiTex::instances(spans) == 4);
+    assert(ranges[2].lights[0] == 1 && ranges[3].lights[0] == 1);
+    assert(spans[2].sts2_multi.extra == 1 && Sts2MultiTex::instances(spans + 2) == 2);
+    assert(ranges[7].lights[0] == 17 && ranges[8].lights[0] == 17);
 
     // A hidden member must still be consumed by the existing reverse sweep.
     Sts2Opaque::Sweep sweep;
@@ -169,19 +186,21 @@ void exercise(const std::string &root) {
     glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
     glClearColor(.1f, .15f, .2f, 1);
     const unsigned order[] = {0, 1, 2, 3, 0, 2, 4, 0};
-    bool updated = false, clipped = false, filter_change = false;
+    bool updated = false, clipped = false, filter_change = false, grouped = false;
     unsigned window = 0;
     GLenum filter = GL_LINEAR;
     auto render = [&](bool power, bool stock, int units, bool reject, unsigned expected_draws) {
         Draw draws[8];
-        Row rows[8];
+        Row rows[16];
+        unsigned used = 0;
         for (unsigned i = 0; i < 8; ++i) {
             auto &d = draws[i];
             d.direct_texture = &textures[order[i]];
-            d.start = 9 + i;
+            d.start = 9 + used;
+            d.instance_count = grouped ? 1 + i % 3 : 1;
             d.filter = filter_change && i == 1 ? GL_NEAREST : filter;
             d.clip = clipped && i >= 3;
-            auto &r = rows[i];
+            auto &r = rows[used++];
             r.world[4] = 2.25f + 4 * i;
             r.world[5] = 3.5f + 6 * (i % 4);
             r.pixel[0] = 1.f / (12 + 3 * order[i]);
@@ -189,16 +208,33 @@ void exercise(const std::string &root) {
             if (i & 1) r.src_rect[2] *= -1;
             if (i & 2) r.src_rect[3] *= -1;
             r.modulation[0] -= i * .04f;
+            if (grouped) {
+                // Tilted cards, followed by additional sprites with independent
+                // transforms, flipped UVs and alpha. Preserve their overlap order.
+                r.world[0] = r.world[3] = .96f;
+                r.world[1] = .28f;
+                r.world[2] = -.28f;
+                for (unsigned j = 1; j < d.instance_count; ++j) {
+                    auto &other = rows[used++];
+                    other = r;
+                    other.world[1] = -.22f;
+                    other.world[2] = .22f;
+                    other.world[4] += 7.f * j;
+                    other.modulation[3] = .5f;
+                    other.src_rect[2] *= -1;
+                }
+            }
         }
         if (Sts2MultiTex::enabled(power, stock, true, units)) {
-            Sts2MultiTex::plan(draws, 8, rows, 2, 9, 8, [&](const Draw &d) {
+            Sts2MultiTex::plan(draws, 8, rows, 2, 9, used, [&](const Draw &d) {
                 return !updated || d.direct_texture != &textures[3];
             });
         }
-        glBufferData(GL_ARRAY_BUFFER, sizeof(rows), rows, GL_STREAM_DRAW);
+        glBufferData(GL_ARRAY_BUFFER, used * sizeof(Row), rows, GL_STREAM_DRAW);
         glDisable(GL_SCISSOR_TEST);
         glClear(GL_COLOR_BUFFER_BIT);
         unsigned calls = 0;
+        bool aux_initialized = false;
         for (unsigned i = 0; i < 8;) {
             const auto &d = draws[i];
             const unsigned n = reject ? 1 : 1 + d.sts2_multi.extra;
@@ -213,16 +249,17 @@ void exercise(const std::string &root) {
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, d.filter);
             };
             bind(0, d.direct_texture);
-            if (n > 1) Sts2MultiTex::bind_aux(&d, bind);
+            if (n > 1) Sts2MultiTex::bind_aux(&d, aux_initialized, bind);
             GLuint program = n > 1 ? combined : plain;
             glUseProgram(program);
             glUniform1ui(glGetUniformLocation(program, "batch_flags"), window);
             for (int a = 8; a <= 15; ++a) {
-                auto offset = reinterpret_cast<void *>(i * sizeof(Row) + (a - 8) * 16);
+                auto offset = reinterpret_cast<void *>((d.start - 9) * sizeof(Row) + (a - 8) * 16);
                 if (a < 14) glVertexAttribPointer(a, 4, GL_FLOAT, GL_FALSE, sizeof(Row), offset);
                 else glVertexAttribIPointer(a, 4, GL_UNSIGNED_INT, sizeof(Row), offset);
             }
-            glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr, n);
+            const unsigned instances = n > 1 ? Sts2MultiTex::instances(&d) : d.instance_count;
+            glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr, instances);
             i += n;
             ++calls;
         }
@@ -234,7 +271,8 @@ void exercise(const std::string &root) {
         return result;
     };
     auto reference = [&] { return render(false, true, 16, false, 8); };
-    for (auto f : {GL_LINEAR, GL_NEAREST}) for (unsigned flip : {0u, 1u << 14}) {
+    for (bool multiple : {false, true}) for (auto f : {GL_LINEAR, GL_NEAREST}) for (unsigned flip : {0u, 1u << 14}) {
+        grouped = multiple;
         filter = f;
         window = flip;
         const auto baseline = reference();
@@ -248,14 +286,19 @@ void exercise(const std::string &root) {
         clipped = false;
     }
     filter = GL_LINEAR;
-    filter_change = true;
-    assert(render(true, true, 16, false, 3) == reference());
-    filter_change = false;
-    const auto before = reference();
-    upload(3, true);
-    updated = true;
-    const auto after = reference();
-    assert(before != after && render(true, true, 16, false, 3) == after);
+    for (bool multiple : {false, true}) {
+        grouped = multiple;
+        filter_change = true;
+        assert(render(true, true, 16, false, 3) == reference());
+        filter_change = false;
+        const auto before = reference();
+        upload(3, true);
+        updated = true;
+        const auto after = reference();
+        assert(before != after && render(true, true, 16, false, 3) == after);
+        upload(3, false);
+        updated = false;
+    }
     glUseProgram(0);
     glDeleteProgram(plain);
     glDeleteProgram(combined);

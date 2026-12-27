@@ -49,6 +49,44 @@ func paint():
     events.append("draw")
     leaf.draw_rect(Rect2(0, 0, 8, 8), Color.RED)
 
+func layer(z: int, color: Color) -> ColorRect:
+    var patch := ColorRect.new()
+    patch.size = Vector2(8, 8)
+    patch.position.x = 40
+    patch.color = color
+    patch.z_index = z
+    view.add_child(patch)
+    return patch
+
+func check_z_order():
+    # Visit in neither Z nor reverse Z order. Include the last partial
+    # word, both ends of the signed range and a tie across two frames.
+    var top := layer(4096, Color.RED)
+    var low := layer(-4096, Color.BLUE)
+    var left := layer(-1, Color.BLACK)
+    var right := layer(0, Color.WHITE)
+    var last := layer(0, Color.GREEN)
+    await RenderingServer.frame_post_draw
+    pixel(44, Color.RED)
+    top.free()
+    await RenderingServer.frame_post_draw
+    pixel(44, Color.GREEN)
+    view.move_child(right, -1)
+    await RenderingServer.frame_post_draw
+    pixel(44, Color.WHITE)
+    right.visible = false
+    last.z_index = -64
+    await RenderingServer.frame_post_draw
+    pixel(44, Color.BLACK)
+    left.free()
+    last.free()
+    await RenderingServer.frame_post_draw
+    pixel(44, Color.BLUE)
+    low.free()
+    right.free()
+    await RenderingServer.frame_post_draw
+    pixel(44, Color.TRANSPARENT)
+
 func _initialize():
     run.call_deferred()
 
@@ -165,6 +203,7 @@ func run():
     for i in 3:
         await RenderingServer.frame_post_draw
     check(events == ["in", "out"], events)
+    await check_z_order()
     if not failed:
         print("Canvas dispatch API and pixels passed")
     quit(1 if failed else 0)

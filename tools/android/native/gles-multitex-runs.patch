@@ -1,0 +1,146 @@
+--- a/drivers/gles3/storage/sts2_multitex.h
++++ b/drivers/gles3/storage/sts2_multitex.h
+@@ -23,26 +23,28 @@
+ 	Batch *head = nullptr;
+ 	const void *textures[4];
+ 	uint8_t used = 0;
++	uint32_t next = 0;
+ 	for (uint32_t i = 0; i < count; ++i) {
+ 		Batch &b = batches[i];
+-		if (!b.sts2_multi.ordinary || b.instance_count != 1 || b.instance_buffer_index != buffer ||
+-				b.start - base >= size || !eligible(b)) {
++		const uint32_t first = b.start - base;
++		if (!b.sts2_multi.ordinary || !b.instance_count || b.instance_buffer_index != buffer ||
++				first >= size || b.instance_count > size - first || !eligible(b)) {
+ 			head = nullptr;
+ 			continue;
+ 		}
+-		auto &row = rows[b.start - base];
+-		if (!(row.world[0] > 0 && row.world[3] > 0 && row.world[1] == 0 && row.world[2] == 0)) {
+-			head = nullptr;
+-			continue;
+-		}
+-		if (head && b.clip == head->clip && b.filter == head->filter && head->sts2_multi.extra < 255 &&
+-				b.start == head->start + head->sts2_multi.extra + 1) {
++		// Match consecutive *rows*, not batch indices. A split atlas sprite
++		// or a same-image group may occupy several rows in a single batch.
++		const bool adjacent = first == next;
++		next = first + b.instance_count;
++		if (head && adjacent && b.clip == head->clip && b.filter == head->filter && head->sts2_multi.extra < 255) {
+ 			uint8_t unit = 0;
+ 			while (unit < used && textures[unit] != b.direct_texture) ++unit;
+ 			if (unit < 4) {
+ 				if (unit == used) textures[used++] = b.direct_texture;
+ 				b.sts2_multi.unit = unit;
+-				row.lights[0] = unit;
++				// The existing unlit vertex stage preserves every affine transform.
++				// Level-zero sampling with equal min/mag filters needs no derivatives.
++				for (uint32_t j = first; j < next; ++j) rows[j].lights[0] = unit;
+ 				++head->sts2_multi.extra;
+ 				continue;
+ 			}
+@@ -56,11 +58,22 @@
++// Keep instance counts intact until the draw: a rejected shader or an
++// opaque cut still needs each member's original range.
++template <typename Batch>
++inline uint32_t instances(const Batch *head) {
++	const auto &tail = head[head->sts2_multi.extra];
++	return tail.start - head->start + tail.instance_count;
++}
++
+ // Bind each new slot once in first-use order. Even unused active samplers
+ // must not retain a previous material's attachment (framebuffer feedback).
+ template <typename Batch, typename Bind>
+-inline void bind_aux(const Batch *head, Bind bind) {
++inline void bind_aux(const Batch *head, bool &initialized, Bind bind) {
+ 	unsigned next = 1;
+ 	for (unsigned i = 1; next < 4 && i <= head->sts2_multi.extra; ++i) {
+ 		if (head[i].sts2_multi.unit == next) bind(next++, head[i].direct_texture);
+ 	}
+-	while (next < 4) bind(next++, head->direct_texture);
++	if (!initialized) {
++		while (next < 4) bind(next++, head->direct_texture);
++		initialized = true;
++	}
+ }
+ } // namespace Sts2MultiTex
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -866,6 +866,7 @@
+ #ifdef ANDROID_ENABLED
+ 	uint32_t fx_end = 0;
+ 	bool fx_active = false;
++	bool aux_initialized = false;
+ #endif
+ 
+ #ifdef ANDROID_ENABLED
+@@ -976,5 +977,8 @@
+ 			if (!material_data->shader_data->texture_uniforms.is_empty()) {
+ 				material_data->bind_uniforms();
++#ifdef ANDROID_ENABLED
++				aux_initialized = false;
++#endif
+ 				state.current_tex = RID();
+ 				state.default_maps_bound = false;
+ 				state.diffuse_unit_active = false;
+@@ -1175,11 +1179,23 @@
+ 			}
+ 		}
++		// Units 1..3 are private until a material, a composite or another
++		// pass takes them. Only the *unused* slots can keep their bindings.
++		if (batch.sts2_multi.extra) {
++			Sts2MultiTex::bind_aux(&batch, aux_initialized, [&](unsigned unit, GLES3::Texture *t) {
++				glActiveTexture(GL_TEXTURE0 + unit);
++				glBindTexture(GL_TEXTURE_2D, t->tex_id);
++				t->gl_set_filter(batch.filter);
++				t->gl_set_repeat(batch.repeat);
++			});
++			state.diffuse_unit_active = false;
++		}
+ #endif
+ 		_render_batch(quad_array, i, r_render_info);
+ #ifdef ANDROID_ENABLED
+ 		i += batch.sts2_multi.extra;
+ 		if (fx_active && i + 1 == fx_end) {
+ 			state.fx_buffer->composite();
++			aux_initialized = false;
+ 			fx_active = false;
+ 			last_batch = nullptr;
+ 			quad_array = 0;
+@@ -1605,11 +1621,13 @@
+ 				Batch &candidate = state.canvas_instance_batches[state.current_batch_index];
+-				const bool single_rect = state.plain_canvas && !candidate.instance_count && !c->next && c == p_item->commands &&
++				// Once a member fails, no later rectangle may re-qualify this batch.
++				const bool ordinary = state.plain_canvas && (!candidate.instance_count || candidate.sts2_multi.ordinary) &&
++						!c->next && c == p_item->commands &&
+ 						!(rect->flags & ~(CANVAS_RECT_REGION | CANVAS_RECT_FLIP_H | CANVAS_RECT_FLIP_V)) &&
+ 						!p_item->material_owner && p_item->material.is_null() && !p_item->canvas_group && !p_item->use_canvas_group &&
+ 						!p_item->copy_back_buffer && !p_item->distance_field && !p_item->skeleton.is_valid() &&
+ 						!p_item->repeat_source_item && p_item->repeat_size == Point2();
+-				candidate.sts2_single_rect = single_rect && !p_item->final_clip_owner;
+-				candidate.sts2_multi.ordinary = single_rect && state.allow_multitex && !p_item->canvas_group_owner &&
++				candidate.sts2_single_rect = ordinary && !candidate.instance_count && !p_item->final_clip_owner;
++				candidate.sts2_multi.ordinary = ordinary && state.allow_multitex && !p_item->canvas_group_owner &&
+ 						candidate.clip == p_item->final_clip_owner && rect->texture.is_valid();
+ 				// Only replay after the live clip, blend, texture and sampler have
+ 				// been prepared. Never omit a command that could break the batch.
+@@ -2282,14 +2300,11 @@
+ 			uint32_t count = batch.instance_count;
+ #ifdef ANDROID_ENABLED
+ 			if (batch.sts2_multi.extra) {
+-				Sts2MultiTex::bind_aux(&batch, [&](unsigned unit, GLES3::Texture *t) {
+-					glActiveTexture(GL_TEXTURE0 + unit);
+-					glBindTexture(GL_TEXTURE_2D, t->tex_id);
+-					t->gl_set_filter(batch.filter);
+-					t->gl_set_repeat(batch.repeat);
+-				});
+-				state.diffuse_unit_active = false;
+-				count += batch.sts2_multi.extra;
++				count = Sts2MultiTex::instances(&batch);
++				static unsigned grouped = 0;
++				if (grouped < 120 && count > 1u + batch.sts2_multi.extra && ++grouped == 120) {
++					print_line("Canvas GLES: 120 multi-row texture runs");
++				}
+ 				static unsigned runs = 0;
+ 				if (runs < 120 && ++runs == 120) print_line("Canvas GLES: 120 multi-texture runs");
+ 			}

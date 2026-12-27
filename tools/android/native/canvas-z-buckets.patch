@@ -1,0 +1,92 @@
+--- a/servers/rendering/renderer_canvas_cull.h
++++ b/servers/rendering/renderer_canvas_cull.h
+@@ -219,5 +219,9 @@
+ 	RendererCanvasRender::Item **z_list;
+ 	RendererCanvasRender::Item **z_last_list;
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
++	bool sts2_sparse_z = false;
++	uint64_t sts2_z_used[(z_range + 63) / 64] = {};
++#endif
+ 
+ 	Transform2D _current_camera_transform;
+ #ifdef ANDROID_ENABLED
+--- a/servers/rendering/renderer_canvas_cull.cpp
++++ b/servers/rendering/renderer_canvas_cull.cpp
+@@ -91,7 +91,16 @@
+ 	sts2_rgb10 = sts2_direct_cards && !RSG::texture_storage->render_target_get_transparent(p_to_render_target);
+ #endif
+ 
+-	memset(z_list, 0, z_range * sizeof(RendererCanvasRender::Item *));
+-	memset(z_last_list, 0, z_range * sizeof(RendererCanvasRender::Item *));
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
++	// Each populated bucket is drained below. Establish that invariant on
++	// the first sparse pass, including a transition from ordinary culling.
++	const bool was_sparse = sts2_sparse_z;
++	sts2_sparse_z = Sts2PowerSaving::textures.load(std::memory_order_relaxed);
++	if (!was_sparse || !sts2_sparse_z)
++#endif
++	{
++		memset(z_list, 0, z_range * sizeof(RendererCanvasRender::Item *));
++		memset(z_last_list, 0, z_range * sizeof(RendererCanvasRender::Item *));
++	}
+ 
+ 	for (int i = 0; i < p_child_item_count; i++) {
+@@ -101,17 +110,39 @@
+ 	RendererCanvasRender::Item *list = nullptr;
+ 	RendererCanvasRender::Item *list_end = nullptr;
+ 
+-	for (int i = 0; i < z_range; i++) {
+-		if (!z_list[i]) {
+-			continue;
+-		}
+-		if (!list) {
++	auto link_bucket = [&](int i) {
++		if (!list_end) {
+ 			list = z_list[i];
+-			list_end = z_last_list[i];
+ 		} else {
+ 			list_end->next = z_list[i];
+-			list_end = z_last_list[i];
++		}
++		list_end = z_last_list[i];
++	};
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
++	if (sts2_sparse_z) {
++		// Ascending set bits preserve signed Z order. Leave each same-Z
++		// chain intact, including children collected by a CanvasGroup.
++		for (int word = 0; word < (z_range + 63) / 64; ++word) {
++			uint64_t bits = sts2_z_used[word];
++			if (!bits) {
++				continue;
++			}
++			sts2_z_used[word] = 0;
++			do {
++				const int i = word * 64 + __builtin_ctzll(bits);
++				link_bucket(i);
++				z_list[i] = z_last_list[i] = nullptr;
++				bits &= bits - 1;
++			} while (bits);
++		}
++	} else
++#endif
++	{
++		for (int i = 0; i < z_range; ++i) {
++			if (z_list[i]) {
++				link_bucket(i);
++			}
+ 		}
+ 	}
+ 
+ 	RENDER_TIMESTAMP("Render CanvasItems");
+@@ -371,6 +402,11 @@
+ 			} else {
+ 				r_z_list[zidx] = ci;
+ 				r_z_last_list[zidx] = ci;
++#if defined(ANDROID_ENABLED) || defined(STS2_CANVAS_DISPATCH_HOST)
++				if (sts2_sparse_z) {
++					sts2_z_used[zidx / 64] |= uint64_t(1) << (zidx % 64);
++				}
++#endif
+ 			}
+ 
+ 			ci->z_final = p_z;
