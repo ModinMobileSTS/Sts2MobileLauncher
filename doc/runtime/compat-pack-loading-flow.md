@@ -485,6 +485,8 @@ STS2Mobile.ModEntry
 
 ### Android 音频路由与后台静音
 
+- **前台功耗优化**：匹配的原版游戏未加载 MOD 时，普通无参数音效不再查询整套参数，固定的声音监听位置无需每帧重发。位置变化后恢复实时跟踪。音乐、环境声、带参数音效和音量仍按原游戏处理，不改变音频缓冲、采样率、输出设备或命令提交频率。关闭「功耗优化」并重启可对照。
+
 - **Bank 版本**：APK 中的 Android FMOD 核心/Studio/Godot 原生桥一起与 PC 版 2.03.06 对齐；打包从本机 FMOD Android 插件来源校验三件套 SHA 后替换旧 2.02 参考库。原版与 MOD bank 能否加载仍取决于实际文件/平台内容；不能仅凭格式头或成功打包断言 MOD 音频已在真机恢复。构建配置见 [构建说明](../build/building-and-packaging.md#4-同步大型-runtime)。
 - **耳机路由**：Java FMOD shim 同时支持当前 native 的 `getDevices(int)` / 设备名/类型和旧接口 `getAudioDevices(int)`，统一过滤 remote-submix。接收有线耳机广播和 Android 音频设备增删回调；输出变化同时发送设备枚举更新与 AAudio 重连通知，包含 USB、经典蓝牙和 BLE。输出仍由 Android 默认媒体路由选择，不强制扬声器或通话 SCO。
 - **后台静音**：full compat 的 `AndroidAudioLifecyclePatches` 在游戏场景 Ready 后接管原版后台静音节点，遵守游戏内 `PrefsSave.MuteInBackground`。失焦/暂停时立即将 FMOD 与 Godot 音量设为零，并提交一次 `FmodServer.update()`，不再等 1 秒 Tween。FMOD Studio 音量修改会先进入命令队列，[必须调用 update 才会提交执行](https://www.fmod.com/docs/2.03/api/studio-guide.html#studio-system-processing)。恢复前台且应用/窗口均有焦点后，恢复当前 `SettingsSave.VolumeMaster`；用户原本设为零仍保持零。这里保证后台无声，不改变曲目播放进度，也不重建渲染窗口。offline bootstrap 与旧 full 包没有此修复。

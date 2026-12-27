@@ -113,6 +113,8 @@
 
 ## 5. Android 音频约束
 
+- **前台 FMOD（`PowerAudioCpu`）**：首菜单、已知版本、无 MOD、功耗开启、原包 `audio_manager_proxy.gdc` 和 remap 匹配才可安装。原生单监听器须已经提交相同变换且未被锁定；移动、退树和换脚本时只撤销自身持有的锁。仅无参数 `PlayOneShot` 省去空字典和参数遍历，保留原音量（含静音预热）、缺失事件诊断、每次创建/播放/释放、参数重载及循环语义。不得限频 `FmodServer.update()`，不得跨 bank 缓存事件或描述。回归 `FramePreparation.Tests` 的 `--power-only`、`AndroidAudioLifecycle.Tests`；真机以 `Android foreground audio` 与 FMOD 线程 Perfetto 对照核实。
+
 - **FMOD 2.03.06 三件套**：core、Studio 与 Godot release 桥必须作为配套单元同步（构建前 SHA 校验，拒绝 2.02 或混搭，移除依赖未打包 `libfmodL` 的旧 debug 桥）。
 - **JNI 合约（`tools/android/fmod-shim/org/fmod/FMOD.java`）**：同时提供 `getDevices(int)` 与旧 `getAudioDevices(int)`，一致过滤 remote-submix（type 25）；USB/蓝牙/有线输出增删须**同时**通知 `SetOutputEnumerationChanged` 与 `OutputAAudioHeadphonesChanged`（输入通知失败不挡输出通知）；保留默认媒体路由，不强扬声器、不启通话 SCO；BLE/助听禁用低延迟；重复 `FMOD.init` 幂等，close 后旧 callback 不影响新会话。
 - **`audio_compatibility_mode`**：`GodotApp.onCreate()` 在 native FMOD 初始化前读当前 profile settings 写入 shim；开启后 `supportsAAudio()`/`supportsLowLatency()` 返 `false`，需重启生效，不控制后台静音。

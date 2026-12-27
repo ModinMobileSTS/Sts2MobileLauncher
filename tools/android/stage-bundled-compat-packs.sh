@@ -114,6 +114,7 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/PowerTweenCpu.cs" \
     "STS2AndroidPortCompat/Patches/PowerIntentCpu.cs" \
     "STS2AndroidPortCompat/Patches/PowerMapPathCpu.cs" \
+    "STS2AndroidPortCompat/Patches/PowerAudioCpu.cs" \
     "STS2AndroidPortCompat/Patches/AndroidAudioCpuPatches.cs" \
     "STS2AndroidPortCompat/Patches/PowerParticles.cs" \
     "STS2AndroidPortCompat/Patches/PowerParticlesCombat.cs" \
