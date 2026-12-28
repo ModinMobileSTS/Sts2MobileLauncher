@@ -11,7 +11,7 @@
 - DEX 打包：`useLegacyPackaging = true`（APK 内压缩）。release 开启 R8 与资源裁剪，`android/runtime.pro` 保留 Godot、FMOD、托管桥、TLS、归档和 JavaSteam 反射入口；改动需检查签名验证、运行时切换、Steam 登录/云、MOD 和 JNI 回调。
 - Steam 子模块：`android/steam-protocol`、`android/steam-content`（JavaSteam `1.6.0`、OkHttp `5.3.2`、protobuf `4.31.1`、AndroidX Security Crypto、Android Prefab zstd、XZ）
 - flavor `mono` / 默认 build type `release`（`assembleMonoRelease`）/ ABI `arm64-v8a`
-- `applicationId`：`com.megacrit.sts2re` / `versionName`：`v0.1.15` / `versionCode`：`117`
+- `applicationId`：`com.megacrit.sts2re` / `versionName`：`v0.1.16` / `versionCode`：`118`
 - **注意**：`release` build type 当前保留 `debuggable true`（便于 `run-as` 验证）；容器系统自带 Java 可能只是 JRE，务必走 `tools/android/gradle-with-s2-env.sh <task>`（或先 `source tools/android/env-from-s2.sh`）。实际打包推荐走 `tools/package/*.sh`，不要裸跑 Gradle。
 - **外部参考仓库**：用 `tools/deps/prepare-external-projects.sh` 按 `tools/deps/external-github-projects.json` 准备可公开 clone 的仓库（`SlayTheAmethystModded`、`WorkshopAndroidDownloader`、`StS2-Launcher_Mod_Manager` 等），不下载商业/私有输入。
 
@@ -164,7 +164,7 @@ adb shell run-as com.megacrit.sts2re cat files/launcher/selected_instance.json
 ### 重点 Smoke Test（11 项）
 
 1. **首次入口**：首次打开进入欢迎向导/附加设置，而非直接进游戏。
-2. **内置包与 OTA 防降级**：断网新装“版本”页显示内置官方 full family `v0.8.1` 的 12 个 target（含 v0.115.0），核对 `installed_source.kind=bundled_asset` 与 ZIP SHA；联网同 SHA 显示已安装；显式安装更新后核对 `github_release`/tag/ZIP SHA，冷启动与默认“安装内置”不降级。
+2. **内置包与 OTA 防降级**：断网新装“版本”页显示内置官方 full family `v0.8.2` 的 12 个 target（含 v0.115.0），核对 `installed_source.kind=bundled_asset` 与 ZIP SHA；联网同 SHA 显示已安装；显式安装更新后核对 `github_release`/tag/ZIP SHA，冷启动与默认“安装内置”不降级。
 3. **Payload 导入与多配置**：本地 PC zip 或 Steam 下载后 `files/payloads/<id>/game/.payload_manifest.json`（Steam 含 `source.kind=steam_depot`）与 `SlayTheSpire2.pck` 存在并创建 `instance.json`；切换版本不复制回 `files/game/`。
 4. **兼容包推荐与在线切换**：新建配置按版本填推荐包，无全局选中包；删 payload 或 compat 后配置保留并标缺失；缺包 Sheet 优先 full 再 offline；移除本地 full 包后，手动绑定 offline 的配置在风险弹窗可见在线匹配，点“下载、切换并启动”后才改写该 profile，核对两份 selected JSON 与 staging 文件。
 5. **启动与日志采集**：`files/instances/<profile_id>/logs/android-launch.log` 可见 selected compat pack 与 `Loading imported game PCK`；全局 `files/logs/sts2.log` 含应用内采集 logcat（`Sts2Re`/`GODOT`/`[STS2Mobile]`）。

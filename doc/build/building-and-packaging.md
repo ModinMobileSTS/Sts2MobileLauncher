@@ -93,9 +93,9 @@ v0.111.1 与 v0.111.0 复用现有 V1110 引用、`ReferenceFlavor=original-v0.1
 - 默认 build type：`release`，脚本执行 `assembleMonoRelease`
 - ABI：`arm64-v8a`
 - applicationId：`com.megacrit.sts2re`
-- versionName/versionCode：`v0.1.15` / `117`
+- versionName/versionCode：`v0.1.16` / `118`
 
-APK 中 DEX 不压缩（`useLegacyPackaging = false`），便于 Android 从 APK 直接映射并回收未使用的代码页，代价是 APK 更大；不改变原生库装载方式。本地开发/验证未发布兼容包改动请使用 `COMPAT_PACK_BUILD_MODE=matrix tools/package/build_importer_apk.sh`。
+发行 APK 压缩 DEX（`useLegacyPackaging = true`），开启 R8 和资源裁剪。双运行时的打包方式见[双运行时构建](#coreclr)。本地开发/验证未发布兼容包改动请使用 `COMPAT_PACK_BUILD_MODE=matrix tools/package/build_importer_apk.sh`。
 
 `release` build type 当前保留 `debuggable true`，便于本地 sideload 和 `run-as` 验证。package 脚本使用 `RELEASE_KEYSTORE_*` 或 `local.properties` 中的签名配置；本地测试默认可使用 Android debug keystore。**已发布过 APK 后，更新必须保留原 keystore 中的同一私钥和证书**；即使原来使用 debug 证书，也不能直接换成新 release key 或重新生成同名 debug keystore，否则旧用户不能正常覆盖安装。正式发布的安全策略需单独规划，不能把更换签名 key 当作补齐签名方案。
 
@@ -182,7 +182,7 @@ STS2_NATIVE_MODE=full tools/package/build_importer_apk.sh
 - 自编引擎按共同祖先下的兄弟顺序比较树内节点，在分组派发时共享只读快照。验证要覆盖内部子节点、重排、重新挂接、回调内增删组成员、相对及唯一节点路径。GLES 在同一绘制段内复用纹理查询和纹理单元状态，检查嵌套裁剪、自定义采样器和普通纹理交替，不以调用次数代替像素检查。
 - 着色器编译时复用关键字和内置函数索引，减少首次显示粒子时的解析开销；不保留已无人使用的材质。节点回池时按信号查询连接，不改断开规则。GLES 对反复刷新的小型 2D 网格按字节比对颜色和 UV，最多保留 256 KiB 属性数据；只对完整替换的 2D 顶点流允许驱动另用存储，局部改动保留其他顶点。
 - 自编引擎复用内置控件和窗口的主题继承链，不缓存主题值；变体优先级、动态改色、重新挂接和扩展类仍按当前主题解析。自编 Mono 在串行全堆回收时预取即将扫描的对象，不改变根、标记顺序、转移或回收条件。真机对照须覆盖主题变更与重挂、跨代引用、固定对象和多次完整回收。
-- 本地 matrix 为 `0.8.2-dev.1`，无官方 revision。覆盖安装时比 `0.8.1` 新、比正式 `0.8.2` 旧；不修改官方发布 pin。测试[使用底层优化](../runtime/compat-pack-loading-flow.md#performance-preloading)需配套 `full` 和本地 matrix（或后续发布的 `v0.8.2` 官方包），不能用官方旧包代替。
+- 本地 matrix 为 `0.8.2-dev.1`，无官方 revision。覆盖安装时比 `0.8.1` 新、比正式 `0.8.2` 旧。[使用底层优化](../runtime/compat-pack-loading-flow.md#performance-preloading)需配套自编运行时和 `v0.8.2` 完整包；测试未发布改动见[同版本覆盖](#bionic-steam)。
 - 自编 GLES 在进度画面扫描公共资源、`res://scenes`（不含 `scenes/debug`）、`res://materials` 和 `res://shaders` 的文本场景、材质与独立 `.gdshader`。`2d-v5` 补齐默认画布的图元绘制，升级后旧扫描记录失效一次。只准备 2D 程序，跳过无关贴图、骨骼和字体，按实际绘制方式准备画布程序及内置裁剪、分组合成。部分 2D 粒子可共用同一程序，各材质仍独立控制渐变、曲线和运动。选角、换幕及进房时补充新材质。模板引擎、Vulkan、禁用 GLES 缓存或驱动不支持程序二进制时不运行预热。清缓存不会影响存档，但下次启动要重新准备。
   MOD 覆盖的二进制材质留给游戏正常加载，不在启动时当成文本解析。更换 MOD 组合后，即使程序二进制仍在，也可能重新扫描材质。回归时除空缓存和原样重启外，还要保留二进制切换 MOD 组合，确认重新扫描、动态纹理更新和进入菜单都能完成；不需要先清空缓存。
 - 纯 2D 的普通单视图目标不预留 3D 深度纹理，首次需要 3D 时再挂接。空画布不占用绘制缓冲槽，大批绘制按需续用新缓冲。动态灰度字形首张图集按字号小页起步，后续可扩页，不降低字形像素尺寸。真机检查 2D 转 3D 遮挡、跨缓冲绘制、中文字形和描边扩页；对比内存时分别列出 RSS、换出量和渲染器统计，三者不能直接相加。
@@ -238,10 +238,10 @@ LD_PRELOAD=libgcc_s.so.1 "$DOTNET_BIN" run --project port-mod/tests/CombatHotPat
 <a id="coreclr"></a>
 ### Android ARM64 双运行时（CoreCLR 默认，Mono 兼容）
 
-按上节准备独立的 Godot 4.5.1、.NET 9.0.7 源码和构建工具，另需 Python 3.11+、可用的 NuGet 和 GitHub 下载。保留 .NET 9 SDK 编译兼容包。首次构建获取 .NET 11.0.1 官方 Android ARM64 运行库与 MonoMod 并逐项校验 SHA-256。当前签名 pin 早于双运行时支持，开发验证显式使用本地 `matrix`，不得用开发包冒充官方签名发行包。
+按上节准备独立的 Godot 4.5.1、.NET 9.0.7 源码和构建工具，另需 Python 3.11+、可用的 NuGet 和 GitHub 下载。保留 .NET 9 SDK 编译兼容包。首次构建获取 .NET 11.0.1 官方 Android ARM64 运行库与 MonoMod 并逐项校验 SHA-256。签名包 `v0.8.2` 支持双运行时，发行构建使用 `release`；仅验证尚未发布的兼容层改动时用 `matrix`。
 
 ```bash
-export PATH="$STS2_NATIVE_ROOT/env/bin:$PATH" STS2_NATIVE_MODE=dual COMPAT_PACK_BUILD_MODE=matrix
+export PATH="$STS2_NATIVE_ROOT/env/bin:$PATH" STS2_NATIVE_MODE=dual COMPAT_PACK_BUILD_MODE=release
 source tools/android/env-from-s2.sh
 STS2_NATIVE_MODE=template tools/android/sync-runtime-from-references.sh
 bash tools/android/native/build-mono.sh "$STS2_NATIVE_ROOT"
@@ -462,10 +462,10 @@ REFERENCE_FLAVOR=original tools/android/build-port-mod.sh
 <a id="bionic-steam"></a>
 ### 5.1 原版 Steam 联机与同版本覆盖测试
 
-本地 `matrix` 用同一个 `sts2-android-compat` 完整包支持本地和 Steam 联机，不再设置单独的包 ID 或名称。要在已安装内置 `0.8.1` 的设备上测试，使用相同的版本号；默认开发版 `0.8.1-dev.1` 会被防降级规则拦截：
+签名包 `v0.8.2` 用同一个 `sts2-android-compat` 完整包支持本地和 Steam 联机。要在已安装内置 `0.8.2` 的设备上测试未发布的兼容层改动，使用相同的版本号；默认开发版 `0.8.2-dev.1` 会被防降级规则拦截：
 
 ```bash
-COMPAT_PACK_BUILD_MODE=matrix COMPAT_MATRIX_VERSION=0.8.1 \
+COMPAT_PACK_BUILD_MODE=matrix COMPAT_MATRIX_VERSION=0.8.2 \
 tools/package/build_importer_apk.sh
 ```
 
@@ -496,7 +496,7 @@ android/assets/compat_packs/sts2-android-compat.zip
 android/assets/compat_packs/sts2-android-offline-bootstrap.zip
 ```
 
-默认 `COMPAT_PACK_BUILD_MODE=release`。`sts2-android-compat.zip` 是从 [官方 Release](https://github.com/ModinMobileSTS/sts2-android-compat/releases) 验签后原样内置的 schema 2 full family，当前固定 `v0.8.1`（revision 801，12 个 target）。`matrix` 本地模式生成相同结构的开发包：
+默认 `COMPAT_PACK_BUILD_MODE=release`。`sts2-android-compat.zip` 是从 [官方 Release](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.2) 验签后原样内置的 schema 2 full family，当前固定 `v0.8.2`（revision 802，12 个 target，支持 CoreCLR 和 Mono）。`matrix` 本地模式生成相同结构的开发包：
 
 ```text
 android/assets/compat_packs/sts2-android-compat.zip
@@ -614,11 +614,11 @@ python3 port-mod/tools/test-compat-release-signing.py
 )
 ```
 
-**正式发布（以下命令会上传）：**父仓库与 `port-mod` 均需干净；确保 submodule HEAD 已存在于目标 GitHub 仓库。`--revision` 必须高于历史发布，`--min-launcher-version-code` 按实际可安装的最低启动器设定。直接构建 matrix 可用 `COMPAT_MATRIX_REVISION` / `COMPAT_MIN_LAUNCHER_VERSION_CODE` / `COMPAT_MIN_LAUNCHER_VERSION_NAME` 或对应 CLI flags；本地开发默认 `0.8.1-dev.1`、最低 code 115、不声明 revision。SemVer 允许以该开发包更新旧 `0.8.0`，也保留将来升级到正式 `0.8.1` 的路径。
+**正式发布（以下命令会上传）：**父仓库与 `port-mod` 均需干净；确保 submodule HEAD 已存在于目标 GitHub 仓库。`--revision` 必须高于历史发布，`--min-launcher-version-code` 按实际可安装的最低启动器设定。直接构建 matrix 可用 `COMPAT_MATRIX_REVISION` / `COMPAT_MIN_LAUNCHER_VERSION_CODE` / `COMPAT_MIN_LAUNCHER_VERSION_NAME` 或对应 CLI flags；本地开发默认最低 code 115、不声明 revision。下例为已发布的版本，下一次发布须换用新 tag 和更大的 revision。
 
 ```bash
 port-mod/tools/publish-compat-release.sh \
-  --tag v0.8.1 --version 0.8.1 --revision 801 \
+  --tag v0.8.2 --version 0.8.2 --revision 802 \
   --min-launcher-version-code 115 --min-launcher-version-name v0.1.13 \
   --notes-file /path/to/release-notes.md
 ```
@@ -629,13 +629,13 @@ port-mod/tools/publish-compat-release.sh \
 
 ### 6.2 构建带官方兼容包的 APK
 
-1. 确认目标 tag 已按 [§6.1](#61-本地签名与发布官方兼容包) 发布 ZIP、`compat-index.json` 和 `compat-index.json.sig`，且签名 key id 受当前启动器信任。发布新版 APK 时把 [`tools/android/bundled-compat-release.json`](../../tools/android/bundled-compat-release.json) 中的 tag 更新到这次要随包交付的 Release（如发布后从 `v0.8.0` 改为 `v0.8.1`）；固定 tag 比依赖 `latest` 更可复现。
+1. 确认目标 tag 已按 [§6.1](#61-本地签名与发布官方兼容包) 发布 ZIP、`compat-index.json` 和 `compat-index.json.sig`，且签名 key id 受当前启动器信任。发布新版 APK 时把 [`tools/android/bundled-compat-release.json`](../../tools/android/bundled-compat-release.json) 中的 tag 更新到这次要随包交付的 Release；固定 tag 比依赖 `latest` 更可复现。
 2. 用默认模式打包。单次构建也可以覆盖 tag，不必改仓库：
 
    ```bash
    tools/package/build_importer_apk.sh
-   # 单次测试已发布的 tag；不改仓库 pin
-   COMPAT_BUNDLED_RELEASE_TAG=v0.8.0 tools/package/build_importer_apk.sh
+   # 单次使用指定的已发布 tag；不改仓库 pin
+   COMPAT_BUNDLED_RELEASE_TAG=v0.8.2 tools/package/build_importer_apk.sh
    ```
 
    显式设置 `COMPAT_BUNDLED_RELEASE_TAG=latest` 时，在线从官方 `releases/latest/download/` 获取索引和签名，从已签名索引解析最新正式 tag，再取该 tag 的 ZIP。只接受官方 GitHub HTTPS 和三个允许的重定向域名（`github.com`、`objects.githubusercontent.com`、`release-assets.githubusercontent.com`，最多五跳），沿用系统代理，不支持镜像或 URL 前缀。
@@ -719,7 +719,7 @@ tools/package/build_importer_apk.sh
 4. 执行 `local.properties` 中的 `android.gradle.task`（默认 `assembleMonoRelease`）。
 5. 检查[原生库及对齐](#fmod-16k)，验证 APK 的 v1/v2/v3 签名；稳定输出位置已有旧 APK 时比较证书，成功后复制到 `android.importer.dist`（默认 `dist/sts2-re-importer.apk`），移除输出位置残留的 `.idsig` 并输出 APK SHA-256。
 
-正式 APK 默认声明 `android:appCategory="game"` / `android:isGame="true"`，让 OEM 游戏/GPU 调度识别 `GodotApp`。设置页“系统”分区预加载下方及游戏内 Android 设置提供三挡刷新率：默认高刷、请求 60Hz、跟随系统，对应 `android_display_refresh_rate_mode=high/60hz/system`。旧高刷开关 true/false 迁移为 high/system；新字段优先，迁移后移除旧字段。60Hz 只接受当前尺寸下的近似 60Hz（含 59.94Hz）目标，设备不暴露目标时撤销旧请求并交回系统，不保证 OEM 采纳，也不改变游戏 FPS 上限或 VSync。`HighRefreshRateController` 只在 resumed + focused + render Surface 有效时应用，失焦、pause、destroy 或 Surface 销毁时取消延迟任务，以 100/500/1500ms 有限重试等待 Surface。Android 12+ 使用 `CHANGE_FRAME_RATE_ALWAYS`，同一 Surface 未变的请求不重复投票，三挡切换允许更新/撤销 vote，精确 mode 设置 ID，alternative-only 清空 ID 并使用刷新率偏好，随后有界验证实际 mode/Hz。不使用 `SurfaceControl` 或改 Surface 尺寸。“系统 → 性能面板”支持关闭、极简、简洁、完整，下次启动生效。内置 `v0.8.1` 支持轻量档；旧版 `v0.8.0` 只判断启动标记是否存在，三个开启档都会显示完整面板。
+正式 APK 默认声明 `android:appCategory="game"` / `android:isGame="true"`，让 OEM 游戏/GPU 调度识别 `GodotApp`。设置页“系统”分区预加载下方及游戏内 Android 设置提供三挡刷新率：默认高刷、请求 60Hz、跟随系统，对应 `android_display_refresh_rate_mode=high/60hz/system`。旧高刷开关 true/false 迁移为 high/system；新字段优先，迁移后移除旧字段。60Hz 只接受当前尺寸下的近似 60Hz（含 59.94Hz）目标，设备不暴露目标时撤销旧请求并交回系统，不保证 OEM 采纳，也不改变游戏 FPS 上限或 VSync。`HighRefreshRateController` 只在 resumed + focused + render Surface 有效时应用，失焦、pause、destroy 或 Surface 销毁时取消延迟任务，以 100/500/1500ms 有限重试等待 Surface。Android 12+ 使用 `CHANGE_FRAME_RATE_ALWAYS`，同一 Surface 未变的请求不重复投票，三挡切换允许更新/撤销 vote，精确 mode 设置 ID，alternative-only 清空 ID 并使用刷新率偏好，随后有界验证实际 mode/Hz。不使用 `SurfaceControl` 或改 Surface 尺寸。“系统 → 性能面板”支持关闭、极简、简洁、完整，下次启动生效。自 `v0.8.1` 起支持轻量档；旧版 `v0.8.0` 只判断启动标记是否存在，三个开启档都会显示完整面板。
 
 Java 不再把 `fullscreen_render_size` 转换为 Godot `--resolution`。根窗口始终使用 `CanvasItems`：Auto 比例取 UI scale target，固定比例取对应 fixed target，`global_scale` 独立作为 `ContentScaleFactor`。游戏内切换 `fullscreen_render_size` 后，compat 会先完成高层 `ContentScale*` setter，再只用 `RenderingServer.ViewportSetRenderDirectToScreen(false)`、`ViewportSetSize()` 与 `ViewportSetGlobalCanvasTransform()` 即时调整根 renderer RT；scene Window、输入变换与 Android Surface 均不改变，也不使用 `SurfaceHolder.setFixedSize()` 或 `ViewportAttachToScreen()`。`0x0` 恢复 native attachment 尺寸与原始 canvas transform；非零预设按当前 native attachment 比例以 Expand 语义覆盖请求矩形，例如 `2400x1080` 设备选择 `1280x720` 时实际 target 为 `1600x720`。自定义目标长边上限为 `max(4096, native 长边)`。根 Window `SizeChanged`、resume 与 ContentScale repair 后会重投 renderer 状态，因此动态切换前后内容相对大小与触控坐标保持不变，高刷 Surface 生命周期也不受分辨率切换影响。
 

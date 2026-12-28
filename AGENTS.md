@@ -10,7 +10,7 @@
 - **工程边界**：本仓库是 **Slay the Spire 2 Android 重构移植/启动器工程**，不是完整游戏源码仓库。**严禁提交**用户游戏 zip、解压后的完整 payload、original/reference DLL、大型 Godot/Mono runtime、keystore、兼容包 Ed25519 私钥、账号 token、商业游戏资源或 `.env` / `local.properties` / `.agent/`。
 - **Gradle 根在 `android/`**：不是传统 Android Studio `app/` 结构；容器系统 Java 可能只是 JRE，执行 Gradle 请用 `tools/android/gradle-with-s2-env.sh`，打包请用 `tools/package/*.sh`，不要裸跑 Gradle。
 - **寻找原版代码与本地参考输入**：统一从根目录 `.env` 与 `local.properties` 读取（模板见 `.env.example` / `local.properties.example`，由 `tools/env/load-local-config.sh` 加载）。
-- **`port-mod/` 是 git submodule**（<https://github.com/ModinMobileSTS/sts2-android-compat>，默认跟踪 `main`）：不要把它当父仓库普通目录混合提交；先在 `port-mod` 内提交，再更新父仓库指针。正式发行 APK 使用 `release` 模式验签后原样内置固定 tag 的官方 schema 2 full family ZIP（`tools/android/bundled-compat-release.json`，当前 `v0.8.1`），不得用本地 `matrix` 包替代签名发行包；`legacy` 多分支模式仅用于回退诊断。
+- **`port-mod/` 是 git submodule**（<https://github.com/ModinMobileSTS/sts2-android-compat>，默认跟踪 `main`）：不要把它当父仓库普通目录混合提交；先在 `port-mod` 内提交，再更新父仓库指针。正式发行 APK 使用 `release` 模式验签后原样内置 `tools/android/bundled-compat-release.json` 固定的官方 schema 2 full family ZIP，不得用本地 `matrix` 包替代签名发行包；`legacy` 多分支模式仅用于回退诊断。
 - **`offline-bootstrap/` 是严格独立边界**：不读取 `port-mod/targets`、不接受 `ReferenceFlavor`、不静态引用 `sts2.dll`、不含 `STS2_TARGET_*` 分支；输出 `sts2-android-offline-bootstrap.zip`，仅在没有任何 full compat 包按 SHA/version 命中时作为最低优先级 fallback，未知 API 语义 fail closed。
 - **文档同步与本地 Changelog**：
   - 用户可见/长期说明更新 `README.md` 与 `doc/`；

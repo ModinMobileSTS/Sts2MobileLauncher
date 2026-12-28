@@ -84,7 +84,7 @@
   - 拼接 renderer/log 参数并固定追加 `--force-steam off`；**禁止**把 `fullscreen_render_size` 转为 `--resolution`（由 full compat 动态 RT 协调器应用）。
   - `log_level`（`off`/`info` 默认/`debug`/`very_debug`）转为 STS2 `-log <LogType> <LogLevel>`（覆盖 Generic/Network/Actions/GameSync/VisualSync）；选择 `off` 时完全禁用 `godot.log` 与 `sts2.log` 且不追加 `-log`。
   - 有导入本体 PCK 时先传双参数 `--main-pack <abs_path>`，并在其后追加单个 `--main-pack=<同一绝对路径>` 供普通 MOD 的 `OS.GetCmdlineArgs()` 读取（Godot 4.5.1 会消费原双参数；不得用等号形式替代原双参数，不暴露 bootstrap PCK，不改写 `OS.GetExecutablePath()`）。无本体时使用 `assets/bootstrap.pck`。
-  - `android_performance_overlay_mode=off/minimal/compact/full`（默认 `off`，下次启动生效；两种轻量档不走 CPU/GPU 帧时间与硬件查询；旧值 `1` 读作 `full`；内置 `v0.8.1` 支持，旧 `v0.8.0` 显示完整，offline bootstrap 不含面板），启动时清理或写入 `<files>/launcher/enable_debug_menu.flag`。回归：`PerformanceOverlaySettingsTest`。overlay 源自 `godot-extended-libraries/godot-debug-menu`（MIT），位于 `port-mod/overlay/addons/debug_menu/`。
+  - `android_performance_overlay_mode=off/minimal/compact/full`（默认 `off`，下次启动生效；两种轻量档不走 CPU/GPU 帧时间与硬件查询；旧值 `1` 读作 `full`；自 `v0.8.1` 起支持，旧 `v0.8.0` 显示完整，offline bootstrap 不含面板），启动时清理或写入 `<files>/launcher/enable_debug_menu.flag`。回归：`PerformanceOverlaySettingsTest`。overlay 源自 `godot-extended-libraries/godot-debug-menu`（MIT），位于 `port-mod/overlay/addons/debug_menu/`。
 - **游戏分类、旋转与刷新率**：
   - Manifest 默认声明 `android:appCategory="game"` / `android:isGame="true"`、`GodotApp` 默认 `sensorLandscape`。
   - `android_screen_rotation_mode`：`user_landscape`（默认）、`auto`（`SCREEN_ORIENTATION_SENSOR_LANDSCAPE` + 重力计强转）、`landscape`、`reverse_landscape`、`portrait`（“竖屏，需配合竖屏 MOD”，Java 设 `SCREEN_ORIENTATION_PORTRAIT` 并停横屏重力强转，full compat 同步 `ScreenOrientation.Portrait` 与竖屏画布，不检测/下载/自动启用 MOD）。回归：`ScreenRotationSettingsTest`。

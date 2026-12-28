@@ -23,7 +23,7 @@
 
 ### 版本基线与差异备忘
 
-- **当前内置基线**：默认官方内置 full family 为 `v0.8.1`（revision 801，12 个 target，pin 在 `tools/android/bundled-compat-release.json`）；本地 `matrix` 使用 `0.8.2-dev.1`（不声明 revision）构建 12 个 active target。
+- **当前内置基线**：默认官方内置 full family 为 `v0.8.2`（revision 802，12 个 target，支持 Mono / CoreCLR，pin 在 `tools/android/bundled-compat-release.json`）；本地 `matrix` 的 `0.8.2-dev.1` 无 revision，不能自动覆盖已安装的正式 `0.8.2`。
 - **原版引用目录要求**：每个 `STS2_ORIGINAL_*_REFERENCE_DIR` 需包含 `sts2.dll`、`GodotSharp.dll`、`0Harmony.dll`。`NetErrorInfo` 的异步建房结果还需要原版 `Steamworks.NET.dll` 枚举布局，统一由 `Directory.Build.targets` 引用而不复制；Steam 离线回归所有 target 使用完整的同版 Windows PC 引用，不能用仅三件套的精简 GDRE 目录。
 - **`v0.109.x`**：`v0.109.0` target id 为兼容既有 profile 保持不变，同一 variant 支持 v0.109.0/v0.109.1 并显示为 v0.109.x。
 - **`v0.110.x`**：v0.110.0 因输入、联机协议、存档与玩法 API 变化使用独立 `v0.110.0` target；v0.110.1 与其托管 API/compat IL 等价，共享该 target。v0.110.0 / v0.110.1 DLL SHA 分别为 `7a259236...` / `7c446efa...`。
@@ -46,7 +46,7 @@
 ## 2. 兼容包与离线启动层关键文件
 
 - `.gitmodules`：`port-mod` submodule GitHub URL 与默认 branch（`main`）。
-- `tools/android/bundled-compat-release.json`：默认发行 APK 的固定官方 tag，当前 `v0.8.1`。
+- `tools/android/bundled-compat-release.json`：默认发行 APK 的固定官方 tag。
 - `tools/android/bundled-compat-packs.json`：legacy 内置兼容包列表（`compat/v0.103.2`、`compat/v0.106.1-beta`、`compat/v0.107.0-beta`）。
 - `port-mod/targets/active/*/target.json`：flat matrix target 描述（target id、支持版本、`steam_branch`、`ReferenceFlavor`、compile constants、原版引用来源、单字符串或数组形式的 `sts2_dll_sha256`）。停止维护旧版本时移到 `targets/archived/`。
 - `port-mod/compat_manifest.*.json`：legacy schema 1 manifest（旧发布包或诊断包用）。
@@ -93,7 +93,7 @@
   - 缺包 Sheet、离线确认/失败 Dialog、“版本 → 兼容包”复用现有滚动容器；无本地 full 命中时允许显式下载并继续，后台检查不安装、不弹窗。
 - **弹窗主动强刷**：缺包或离线兜底弹窗的在线区可用时，若无进行中的检查、未报告信任公钥未配置且缓存无当前 payload 的可安装推荐，打开弹窗主动强刷索引；同一 Activity 用 `elapsedRealtime()` 做 45 秒防抖，不影响静默冷却或管理页手动刷新。
 - **发布版本与密钥**：
-  - 首个公开兼容包 [v0.8.0](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.0)（revision 800，11 target）用于 OTA 联调；默认内置 [v0.8.1](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.1)（revision 801，12 target，新增 v0.115.0）。官方包最低启动器 versionCode 为 115；未内置 `sts2-compat-release-v1` 公钥的旧 APK 不信任索引。
+  - [v0.8.0](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.0)（revision 800）用于 OTA 联调；[v0.8.1](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.1)（801）新增 v0.115.0；[v0.8.2](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.2)（802）保留全部 12 个 target，支持双运行时。最低安装 versionCode 为 115；未内置 `sts2-compat-release-v1` 公钥的旧 APK 不信任索引。仅更新兼容包不会给旧 APK 增加运行时。
   - `.env` 中 `COMPAT_RELEASE_SIGNING_KEY_FILE` 指向仓库外 Ed25519 PEM 私钥（`COMPAT_RELEASE_SIGNING_KEY_ID` 默认 `sts2-compat-release-v1`），与 APK keystore 无关；仅公钥进入 `CompatPackReleaseTrust`，轮换见 `doc/build/building-and-packaging.md` §6.1。
   - `COMPAT_PACK_BUILD_MODE` / `compat.pack_build_mode` 支持 `release`（默认，需 Python `cryptography`，不需私钥）、`matrix`（编未发布源码）或 `legacy`（诊断）；`COMPAT_BUNDLED_RELEASE_TAG` / `compat.bundled_release_tag` 可覆盖固定 tag（`latest` 须显式选用）；离线用 `COMPAT_BUNDLED_RELEASE_DIR` / `compat.bundled_release_dir` 指定签名三件套目录。显式环境变量优先于 `.env` / `local.properties`。
 - **内置包防降级**：

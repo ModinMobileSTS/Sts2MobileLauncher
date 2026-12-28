@@ -92,7 +92,7 @@ Steam Cloud 与 WebDAV 会分别同步普通存档（`profile1–3/saves`）和 
 
 游戏内一次 Android 返回手势或按键只会取消或暂停一次，连续两次返回仍分别生效。实体键盘 Esc 的按下、松开和自定义键位不变。
 
-**设置 → 操作 → 外设操作（PC 模式）** 默认关闭。开启后，下次启动就使用原版键鼠和手柄交互，不需要先动鼠标，触屏也不会切回触控模式。暂停触摸预览、额外确认、移动端手牌和提示调整、悬浮表情按钮及菜单手指拖动。内置键盘、悬浮键鼠和键盘自动弹出也暂停，仍可手动打开系统键盘。关闭后重启即可恢复原有触控偏好与自动切换。游戏内效果需要含此功能的完整兼容包，已发布的 v0.8.1 和离线包不支持。
+**设置 → 操作 → 外设操作（PC 模式）** 默认关闭。开启后，下次启动就使用原版键鼠和手柄交互，不需要先动鼠标，触屏也不会切回触控模式。暂停触摸预览、额外确认、移动端手牌和提示调整、悬浮表情按钮及菜单手指拖动。内置键盘、悬浮键鼠和键盘自动弹出也暂停，仍可手动打开系统键盘。关闭后重启即可恢复原有触控偏好与自动切换。游戏内效果需 v0.8.2 或更新的完整兼容包，旧版和离线包不支持。
 
 兼容包还会用游戏自带本地化字体补齐 Godot 独立下拉弹窗（包括 `OptionButton` 的选项与分隔行）；部分三星 ROM 不会替这些弹窗可靠选择中文字体。此修复保留原字体与已有 fallback，也不额外打包游戏字体。
 
@@ -187,9 +187,9 @@ tools/android/sync-runtime-from-references.sh
 ```bash
 tools/android/stage-bundled-compat-artifacts.sh
 ```
-现在默认会从单个 checkout 构建 schema 2 扁平化 full family 包，并同时构建最低优先级的通用离线保底包。离线包的 wildcard 只代表允许尽力尝试，不是任意未来版本的兼容保证；probe v2 只接管已理解的运行时 API 形状，在真实 ModelDb 初始化成功后才标记通过，并避免已知失败的相同 pack/version/payload SHA 组合再次自动选中。可单独运行 `offline-bootstrap/tools/test-offline-contract.sh`，验证合成 API 变更和本机已配置的所有原版引用。
+启动器 `v0.1.16` 默认验签并原样内置[官方兼容包 v0.8.2](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.2)（revision 802，支持 CoreCLR 和 Mono），另行构建最低优先级的通用离线兜底包。离线包的 wildcard 只代表允许尽力尝试，不是任意未来版本的兼容保证；probe v2 只接管已理解的运行时 API 形状，在真实 ModelDb 初始化成功后才标记通过，并避免已知失败的相同 pack/version/payload SHA 组合再次自动选中。可单独运行 `offline-bootstrap/tools/test-offline-contract.sh`，验证合成 API 变更和本机已配置的所有原版引用。
 
-当前 Steam `public-beta` build `26909018` 的原版版本号是 **v0.114.0**，不是 v0.113.2。现有 full family 兼容包 `0.7.3-dev` 加入独立的 v0.114.0 target（共 11 个），按原版 DLL 匹配并复用 v0.113 的 Android 补丁。原有 v0.113.x 和正式版 v0.111.1 target 不变。
+完整包保留全部 12 个兼容目标，包括正式版 **v0.111.1** 和 Steam `public-beta` **v0.115.0**（build `27301894`）。测试未发布的兼容层改动时才使用 `COMPAT_PACK_BUILD_MODE=matrix`，详见[构建与发布流程](doc/build/building-and-packaging.md#6-构建内置兼容包)。
 
 当前启动配置没有可用兼容包时，点击启动不再只显示错误，而会打开推荐 Bottom Sheet：先推荐与当前本体匹配的内置或已安装 full target；只有没有 full target 命中时，才提供通用离线兜底。用户点“使用推荐并继续”后才会修改当前启动配置，也可以直接从面板进入兼容包管理。
 

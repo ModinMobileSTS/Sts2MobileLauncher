@@ -72,7 +72,7 @@
   - 多人读档玩家 ID 对齐：`RunSaveManager.LoadAndCanonicalizeMultiplayerRunSave()` 优先当前 ID，其次隐藏 Android-only 字段 `lan_multiplayer_save_player_id`（须保留在 merge 列表）、旧自动 LAN peer ID 或单玩家唯一 `NetId`。
 - **`ExtendedMultiplayerRoomPatches`**（`max_multiplayer_players > 4` 实验容量）：只补已确认的四槽断点——宝箱按同步器遗物数动态建/排 holder、保第五人焦点并分散奖励/猜拳手势（v113 保留 1–6 预置与 Large reveal，仅更大容量补布局），休息点在原版 `_Ready()` 按玩家索引前建有序角色容器；不改宝箱生成、投票、归属、玩法或协议。回归：`port-mod/tools/test-extended-multiplayer-rooms.sh`。
 - **原版 Steam 联机（`BionicSteam`）**：
-  - 与 LAN 共用 `sts2-android-compat`，保留 `--force-steam off`；同版本覆盖测试用 `COMPAT_PACK_BUILD_MODE=matrix COMPAT_MATRIX_VERSION=0.8.1`（不声明 revision，不动签名 pin，见 `doc/build/building-and-packaging.md#bionic-steam`）。
+  - 与 LAN 共用 `sts2-android-compat`，保留 `--force-steam off`；同版本覆盖测试用 `COMPAT_PACK_BUILD_MODE=matrix COMPAT_MATRIX_VERSION=0.8.2`（不声明 revision，不动签名 pin，见 `doc/build/building-and-packaging.md#bionic-steam`）。
   - 旧 `sts2-android-compat-bionic` 只迁移 `bundled_asset` 且主线有同 target 完整联机支持时合并（保留 target、来源和旧文件，不隐藏手动导入包或绕过同版本外部包保护）。
   - 设备偏好按 profile id 存获准 SteamID（默认关，不写入存档或 `instance.json`，删配置时清除；旧设备授权仅首次 bootstrap 前迁给已选现存配置）；授权 SteamID 绑定一次性启动凭据，`--sts2-bionic-steam` 只由启动器签发，不接受外部指定。
   - 仅匹配的 schema 2 full `bionic_steam_api=1` + 锁定 `Steamworks.NET` + 私有导入五库可用；严禁打包 Valve 原生库或重用他人/未许可会话。JNI 全局登录管道与游戏单线程回调管道分离；不伪造 PC 平台、不跳订阅、不用 LAN 伪装、不重写消息/握手。
