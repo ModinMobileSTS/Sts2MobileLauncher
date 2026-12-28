@@ -143,7 +143,7 @@ With an updated pack, CoreCLR and the paired Mono runtime warm up the first turn
 
 On supported builds, low-level optimizations also reduce temporary allocations when refreshing the hand and querying combat effects. MODs still see each playability check and can change the roster, card visibility and effect order between queries.
 
-With the updated full pack and supported RitsuLib releases, drawing and playing cards can avoid repeated scans when RitsuLib already has to check all combat effects. No MOD files need to be changed. Disable **Use low-level optimizations** and restart to compare.
+Keep **Use low-level optimizations** on to reduce stutter when drawing and playing cards with RitsuLib. The full pack built from this checkout recognizes the affected behavior regardless of the RitsuLib version, including 0.6.27. The signed v0.8.2 pack does not apply this optimization to 0.6.27. Restart the game after switching packs. No MOD files or saves need to be changed.
 
 Updated source-built Android runtimes reuse repeated short text shaping and font searches without slowing down overlay refreshes. When different packs use the same material UID, a verified explicit dependency can still select its own material. With the matching full pack, GLES startup preparation skips external inputs, not actual MOD rendering. Eligible first-turn MOD callbacks can be compiled in advance without executing them.
 
