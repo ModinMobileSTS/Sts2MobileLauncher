@@ -9,6 +9,7 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.util.SparseArray;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
@@ -30,7 +31,6 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 import java.util.List;
-import java.util.Locale;
 
 /**
  * In-app full PC keyboard panel with a floating segmented switcher above it.
@@ -55,15 +55,9 @@ final class BuiltinKeyboardView extends FrameLayout {
 		/** Live modifier state of the panel. */
 		BuiltinKeyboardState getState();
 
-		/** A key was pressed. {@code text} is non-empty for plain character keys. */
-		void onKeyTap(BuiltinKeyboardLayout.Key key, CharSequence text);
+		void onKeyDown(BuiltinKeyboardLayout.Key key);
 
-		void onLongPressModifier(BuiltinKeyboardLayout.Modifier modifier);
-
-		void onToggleCapsLock();
-
-		/** Modifier/caps state changed and highlighting must refresh. */
-		void onStateChanged();
+		void onKeyUp(BuiltinKeyboardLayout.Key key);
 
 		void onSelectBuiltinTab();
 
@@ -80,14 +74,10 @@ final class BuiltinKeyboardView extends FrameLayout {
 	private final KeyboardTabs tabs;
 	private final ImageButton closeButton;
 	private final int touchSlop;
-	private final Runnable longPressRunnable = this::handleLongPress;
-	private final Runnable repeatTick = this::handleRepeatTick;
+	private final SparseArray<Press> presses = new SparseArray<>();
+	private Press latchOwner;
 	private Insets safeInsets = Insets.NONE;
 	private boolean attached;
-	private BuiltinKeyboardLayout.Key pressedKey;
-	private long downEventTime;
-	private boolean longPressConsumed;
-	private boolean repeatRunning;
 
 	BuiltinKeyboardView(Activity activity, Listener listener) {
 		super(activity);
@@ -164,7 +154,7 @@ final class BuiltinKeyboardView extends FrameLayout {
 	}
 
 	void detach() {
-		cancelPress();
+		resetKeys();
 		if (!attached) return;
 		attached = false;
 		ViewParent parent = getParent();
@@ -175,6 +165,7 @@ final class BuiltinKeyboardView extends FrameLayout {
 
 	/** Shows the switcher alone so the user can come back from the system IME. */
 	void showSwitcherOnly() {
+		resetKeys();
 		setVisibility(VISIBLE);
 		canvas.setVisibility(GONE);
 		setBackground(null);
@@ -206,7 +197,7 @@ final class BuiltinKeyboardView extends FrameLayout {
 	}
 
 	void onHidden() {
-		cancelPress();
+		resetKeys();
 		setVisibility(GONE);
 	}
 
@@ -296,22 +287,6 @@ final class BuiltinKeyboardView extends FrameLayout {
 			if (!overCanvas && !overRect(x, y, tabs) && !overRect(x, y, closeButton)) return false;
 			animate().alpha(1f).setDuration(100).start();
 			requestDisallowInterceptTouchEvent(true);
-			if (overCanvas) {
-				beginKeyPress(event);
-				return true;
-			}
-		} else if (action == MotionEvent.ACTION_MOVE) {
-			if (pressedKey != null && movedBeyondSlop(event)) {
-				cancelPress();
-				return true;
-			}
-		} else if (action == MotionEvent.ACTION_UP) {
-			if (pressedKey != null) {
-				finishKeyPress(event);
-				return true;
-			}
-		} else if (action == MotionEvent.ACTION_CANCEL) {
-			cancelPress();
 		}
 		return super.dispatchTouchEvent(event);
 	}
@@ -320,54 +295,27 @@ final class BuiltinKeyboardView extends FrameLayout {
 		return x >= view.getLeft() && x <= view.getRight() && y >= view.getTop() && y <= view.getBottom();
 	}
 
-	private boolean movedBeyondSlop(MotionEvent event) {
-		if (downX < 0 || downY < 0) return false;
-		float dx = event.getX() - downX;
-		float dy = event.getY() - downY;
-		return dx * dx + dy * dy > (float) touchSlop * touchSlop;
-	}
-
-	private float downX = -1;
-	private float downY = -1;
-
-	private void beginKeyPress(MotionEvent event) {
-		downX = event.getX();
-		downY = event.getY();
-		downEventTime = event.getEventTime();
-		longPressConsumed = false;
-		BuiltinKeyboardLayout.Key hit = hitTestCanvas(downX - canvas.getLeft(), downY - canvas.getTop());
-		pressedKey = hit;
-		if (hit == null) {
-			canvas.invalidate();
-			return;
+	void resetKeys() {
+		// Release chord targets before dropping the modifiers they used.
+		for (int i = 0; i < presses.size(); i++) {
+			Press press = presses.valueAt(i);
+			removeCallbacks(press);
+			if (press.down) listener.onKeyUp(press.key);
 		}
+		presses.clear();
+		latchOwner = null;
+		listener.getState().reset();
 		canvas.invalidate();
-		postDelayed(longPressRunnable, LONG_PRESS_MS);
 	}
 
-	private void finishKeyPress(MotionEvent event) {
-		removeCallbacks(longPressRunnable);
-		BuiltinKeyboardLayout.Key hit = pressedKey;
-		pressedKey = null;
-		canvas.invalidate();
-		if (hit == null) return;
-		BuiltinKeyboardLayout.Key released = hitTestCanvas(event.getX() - canvas.getLeft(), event.getY() - canvas.getTop());
-		if (released != hit) return;
-		if (!longPressConsumed) {
-			handleTap(hit);
+	private boolean isKeyPressed(BuiltinKeyboardLayout.Key key) {
+		for (int i = 0; i < presses.size(); i++) {
+			BuiltinKeyboardLayout.Key other = presses.valueAt(i).key;
+			if (other == key || (key.kind == BuiltinKeyboardLayout.Kind.MODIFIER && other.modifier == key.modifier)) {
+				return true;
+			}
 		}
-		setRepetitionIdle();
-	}
-
-	private void cancelPress() {
-		removeCallbacks(longPressRunnable);
-		setRepetitionIdle();
-		if (pressedKey != null) {
-			pressedKey = null;
-			canvas.invalidate();
-		}
-		downX = -1;
-		downY = -1;
+		return false;
 	}
 
 	private BuiltinKeyboardLayout.Key hitTestCanvas(float x, float y) {
@@ -397,62 +345,92 @@ final class BuiltinKeyboardView extends FrameLayout {
 		return null;
 	}
 
-	private void handleTap(BuiltinKeyboardLayout.Key key) {
-		performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-		switch (key.kind) {
-			case MODIFIER:
-				listener.getState().tapModifier(key.modifier);
-				listener.onStateChanged();
-				break;
-			case CAPS_LOCK:
-				listener.onToggleCapsLock();
-				break;
-			case SWITCH:
-				listener.onSelectSystemTab();
-				break;
-			default:
-				dispatchKey(key);
-				break;
+	/** One timer per finger. Pointer indices can change as other fingers lift. */
+	private final class Press implements Runnable {
+		final BuiltinKeyboardLayout.Key key;
+		final float x, y;
+		boolean consumed;
+		boolean down;
+		int latchedModifiers;
+
+		Press(BuiltinKeyboardLayout.Key key, float x, float y) {
+			this.key = key;
+			this.x = x;
+			this.y = y;
+		}
+
+		void start() {
+			BuiltinKeyboardState state = listener.getState();
+			if (key.kind == BuiltinKeyboardLayout.Kind.MODIFIER) {
+				state.setHeld(key, true);
+			} else if (key.kind == BuiltinKeyboardLayout.Kind.KEY) {
+				if (latchOwner != null) releaseLatch();
+				if (state.hasModifiers()) {
+					// A chord is a physical hold, even if the modifier finger lifts first.
+					for (int i = 0; i < presses.size(); i++) {
+						Press modifier = presses.valueAt(i);
+						if (modifier.key.kind == BuiltinKeyboardLayout.Kind.MODIFIER) {
+							modifier.consumed = true;
+							removeCallbacks(modifier);
+						}
+					}
+					latchedModifiers = state.latchedModifiers();
+					if (latchedModifiers != 0) latchOwner = this;
+					down = true;
+					listener.onKeyDown(key);
+				}
+				if (!isRepeatable(key)) return;
+			}
+			postDelayed(this, LONG_PRESS_MS);
+		}
+
+		@Override public void run() {
+			if (!consumed) {
+				consumed = true;
+				performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+				if (key.kind == BuiltinKeyboardLayout.Kind.MODIFIER) listener.getState().lockModifier(key.modifier);
+				else if (key.kind == BuiltinKeyboardLayout.Kind.CAPS_LOCK) listener.getState().toggleCapsLock();
+				else postDelayed(this, REPEAT_DELAY_MS);
+			} else {
+				listener.onKeyDown(key);
+				if (!down) listener.onKeyUp(key);
+				postDelayed(this, REPEAT_INTERVAL_MS);
+			}
+		}
+
+		boolean moved(float newX, float newY) {
+			float dx = newX - x;
+			float dy = newY - y;
+			return dx * dx + dy * dy > (float) touchSlop * touchSlop;
+		}
+
+		void finish(boolean commit) {
+			removeCallbacks(this);
+			BuiltinKeyboardState state = listener.getState();
+			if (commit && !consumed) {
+				performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+				switch (key.kind) {
+					case MODIFIER: state.tapModifier(key.modifier); break;
+					case CAPS_LOCK: state.toggleCapsLock(); break;
+					case KEY:
+						// Plain taps remain cancellable by sliding away before release.
+						if (!down) {
+							listener.onKeyDown(key);
+							listener.onKeyUp(key);
+						}
+						break;
+				}
+			}
+			if (down) listener.onKeyUp(key);
+			if (this == latchOwner) releaseLatch();
+			if (key.kind == BuiltinKeyboardLayout.Kind.MODIFIER) state.setHeld(key, false);
+			canvas.invalidate();
 		}
 	}
 
-	private void dispatchKey(BuiltinKeyboardLayout.Key key) {
-		BuiltinKeyboardState state = listener.getState();
-		CharSequence text = state.resolveText(key);
-		listener.onKeyTap(key, text);
-		if (state.onKeyDispatched()) {
-			listener.onStateChanged();
-		}
-	}
-
-	private void handleLongPress() {
-		BuiltinKeyboardLayout.Key hit = pressedKey;
-		if (hit == null) return;
-		longPressConsumed = true;
-		performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-		if (hit.kind == BuiltinKeyboardLayout.Kind.MODIFIER) {
-			listener.onLongPressModifier(hit.modifier);
-		} else if (hit.kind == BuiltinKeyboardLayout.Kind.CAPS_LOCK) {
-			listener.onToggleCapsLock();
-		} else if (hit.kind == BuiltinKeyboardLayout.Kind.KEY && isRepeatable(hit)) {
-			repeatRunning = true;
-			postDelayed(repeatTick, REPEAT_DELAY_MS);
-		}
-		canvas.invalidate();
-	}
-
-	private void handleRepeatTick() {
-		if (!repeatRunning || pressedKey == null) {
-			repeatRunning = false;
-			return;
-		}
-		dispatchKey(pressedKey);
-		postDelayed(repeatTick, REPEAT_INTERVAL_MS);
-	}
-
-	private void setRepetitionIdle() {
-		repeatRunning = false;
-		removeCallbacks(repeatTick);
+	private void releaseLatch() {
+		listener.getState().releaseLatched(latchOwner.latchedModifiers);
+		latchOwner = null;
 	}
 
 	private boolean isRepeatable(BuiltinKeyboardLayout.Key key) {
@@ -503,6 +481,43 @@ final class BuiltinKeyboardView extends FrameLayout {
 			stroke.setStyle(Paint.Style.STROKE);
 		}
 
+		@SuppressLint("ClickableViewAccessibility")
+		@Override public boolean onTouchEvent(MotionEvent event) {
+			int action = event.getActionMasked();
+			int index = event.getActionIndex();
+			if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+				if (action == MotionEvent.ACTION_DOWN && presses.size() != 0) resetKeys();
+				float x = event.getX(index), y = event.getY(index);
+				BuiltinKeyboardLayout.Key key = hitTestCanvas(x, y);
+				if (key != null && !isKeyPressed(key)) {
+					Press press = new Press(key, x, y);
+					presses.put(event.getPointerId(index), press);
+					press.start();
+					invalidate();
+				}
+			} else if (action == MotionEvent.ACTION_MOVE) {
+				for (int i = presses.size() - 1; i >= 0; i--) {
+					int pointer = event.findPointerIndex(presses.keyAt(i));
+					Press press = presses.valueAt(i);
+					if (pointer < 0 || press.moved(event.getX(pointer), event.getY(pointer))) {
+						presses.removeAt(i);
+						press.finish(false);
+					}
+				}
+			} else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
+				int id = event.getPointerId(index);
+				Press press = presses.get(id);
+				if (press != null) {
+					presses.remove(id);
+					press.finish((event.getFlags() & MotionEvent.FLAG_CANCELED) == 0
+						&& hitTestCanvas(event.getX(index), event.getY(index)) == press.key);
+				}
+			} else if (action == MotionEvent.ACTION_CANCEL) {
+				resetKeys();
+			}
+			return true;
+		}
+
 		@Override
 		protected void onDraw(@NonNull Canvas draw) {
 			if (rowHeight <= 0 || getWidth() <= 0) return;
@@ -535,7 +550,7 @@ final class BuiltinKeyboardView extends FrameLayout {
 
 		private void drawKey(Canvas draw, BuiltinKeyboardLayout.Key key, RectF bounds, float corner,
 				BuiltinKeyboardState state) {
-			boolean pressed = pressedKey == key;
+			boolean pressed = isKeyPressed(key);
 			boolean active = false;
 			boolean locked = false;
 			switch (key.kind) {
@@ -574,7 +589,7 @@ final class BuiltinKeyboardView extends FrameLayout {
 			label.setTextSize(textSize);
 			label.setColor(active || pressed
 				? ExtraSettingsUi.COLOR_ON_PRIMARY_CONTAINER : ExtraSettingsUi.COLOR_ON_SURFACE);
-			String glyph = key.isLetter() ? letterGlyph(key, state) : key.label;
+			String glyph = key.isLetter() ? key.resolveText(state.isShiftActive(), state.isCapsLock()) : key.label;
 			float centerY = bounds.centerY();
 			draw.drawText(glyph, bounds.centerX(),
 				centerY - (label.ascent() + label.descent()) / 2f, label);
@@ -595,10 +610,6 @@ final class BuiltinKeyboardView extends FrameLayout {
 			}
 		}
 
-		private String letterGlyph(BuiltinKeyboardLayout.Key key, BuiltinKeyboardState state) {
-			boolean upper = state.isShiftActive() ^ state.isCapsLock();
-			return upper ? key.baseText : key.baseText.toLowerCase(Locale.ROOT);
-		}
 	}
 
 	/** Floating segmented switcher drawn above the keyboard panel. */

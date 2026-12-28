@@ -25,7 +25,8 @@
 - 组件：`BuiltinKeyboardLayout` / `BuiltinKeyboardState` / `BuiltinKeyboardView` / `BuiltinKeyboardDispatcher` / `BuiltinKeyboardController` / `GodotKeyboardHost`（`GodotPlugin`，经 `GodotApp.getHostPlugins()` 注册，用于感知游戏主动请求文本输入）。
 - **物理按键路径硬约束**：104 键 PC 布局按键必须构造 `KeyEvent`（带当前 `metaState`）后调用 `GodotInputHandler.onKeyDown/onKeyUp`，**禁止**改 AAR、调包私有方法或自行注入 Godot `Input`；游戏忽略的键不额外适配。
 - 功能键行固定显示 Esc 与 F1–F12，无 Fn 折叠按钮/隐藏状态；测量、绘制与命中共用 `allRows()`。方向键显示 `↑ ↓ ← →`，仍发原 `KEYCODE_DPAD_*`，不作文本输入。
-- 修饰键单击 = 锁存一次（发完下一键自动解除），长按 = 锁定，Caps Lock 独立切换大小写；`LOCKED` 与开启的 Caps Lock 使用比 `OFF`/`LATCHED` 更深的背景；面板隐藏/`onPause` 必须清空所有锁存状态。
+- Ctrl/Alt/Shift/Win 必须经同一 handler 发送独立按下和松开，保留虚拟键盘来源；Godot 4.5.1 的 `GodotLib.key` 不传 `metaState`，只带数字键标志不能触发组合键。单击锁存一次，长按锁定；长按前与另一指组合不得在松手时再锁存。按 pointer ID 分别管理按键和定时器。Caps Lock 独立切换大小写；`LOCKED` 与开启的 Caps Lock 使用更深背景。
+- 切换、关闭、取消、失焦和暂停须清手势与锁定，先松目标键再松修饰键。已绑定输入来源时失焦和暂停会丢弃旧队列，须在新的活动期补齐释放，不重放按下。`GodotInputSourceHostTest` 经真实 Java 输入处理器核对原生边界的 Alt+1～5、一次性快捷键、来源与失焦恢复。
 - 与系统键盘共用键盘上方居中分段切换器（`BuiltinKeyboardView.KeyboardTabs`，系统键盘显示时常驻 IME 上方），任一时刻只显示一种；切回系统键盘经 `GodotKeyboardBridge.showSystemKeyboard()` 走原 `GodotIO.showKeyboard()` 路径，不改其 `GodotEditText` 代理与 `maxLength`/选区语义。返回键优先关闭内置键盘并切回系统键盘。
 - 音量上键与快捷面板的软键盘入口统一经 `GodotKeyboardBridge` 复用 Godot AAR 已创建并绑定 `GodotTextInputWrapper` 的透明 `GodotEditText`；**禁止**对渲染 `SurfaceView`、普通焦点 View 或 DecorView 直接调 `InputMethodManager.showSoftInput()`。只有 resumed + focused + Godot input ready 时才消费音量上键。软键盘发出的 F1–F12 非文本 `KeyEvent` 由 `GodotEditText` 窄监听器直交 `GodotInputHandler`，不伪装字符串、不新建 `TextEdit`/`EditText`。
 - `android_block_automatic_keyboard`（默认关闭）只抑制 Godot 主动请求时的自动键盘显示，同时保留音量上键、快捷面板和键盘悬浮按钮的显式打开路径；不得在 `GodotKeyboardBridge` 或 `BuiltinKeyboardController.showKeyboard()` 中全局拦截，否则会破坏手动入口。

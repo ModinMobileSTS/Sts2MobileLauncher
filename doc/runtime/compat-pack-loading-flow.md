@@ -221,7 +221,7 @@ Steam Cloud 与 WebDAV 的非强制同步使用逐文件的共同基线：仅本
 - “设置 → 操作 → 使用内置全键盘”（`android_builtin_full_keyboard`，默认关闭）启用应用内 PC 布局键盘，保留上方“全键盘 / 系统键盘”切换器；内置按键经 `GodotInputHandler.onKeyDown/onKeyUp` 走物理键盘路径，系统键盘继续复用原 Godot 输入代理。`BuiltinKeyboardLayout.Key` 在构造时将缺失的副标签统一保存为空字符串；空格键虽然有基础文本 `" "`，但没有副标签，不能把这种合法组合视为异常或在绘制时解引用 null。`BuiltinKeyboardViewTest.spaceIsUsableAfterTheFirstKeyboardDraw` 使用原生绘图覆盖面板首次绘制后点击空格的完整路径，避免仅测布局与触摸而漏掉 `onDraw()` 崩溃。
   - Esc 与 F1–F12 始终显示，左上角不再提供 Fn 折叠入口；切换系统键盘或收起重开后仍显示完整功能键行。方向键使用 `↑ ↓ ← →` 标签，继续发送物理方向键事件，不提交箭头字符。
   - 切换器右侧的关闭按钮会收起当前键盘与切换条，清空 Shift/Ctrl/Alt/Win/CapsLock 状态，但记住上次选择的键盘类型。系统键盘模式下，系统 IME 收起后切换条也自动隐藏；IME 尚未显示时的初始隐藏通知不会取消打开请求，切回全键盘后迟到的 IME 隐藏通知也不会关闭全键盘。系统模式的返回键交给 Android 收起 IME。
-  - Ctrl/Alt/Shift/Win 的持续锁定（`LOCKED`）使用更深背景，与未启用和只对下一键有效的锁存（`LATCHED`）区分；Caps Lock 开启时也使用深色。关闭键盘或离开游戏会清空这些状态。
+  - Ctrl/Alt/Shift/Win 可以用一根手指按住、另一根点目标键，也可以单点供下一键使用。长按到键帽变深色后松手即可持续锁定，例如依次点 `1` 到 `5` 发送 `Alt+1` 到 `Alt+5`；再点一次修饰键解锁。快捷键的效果由游戏或 MOD 的绑定决定。Caps Lock 单独切换，开启时也使用深色。切换键盘、关闭面板或游戏失焦会清空这些状态。
 - 快捷面板、鼠标左右键和键盘的悬浮按钮可以拖离初始位置，越过原按钮边界时仍完整显示。快捷面板入口松手后会自动贴边，键鼠按钮保留所选位置；按钮外的空白区域仍可操作游戏。
 - “设置 → 操作 → 键盘悬浮按钮”（`android_floating_keyboard_enabled`，默认关闭）提供独立的游戏内键盘入口，不申请系统悬浮窗权限，也不要求开启内置全键盘。点击时复用音量键/快捷面板的就绪检查与键盘路径：启用全键盘时打开上次选择的类型，未启用时打开系统软键盘。按钮可拖动，按安全区域比例独立保存位置，拖动/取消不打开键盘，空白区域不阻挡游戏触摸；收起键盘后按钮保留，暂停时拆除，返回游戏后按当前设置重建。开关写入当前 profile 的 `settings.save`，full compat 保存游戏设置时通过 `AndroidSettingsMerge` 保留。
 - “设置 → 操作 → 鼠标左右键悬浮按钮”（`android_floating_mouse_enabled`，默认关闭）独立于快捷面板，只在游戏 Activity 内显示，不申请系统悬浮窗权限。56dp 圆形按钮可拖动并记忆相对位置，避开系统栏/刘海；闲置 1.5 秒后淡至 20% 不透明度，操作时恢复。样式参考 [SlayTheAmethystModded](https://github.com/ModinMobileSTS/SlayTheAmethystModded)，输入逻辑和图标独立实现。

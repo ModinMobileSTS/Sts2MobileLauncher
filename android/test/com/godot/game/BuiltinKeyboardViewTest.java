@@ -6,7 +6,8 @@ import static org.junit.Assert.assertTrue;
 import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
-import android.os.Looper;
+import android.os.SystemClock;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
@@ -22,13 +23,15 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.ShadowLooper;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /** Panel wiring: floating switcher, key hit testing and modifier highlighting. */
 @RunWith(RobolectricTestRunner.class)
-@Config(manifest = Config.NONE, sdk = 35, shadows = AndroidLinuxTestShadow.class)
+@Config(manifest = Config.NONE, sdk = 35, qualifiers = "w1600dp-h1000dp-land-mdpi", shadows = AndroidLinuxTestShadow.class)
 public class BuiltinKeyboardViewTest {
 	private Activity activity;
 	private FakeListener listener;
@@ -42,25 +45,48 @@ public class BuiltinKeyboardViewTest {
 		activity.setContentView(new FrameLayout(activity));
 		view.attachTo(activity);
 		view.showBuiltin();
-		layoutPanel(1600, 1000);
+		// Let the host lay out the attached window before a hold advances the main looper.
+		ShadowLooper.idleMainLooper(50, TimeUnit.MILLISECONDS);
 	}
 
-	private void layoutPanel(int width, int height) {
+	static void layoutPanel(BuiltinKeyboardView view, int width, int height) {
 		view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
 			View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.AT_MOST));
 		view.layout(0, height - view.getMeasuredHeight(), width, height);
 	}
 
 	private void tapAt(float x, float y) {
-		long now = android.os.SystemClock.uptimeMillis();
-		dispatch(MotionEvent.ACTION_DOWN, x, y, now);
-		dispatch(MotionEvent.ACTION_UP, x, y, now + 40);
+		Finger finger = new Finger(0, x, y);
+		touch(view, MotionEvent.ACTION_DOWN, 0, finger);
+		touch(view, MotionEvent.ACTION_UP, 0, finger);
 	}
 
-	private void dispatch(int action, float x, float y, long when) {
-		MotionEvent event = MotionEvent.obtain(when, when, action, x, y, 0);
-		view.dispatchTouchEvent(event);
-		event.recycle();
+	record Finger(int id, float x, float y) {}
+
+	static Finger finger(BuiltinKeyboardView panel, int id, int row, int column) {
+		int[] center = keyCenter(panel, BuiltinKeyboardLayout.mainRows().get(row), column);
+		return new Finger(id, center[0], center[1]);
+	}
+
+	static void touch(BuiltinKeyboardView panel, int action, int index, Finger... fingers) {
+		MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[fingers.length];
+		MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[fingers.length];
+		for (int i = 0; i < fingers.length; i++) {
+			props[i] = new MotionEvent.PointerProperties();
+			props[i].id = fingers[i].id;
+			props[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
+			coords[i] = new MotionEvent.PointerCoords();
+			coords[i].x = fingers[i].x;
+			coords[i].y = fingers[i].y;
+		}
+		long now = SystemClock.uptimeMillis();
+		MotionEvent event = MotionEvent.obtain(now, now, action | (index << MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+			fingers.length, props, coords, 0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+		try {
+			assertTrue(panel.dispatchTouchEvent(event));
+		} finally {
+			event.recycle();
+		}
 	}
 
 	@Test
@@ -134,14 +160,89 @@ public class BuiltinKeyboardViewTest {
 
 	@Test
 	public void longPressLocksAModifier() {
-		int[] ctrlCenter = keyCenter(BuiltinKeyboardLayout.mainRows().get(4), 0);
-		long now = android.os.SystemClock.uptimeMillis();
-		dispatch(MotionEvent.ACTION_DOWN, ctrlCenter[0], ctrlCenter[1], now);
-		org.robolectric.shadows.ShadowLooper.idleMainLooper(600, java.util.concurrent.TimeUnit.MILLISECONDS);
-		dispatch(MotionEvent.ACTION_UP, ctrlCenter[0], ctrlCenter[1], now + 600);
+		Finger ctrl = finger(view, 3, 4, 0);
+		touch(view, MotionEvent.ACTION_DOWN, 0, ctrl);
+		ShadowLooper.idleMainLooper(600, TimeUnit.MILLISECONDS);
+		touch(view, MotionEvent.ACTION_UP, 0, ctrl);
 		assertEquals(BuiltinKeyboardState.ArmState.LOCKED,
 			listener.state.getState(BuiltinKeyboardLayout.Modifier.CTRL));
 		assertEquals(0, listener.taps.size());
+	}
+
+	@Test public void darkAltWorksWithTheSecondFingerAndStaysLockedForDigitsAfterLift() {
+		Finger alt = finger(view, 7, 4, 1);
+		Finger one = finger(view, 2, 0, 1);
+		touch(view, MotionEvent.ACTION_DOWN, 0, alt);
+		ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+		touch(view, MotionEvent.ACTION_POINTER_DOWN, 1, alt, one);
+		touch(view, MotionEvent.ACTION_POINTER_UP, 1, alt, one);
+		touch(view, MotionEvent.ACTION_UP, 0, alt);
+		for (int i = 2; i <= 5; i++) {
+			Finger digit = finger(view, 2, 0, i);
+			tapAt(digit.x, digit.y);
+		}
+		for (int i = 0; i < 5; i++) {
+			Tap tap = listener.taps.get(i);
+			assertEquals(KeyEvent.KEYCODE_1 + i, tap.key.keyCode);
+			assertEquals(KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON, tap.meta);
+		}
+		assertEquals(List.of(KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_2, KeyEvent.KEYCODE_3,
+			KeyEvent.KEYCODE_4, KeyEvent.KEYCODE_5), listener.releases);
+		tapAt(alt.x, alt.y);
+		tapAt(one.x, one.y);
+		assertEquals(0, listener.taps.get(5).meta);
+	}
+
+	@Test public void shortChordDoesNotLatchOrLockIfModifierLiftsBeforeTheDigit() {
+		Finger ctrl = finger(view, 4, 4, 0);
+		Finger alt = finger(view, 9, 4, 1);
+		Finger one = finger(view, 1, 0, 1);
+		touch(view, MotionEvent.ACTION_DOWN, 0, ctrl);
+		touch(view, MotionEvent.ACTION_POINTER_DOWN, 1, ctrl, alt);
+		touch(view, MotionEvent.ACTION_POINTER_DOWN, 2, ctrl, alt, one);
+		assertEquals(KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON,
+			listener.taps.get(0).meta & (KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON));
+		touch(view, MotionEvent.ACTION_POINTER_UP, 1, ctrl, alt, one);
+		ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+		touch(view, MotionEvent.ACTION_POINTER_UP, 0, ctrl, one);
+		touch(view, MotionEvent.ACTION_UP, 0, one);
+		assertEquals(List.of(KeyEvent.KEYCODE_1), listener.releases);
+		assertEquals(1, listener.taps.size());
+		assertEquals(0, listener.state.metaState());
+	}
+
+	@Test public void releasingAChordPreservesANewModifierArmedForTheNextKey() {
+		Finger alt = finger(view, 7, 4, 1);
+		Finger ctrl = finger(view, 4, 4, 0);
+		Finger one = finger(view, 1, 0, 1);
+		tapAt(alt.x, alt.y);
+		touch(view, MotionEvent.ACTION_DOWN, 0, one);
+		touch(view, MotionEvent.ACTION_POINTER_DOWN, 1, one, ctrl);
+		touch(view, MotionEvent.ACTION_POINTER_UP, 1, one, ctrl);
+		touch(view, MotionEvent.ACTION_UP, 0, one);
+		tapAt(one.x, one.y);
+		assertEquals(KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON, listener.taps.get(0).meta);
+		assertEquals(KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON, listener.taps.get(1).meta);
+		assertEquals(0, listener.state.metaState());
+	}
+
+	@Test public void movingOneFingerCancelsOnlyItsKeyAndCancelStopsRepeat() {
+		Finger alt = finger(view, 6, 4, 1);
+		Finger one = finger(view, 3, 0, 1);
+		Finger two = finger(view, 3, 0, 2);
+		touch(view, MotionEvent.ACTION_DOWN, 0, alt);
+		touch(view, MotionEvent.ACTION_POINTER_DOWN, 1, alt, one);
+		touch(view, MotionEvent.ACTION_MOVE, 0, alt, two);
+		touch(view, MotionEvent.ACTION_POINTER_UP, 1, alt, two);
+		assertEquals(List.of(KeyEvent.KEYCODE_1), listener.releases);
+		touch(view, MotionEvent.ACTION_POINTER_DOWN, 1, alt, two);
+		ShadowLooper.idleMainLooper(820, TimeUnit.MILLISECONDS);
+		assertTrue((listener.taps.get(2).meta & KeyEvent.META_ALT_ON) != 0);
+		touch(view, MotionEvent.ACTION_CANCEL, 0, alt, two);
+		ShadowLooper.idleMainLooper(1000, TimeUnit.MILLISECONDS);
+		assertEquals(List.of(KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_2), listener.releases);
+		assertEquals(3, listener.taps.size());
+		assertEquals(0, listener.state.metaState());
 	}
 
 	@Test
@@ -187,14 +288,17 @@ public class BuiltinKeyboardViewTest {
 		return ((ViewGroup) view).getChildAt(1);
 	}
 
-	/** Center of a key, in window coordinates, computed from the same geometry rules. */
 	private int[] keyCenter(BuiltinKeyboardLayout.Row row, int keyIndex) {
-		View canvas = findCanvas();
+		return keyCenter(view, row, keyIndex);
+	}
+
+	private static int[] keyCenter(BuiltinKeyboardView panel, BuiltinKeyboardLayout.Row row, int keyIndex) {
+		View canvas = panel.getChildAt(1);
 		List<BuiltinKeyboardLayout.Row> rows = BuiltinKeyboardLayout.allRows();
 		int rowIndex = rows.indexOf(row);
 		assertTrue(rowIndex >= 0);
 		int rowHeight = canvas.getHeight() / rows.size();
-		float gap = ExtraSettingsUi.dp(activity, 2.4f);
+		float gap = ExtraSettingsUi.dp(panel.getContext(), 2.4f);
 		float totalWeight = 0f;
 		for (BuiltinKeyboardLayout.Key key : row.keys) totalWeight += key.weight;
 		float unit = (canvas.getWidth() - gap - gap * (row.keys.size() - 1)) / totalWeight;
@@ -210,6 +314,7 @@ public class BuiltinKeyboardViewTest {
 	private static final class FakeListener implements BuiltinKeyboardView.Listener {
 		final BuiltinKeyboardState state = new BuiltinKeyboardState();
 		final List<Tap> taps = new ArrayList<>();
+		final List<Integer> releases = new ArrayList<>();
 		boolean builtinTabSelected;
 		boolean systemTabSelected;
 
@@ -219,22 +324,13 @@ public class BuiltinKeyboardViewTest {
 		}
 
 		@Override
-		public void onKeyTap(BuiltinKeyboardLayout.Key key, CharSequence text) {
-			taps.add(new Tap(key, text));
+		public void onKeyDown(BuiltinKeyboardLayout.Key key) {
+			taps.add(new Tap(key, key.resolveText(state.isShiftActive(), state.isCapsLock()), state.metaState()));
 		}
 
 		@Override
-		public void onLongPressModifier(BuiltinKeyboardLayout.Modifier modifier) {
-			state.lockModifier(modifier);
-		}
-
-		@Override
-		public void onToggleCapsLock() {
-			state.toggleCapsLock();
-		}
-
-		@Override
-		public void onStateChanged() {
+		public void onKeyUp(BuiltinKeyboardLayout.Key key) {
+			releases.add(key.keyCode);
 		}
 
 		@Override
@@ -257,13 +353,5 @@ public class BuiltinKeyboardViewTest {
 		}
 	}
 
-	private static final class Tap {
-		final BuiltinKeyboardLayout.Key key;
-		final CharSequence text;
-
-		Tap(BuiltinKeyboardLayout.Key key, CharSequence text) {
-			this.key = key;
-			this.text = text;
-		}
-	}
+	private record Tap(BuiltinKeyboardLayout.Key key, String text, int meta) {}
 }

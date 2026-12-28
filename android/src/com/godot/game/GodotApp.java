@@ -981,6 +981,10 @@ public class GodotApp extends GodotActivity {
 		return Set.of(keyboardHostPlugin, inputSourceHostPlugin);
 	}
 
+	boolean isInputSourceBound() {
+		return inputSourceHostPlugin != null && inputSourceHostPlugin.isBound();
+	}
+
 	/** Host view handed to the keyboard controllers (the decor view tree). */
 	View getKeyboardHostView() {
 		return getGodotKeyboardRootView();
@@ -1045,6 +1049,9 @@ public class GodotApp extends GodotActivity {
 		currentWindowFocused = hasFocus;
 		if (inputSourceHostPlugin != null) {
 			inputSourceHostPlugin.onWindowFocusChanged(hasFocus);
+		}
+		if (builtinKeyboardController != null) {
+			builtinKeyboardController.onWindowFocusChanged(hasFocus);
 		}
 		if (mixerHostPlugin != null) mixerHostPlugin.onWindowFocusChanged(hasFocus);
 		highRefreshRateController.onWindowFocusChanged(this, getGodot(), hasFocus);

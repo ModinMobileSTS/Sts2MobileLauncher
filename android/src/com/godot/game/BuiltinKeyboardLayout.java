@@ -19,20 +19,26 @@ final class BuiltinKeyboardLayout {
 	enum Kind {
 		/** Sends a plain key code with the current modifier state. */
 		KEY,
-		/** Modifier; contributes bits to the meta state instead of a key event. */
+		/** Modifier with both a physical key code and Android meta flags. */
 		MODIFIER,
 		/** Caps Lock: toggles the shift-lock state. */
-		CAPS_LOCK,
-		/** Built-in keyboard / system IME switcher. */
-		SWITCH
+		CAPS_LOCK
 	}
 
 	enum Modifier {
-		NONE,
-		SHIFT,
-		CTRL,
-		ALT,
-		META
+		NONE(KeyEvent.KEYCODE_UNKNOWN, 0),
+		SHIFT(KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON),
+		CTRL(KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON),
+		ALT(KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON),
+		META(KeyEvent.KEYCODE_META_LEFT, KeyEvent.META_META_ON | KeyEvent.META_META_LEFT_ON);
+
+		final int keyCode;
+		final int mask;
+
+		Modifier(int keyCode, int mask) {
+			this.keyCode = keyCode;
+			this.mask = mask;
+		}
 	}
 
 	static final class Key {
@@ -105,15 +111,7 @@ final class BuiltinKeyboardLayout {
 	}
 
 	private static Key mod(String label, Modifier modifier) {
-		int code = KeyEvent.KEYCODE_UNKNOWN;
-		switch (modifier) {
-			case SHIFT: code = KeyEvent.KEYCODE_SHIFT_LEFT; break;
-			case CTRL: code = KeyEvent.KEYCODE_CTRL_LEFT; break;
-			case ALT: code = KeyEvent.KEYCODE_ALT_LEFT; break;
-			case META: code = KeyEvent.KEYCODE_META_LEFT; break;
-			default: break;
-		}
-		return new Key(label, code, Kind.MODIFIER, modifier, "", "", 1.4f, null);
+		return new Key(label, modifier.keyCode, Kind.MODIFIER, modifier, "", "", 1.4f, null);
 	}
 
 	private static final Row FUNCTION_ROW = new Row("fn",

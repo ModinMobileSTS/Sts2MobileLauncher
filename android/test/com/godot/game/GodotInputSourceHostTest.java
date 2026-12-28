@@ -1,5 +1,8 @@
 package com.godot.game;
 
+import static com.godot.game.BuiltinKeyboardViewTest.Finger;
+import static com.godot.game.BuiltinKeyboardViewTest.finger;
+import static com.godot.game.BuiltinKeyboardViewTest.touch;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
@@ -10,6 +13,8 @@ import android.util.SparseArray;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
 
 import org.godotengine.godot.Godot;
 import org.godotengine.godot.GodotLib;
@@ -279,6 +284,90 @@ public class GodotInputSourceHostTest {
 		assertEquals(List.of(4), boundaries);
 		assertEquals(8, delivered.size());
 		for (String event : delivered) assertTrue(event, event.startsWith("4:key/"));
+	}
+
+	private BuiltinKeyboardView openPanel(GodotApp shell, BuiltinKeyboardController keyboard) {
+		shell.setContentView(new FrameLayout(shell));
+		keyboard.onSelectBuiltinTab();
+		ViewGroup content = shell.findViewById(android.R.id.content);
+		BuiltinKeyboardView panel = (BuiltinKeyboardView) content.getChildAt(content.getChildCount() - 1);
+		BuiltinKeyboardViewTest.layoutPanel(panel, 1600, 1000);
+		return panel;
+	}
+
+	private void tap(BuiltinKeyboardView panel, Finger finger) {
+		touch(panel, MotionEvent.ACTION_DOWN, 0, finger);
+		touch(panel, MotionEvent.ACTION_UP, 0, finger);
+	}
+
+	@Test public void lockedAltAndOneShotCtrlReachNativeAsVirtualPhysicalKeys() throws Exception {
+		GodotApp shell = Robolectric.buildActivity(GodotApp.class).get();
+		BuiltinKeyboardController keyboard = new BuiltinKeyboardController(shell, () -> input);
+		BuiltinKeyboardView panel = openPanel(shell, keyboard);
+		Finger alt = finger(panel, 4, 4, 1);
+		tap(panel, alt);
+		tap(panel, alt);
+		for (int digit = 1; digit <= 5; digit++) tap(panel, finger(panel, 1, 0, digit));
+		tap(panel, alt);
+		tap(panel, finger(panel, 2, 4, 0)); // Ctrl+C, then plain C.
+		tap(panel, finger(panel, 1, 3, 3));
+		tap(panel, finger(panel, 1, 3, 3));
+		keyboard.onPause();
+		drain();
+		assertEquals(List.of("4:key/57/true",
+			"4:key/8/true", "4:key/8/false", "4:key/9/true", "4:key/9/false",
+			"4:key/10/true", "4:key/10/false", "4:key/11/true", "4:key/11/false",
+			"4:key/12/true", "4:key/12/false", "4:key/57/false",
+			"4:key/113/true", "4:key/31/true", "4:key/31/false", "4:key/113/false",
+			"4:key/31/true", "4:key/31/false"), delivered);
+	}
+
+	@Test public void switchingClosingAndPausingReleaseChordTargetsBeforeModifiers() throws Exception {
+		GodotApp shell = Robolectric.buildActivity(GodotApp.class).get();
+		BuiltinKeyboardController keyboard = new BuiltinKeyboardController(shell, () -> input);
+		BuiltinKeyboardView panel = openPanel(shell, keyboard);
+		Finger win = finger(panel, 5, 4, 2);
+		Finger one = finger(panel, 2, 0, 1);
+		touch(panel, MotionEvent.ACTION_DOWN, 0, win);
+		touch(panel, MotionEvent.ACTION_POINTER_DOWN, 1, win, one);
+		keyboard.onSelectSystemTab();
+		keyboard.onSelectBuiltinTab();
+		tap(panel, finger(panel, 4, 3, 11)); // Right Shift.
+		keyboard.onCloseKeyboard();
+		keyboard.onSelectBuiltinTab();
+		tap(panel, finger(panel, 7, 4, 1));
+		keyboard.onPause();
+		drain();
+		assertEquals(List.of("4:key/117/true", "4:key/8/true", "4:key/8/false", "4:key/117/false",
+			"4:key/60/true", "4:key/60/false", "4:key/57/true", "4:key/57/false"), delivered);
+	}
+
+	@Test public void focusEpochBalancesHeldKeysBeforeTheNextPlainKey() throws Exception {
+		GodotApp shell = Robolectric.buildActivity(GodotApp.class).get();
+		GodotInputSourceHost plugin = shell.getHostPlugins(godot).stream()
+			.filter(GodotInputSourceHost.class::isInstance).map(GodotInputSourceHost.class::cast).findFirst().get();
+		plugin.onMainResume();
+		plugin.onWindowFocusChanged(true);
+		renderer.submit(() -> plugin.bindInputSource(77)).get();
+		BuiltinKeyboardController keyboard = new BuiltinKeyboardController(shell, () -> input);
+		BuiltinKeyboardView panel = openPanel(shell, keyboard);
+		Finger alt = finger(panel, 5, 4, 1);
+		Finger one = finger(panel, 2, 0, 1);
+		touch(panel, MotionEvent.ACTION_DOWN, 0, alt);
+		touch(panel, MotionEvent.ACTION_POINTER_DOWN, 1, alt, one);
+		drain();
+		assertEquals(List.of("4:key/57/true", "4:key/8/true"), delivered);
+		plugin.onWindowFocusChanged(false);
+		keyboard.onWindowFocusChanged(false);
+		assertEquals(0, keyboard.getState().metaState());
+		plugin.onWindowFocusChanged(true);
+		keyboard.onWindowFocusChanged(true);
+		tap(panel, one);
+		drain();
+		assertEquals(List.of("4:key/57/true", "4:key/8/true", "4:key/8/false", "4:key/57/false",
+			"4:key/8/true", "4:key/8/false"), delivered);
+		keyboard.onPause();
+		plugin.onMainDestroy();
 	}
 
 	@Implements(InputManager.class)

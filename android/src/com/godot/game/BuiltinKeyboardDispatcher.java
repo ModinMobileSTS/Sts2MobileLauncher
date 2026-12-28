@@ -1,81 +1,104 @@
 package com.godot.game;
 
+import android.os.SystemClock;
 import android.util.Log;
+import android.util.SparseArray;
+import android.view.InputDevice;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 
 import org.godotengine.godot.Godot;
 import org.godotengine.godot.GodotRenderView;
 import org.godotengine.godot.input.GodotInputHandler;
 
-/**
- * Turns built-in keyboard presses into simulated hardware key events.
- *
- * <p>The panel only describes intent. Delivery reuses the exact path a physical
- * keyboard uses: a {@link KeyEvent} built with {@code SOURCE_KEYBOARD} and the
- * current meta state is handed to {@link GodotInputHandler#onKeyDown} /
- * {@link GodotInputHandler#onKeyUp}, which forwards it to Godot's Input thread.
- * Keys or combinations Godot chooses to ignore need no special handling.</p>
- */
+import java.util.function.Supplier;
+
+/** UI-thread owner of the virtual keys currently down in Godot. */
 final class BuiltinKeyboardDispatcher {
 	private static final String TAG = "BuiltinKeyboard";
+	private final Supplier<GodotInputHandler> input;
+	private final SparseArray<KeyEvent> pressed = new SparseArray<>();
+	private GodotInputHandler handler;
+	private boolean suspended;
 
-	/** Supplies the live Godot input handler, or null while the game is not ready. */
-	interface InputTarget {
-		GodotInputHandler inputHandler();
+	BuiltinKeyboardDispatcher(Supplier<GodotInputHandler> input) {
+		this.input = input;
 	}
 
-	private BuiltinKeyboardDispatcher() {
-	}
-
-	/**
-	 * Sends one key press/release pair. Returns the number of events accepted by
-	 * Godot; zero means the input layer was not ready.
-	 */
-	static int sendKey(InputTarget target, GodotInputHandler direct, BuiltinKeyboardLayout.Key key,
-			int metaState, CharSequence characters, long eventTime) {
-		GodotInputHandler handler = direct != null ? direct : (target == null ? null : target.inputHandler());
-		if (handler == null || key == null || key.keyCode == KeyEvent.KEYCODE_UNKNOWN) {
-			return 0;
-		}
-		String chars = characters == null ? "" : characters.toString();
-		int accepted = 0;
-		// A keyboard-shaped event: the caller's meta state travels with both the
-		// press and the release, exactly like a real keyboard modifier combo.
-		KeyEvent down = new KeyEvent(eventTime, eventTime, KeyEvent.ACTION_DOWN,
-			key.keyCode, 0, metaState);
-		KeyEvent up = KeyEvent.changeAction(down, KeyEvent.ACTION_UP);
-		try {
-			if (handler.onKeyDown(key.keyCode, down)) accepted++;
-			if (handler.onKeyUp(key.keyCode, up)) accepted++;
-		} catch (RuntimeException exception) {
-			Log.e(TAG, "Failed to dispatch simulated key " + key, exception);
-			return 0;
-		}
-		Log.v(TAG, "Dispatched key " + key.label
-			+ " metaState=0x" + Integer.toHexString(metaState)
-			+ " chars=" + describeChars(chars)
-			+ " accepted=" + accepted);
-		return accepted;
-	}
-
-	/** Resolves the handler once per gesture so a mid-press render restart cannot split it. */
 	static GodotInputHandler resolveHandler(Godot godot) {
 		if (godot == null || !godot.isInitialized()) return null;
 		GodotRenderView renderView = godot.getRenderView();
 		return renderView == null ? null : renderView.getInputHandler();
 	}
 
-	private static String describeChars(String chars) {
-		if (chars.isEmpty()) return "none";
-		StringBuilder builder = new StringBuilder();
-		for (int index = 0; index < chars.length(); index++) {
-			int codePoint = chars.charAt(index);
-			if (codePoint < 0x20 || codePoint > 0x7e) {
-				builder.append(String.format("\\u%04x", codePoint));
-			} else {
-				builder.append((char) codePoint);
-			}
+	// GodotLib.key carries no Android metaState. Godot remembers each modifier
+	// from its own physical down/up events, not from the following key's flags.
+	void syncModifiers(int meta) {
+		if (suspended) return;
+		sync(KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.META_CTRL_ON, meta);
+		sync(KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.META_ALT_ON, meta);
+		sync(KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.META_SHIFT_LEFT_ON, meta);
+		sync(KeyEvent.KEYCODE_SHIFT_RIGHT, KeyEvent.META_SHIFT_RIGHT_ON, meta);
+		sync(KeyEvent.KEYCODE_META_LEFT, KeyEvent.META_META_ON, meta);
+	}
+
+	private void sync(int code, int flag, int meta) {
+		boolean down = (meta & flag) != 0;
+		if (down == (pressed.get(code) != null)) return;
+		if (down) press(code, meta);
+		else release(code, meta);
+	}
+
+	void press(int code, int meta) {
+		if (suspended) return;
+		if (handler == null) handler = input.get();
+		if (handler == null) return;
+		long now = SystemClock.uptimeMillis();
+		KeyEvent previous = pressed.get(code);
+		KeyEvent event = previous == null
+			? event(now, now, KeyEvent.ACTION_DOWN, code, meta)
+			: KeyEvent.changeTimeRepeat(previous, now, previous.getRepeatCount() + 1);
+		try {
+			if (handler.onKeyDown(code, event)) pressed.put(code, event);
+		} catch (RuntimeException exception) {
+			Log.e(TAG, "Failed to press key " + code, exception);
 		}
-		return builder.toString();
+		if (pressed.size() == 0) handler = null;
+	}
+
+	void release(int code, int meta) {
+		if (suspended) return;
+		KeyEvent down = pressed.get(code);
+		if (down == null) return;
+		// Keep the same Unicode-derived logical key if Shift was lifted first.
+		if (!KeyEvent.isModifierKey(code)) meta = down.getMetaState();
+		try {
+			handler.onKeyUp(code, event(down.getDownTime(), SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, code, meta));
+		} catch (RuntimeException exception) {
+			Log.e(TAG, "Failed to release key " + code, exception);
+		}
+		pressed.remove(code);
+		if (pressed.size() == 0) handler = null;
+	}
+
+	private static KeyEvent event(long downTime, long now, int action, int code, int meta) {
+		return new KeyEvent(downTime, now, action, code, 0, meta,
+			KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD);
+	}
+
+	// The input-source bridge discards queued events on focus loss. When bound,
+	// balance only our outstanding presses at the start of the next active epoch.
+	void suspend() {
+		suspended = true;
+	}
+
+	void resume() {
+		if (!suspended) return;
+		suspended = false;
+		for (int i = pressed.size() - 1; i >= 0; i--) {
+			int code = pressed.keyAt(i);
+			if (!KeyEvent.isModifierKey(code)) release(code, 0);
+		}
+		syncModifiers(0);
 	}
 }

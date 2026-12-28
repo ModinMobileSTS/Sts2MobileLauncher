@@ -13,6 +13,7 @@ import java.util.Set;
 public final class GodotInputSourceHost extends GodotPlugin {
 	private boolean resumed;
 	private boolean focused;
+	private boolean bound;
 
 	public GodotInputSourceHost(Godot godot) {
 		super(godot);
@@ -30,6 +31,11 @@ public final class GodotInputSourceHost extends GodotPlugin {
 	@UsedByGodot
 	public synchronized void bindInputSource(long singletonObjectId) {
 		GodotInputSourceBridge.bind(getGodot(), singletonObjectId, resumed && focused);
+		bound = true;
+	}
+
+	synchronized boolean isBound() {
+		return bound;
 	}
 
 	@Override public synchronized void onMainResume() {
@@ -53,5 +59,6 @@ public final class GodotInputSourceHost extends GodotPlugin {
 		resumed = false;
 		focused = false;
 		GodotInputSourceBridge.unbind(getGodot());
+		bound = false;
 	}
 }

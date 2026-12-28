@@ -33,8 +33,6 @@ public class BuiltinKeyboardStateTest {
 		for (Map.Entry<Integer, Integer> entry : duplicates.entrySet()) {
 			if (entry.getValue() > 1) repeated.add(entry.getKey());
 		}
-		// The two Shift keys are modifiers (KEYCODE_UNKNOWN) and were skipped, so
-		// every remaining key code must appear exactly once.
 		assertTrue("duplicate key codes: " + repeated, repeated.isEmpty());
 	}
 
@@ -118,12 +116,12 @@ public class BuiltinKeyboardStateTest {
 	public void latchedModifierReleasesAfterOneKeyButLockedStays() {
 		BuiltinKeyboardState state = new BuiltinKeyboardState();
 		state.tapModifier(BuiltinKeyboardLayout.Modifier.CTRL);
-		assertTrue(state.onKeyDispatched());
+		state.releaseLatched(state.latchedModifiers());
 		assertFalse((state.metaState() & KeyEvent.META_CTRL_ON) != 0);
 
 		state.tapModifier(BuiltinKeyboardLayout.Modifier.CTRL);
 		state.lockModifier(BuiltinKeyboardLayout.Modifier.CTRL);
-		assertFalse(state.onKeyDispatched());
+		state.releaseLatched(state.latchedModifiers());
 		assertTrue((state.metaState() & KeyEvent.META_CTRL_ON) != 0);
 	}
 
@@ -141,12 +139,15 @@ public class BuiltinKeyboardStateTest {
 	}
 
 	@Test
-	public void modifierCombosNeverCommitText() {
-		BuiltinKeyboardLayout.Key c = findLetter('C');
+	public void releasingOneShotAltDoesNotDropAHeldRightShift() {
 		BuiltinKeyboardState state = new BuiltinKeyboardState();
-		assertEquals("c", state.resolveText(c));
-		state.lockModifier(BuiltinKeyboardLayout.Modifier.CTRL);
-		assertEquals("", state.resolveText(c));
+		BuiltinKeyboardLayout.Key right = BuiltinKeyboardLayout.mainRows().get(3).keys.get(11);
+		state.setHeld(right, true);
+		state.tapModifier(BuiltinKeyboardLayout.Modifier.ALT);
+		state.releaseLatched(state.latchedModifiers());
+		assertEquals(KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_RIGHT_ON, state.metaState());
+		state.setHeld(right, false);
+		assertEquals(0, state.metaState());
 	}
 
 	@Test

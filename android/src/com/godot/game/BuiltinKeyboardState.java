@@ -2,70 +2,69 @@ package com.godot.game;
 
 import android.view.KeyEvent;
 
-/**
- * Modifier and lock state for the built-in keyboard.
- *
- * <p>Tap a modifier to arm it for the next key only (latched); tap it again while
- * armed, or long-press it, to keep it active until tapped once more (locked).
- * Caps Lock tracks the same latched/locked cycle but persists as a letter-case
- * toggle. Plain data with no Android view dependency so it can be unit tested.</p>
- */
+import com.godot.game.BuiltinKeyboardLayout.Modifier;
+
+/** Sticky keys and fingers currently resting on modifiers are independent owners. */
 final class BuiltinKeyboardState {
 	enum ArmState { OFF, LATCHED, LOCKED }
+	enum Tab { BUILTIN, SYSTEM }
 
-	private static final class Slot {
-		ArmState state = ArmState.OFF;
+	private Tab activeTab = Tab.BUILTIN;
+	private int latched;
+	private int locked;
+	private int held;
+	private boolean rightShift;
+	private boolean capsLock;
+	private Runnable observer;
 
-		boolean isActive() {
-			return state != ArmState.OFF;
-		}
-	}
-
-	private BuiltinKeyboardView.Listener observer;
-
-	/** Registers the panel so every state change repaints its highlighting. */
-	void setObserver(BuiltinKeyboardView.Listener listener) {
-		observer = listener;
+	void setObserver(Runnable observer) {
+		this.observer = observer;
 	}
 
 	private void notifyChanged() {
-		if (observer != null) observer.onStateChanged();
+		if (observer != null) observer.run();
 	}
 
-	private Tab activeTab = Tab.BUILTIN;
-	private final Slot shift = new Slot();
-	private final Slot ctrl = new Slot();
-	private final Slot alt = new Slot();
-	private final Slot meta = new Slot();
-	private boolean capsLock;
-
 	/** Single tap: OFF → LATCHED → LOCKED → OFF. */
-	void tapModifier(BuiltinKeyboardLayout.Modifier modifier) {
-		Slot slot = slotFor(modifier);
-		if (slot == null) return;
-		switch (slot.state) {
-			case OFF: slot.state = ArmState.LATCHED; break;
-			case LATCHED: slot.state = ArmState.LOCKED; break;
-			default: slot.state = ArmState.OFF; break;
+	void tapModifier(Modifier modifier) {
+		int mask = modifier.mask;
+		if ((locked & mask) != 0) {
+			locked &= ~mask;
+		} else if ((latched & mask) != 0) {
+			latched &= ~mask;
+			locked |= mask;
+		} else {
+			latched |= mask;
 		}
 		notifyChanged();
 	}
 
-	/** Long press: only OFF/LATCHED → LOCKED, never disarms a locked modifier. */
-	void lockModifier(BuiltinKeyboardLayout.Modifier modifier) {
-		Slot slot = slotFor(modifier);
-		if (slot == null) return;
-		slot.state = ArmState.LOCKED;
+	void lockModifier(Modifier modifier) {
+		latched &= ~modifier.mask;
+		locked |= modifier.mask;
 		notifyChanged();
 	}
 
-	ArmState getState(BuiltinKeyboardLayout.Modifier modifier) {
-		Slot slot = slotFor(modifier);
-		return slot == null ? ArmState.OFF : slot.state;
+	/** A short chord must work before the long-press timer has fired. */
+	void setHeld(BuiltinKeyboardLayout.Key key, boolean down) {
+		if (down) {
+			if (key.modifier == Modifier.SHIFT && !isShiftActive()) {
+				rightShift = key.keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT;
+			}
+			held |= key.modifier.mask;
+		} else {
+			held &= ~key.modifier.mask;
+		}
+		notifyChanged();
+	}
+
+	ArmState getState(Modifier modifier) {
+		if ((locked & modifier.mask) != 0) return ArmState.LOCKED;
+		return (latched & modifier.mask) != 0 ? ArmState.LATCHED : ArmState.OFF;
 	}
 
 	boolean isShiftActive() {
-		return shift.isActive();
+		return ((latched | locked | held) & KeyEvent.META_SHIFT_ON) != 0;
 	}
 
 	boolean isCapsLock() {
@@ -77,29 +76,20 @@ final class BuiltinKeyboardState {
 		notifyChanged();
 	}
 
-	/** Shift is active for the next key either via Shift or while Caps Lock is on. */
-	boolean isShiftLegendsActive() {
-		return shift.isActive() || capsLock;
+	boolean hasModifiers() {
+		return (latched | locked | held) != 0;
 	}
 
-	/**
-	 * Drops every latched modifier after a key was typed. Locked modifiers stay.
-	 *
-	 * @return true when at least one modifier was released, so the caller can
-	 *     refresh its highlighting.
-	 */
-	boolean onKeyDispatched() {
-		boolean changed = false;
-		for (Slot slot : new Slot[] {shift, ctrl, alt, meta}) {
-			if (slot.state == ArmState.LATCHED) {
-				slot.state = ArmState.OFF;
-				changed = true;
-			}
-		}
-		return changed;
+	int latchedModifiers() {
+		return latched;
 	}
 
-	/** Which on-screen keyboard the switcher last showed. */
+	void releaseLatched(int used) {
+		if ((latched & used) == 0) return;
+		latched &= ~used;
+		notifyChanged();
+	}
+
 	Tab getActiveTab() {
 		return activeTab;
 	}
@@ -108,57 +98,18 @@ final class BuiltinKeyboardState {
 		activeTab = tab == null ? Tab.BUILTIN : tab;
 	}
 
-	/** Two kinds of on-screen keyboard share one floating switcher. */
-	enum Tab { BUILTIN, SYSTEM }
-
-	/** Everything resets when the keyboard hides: hidden modifiers must not leak. */
+	/** Hide and focus loss clear the keyboard, not the user's tab choice. */
 	void reset() {
-		shift.state = ArmState.OFF;
-		ctrl.state = ArmState.OFF;
-		alt.state = ArmState.OFF;
-		meta.state = ArmState.OFF;
-		capsLock = false;
+		latched = locked = held = 0;
+		rightShift = capsLock = false;
+		notifyChanged();
 	}
 
-	/** Android meta state sent with simulated key events. */
 	int metaState() {
-		int result = 0;
-		if (shift.isActive()) {
-			result |= KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON;
+		int mask = held | latched | locked;
+		if (rightShift && (mask & KeyEvent.META_SHIFT_ON) != 0) {
+			mask = (mask & ~KeyEvent.META_SHIFT_LEFT_ON) | KeyEvent.META_SHIFT_RIGHT_ON;
 		}
-		if (ctrl.isActive()) {
-			result |= KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON;
-		}
-		if (alt.isActive()) {
-			result |= KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON;
-		}
-		if (meta.isActive()) {
-			result |= KeyEvent.META_META_ON | KeyEvent.META_META_LEFT_ON;
-		}
-		if (capsLock) {
-			result |= KeyEvent.META_CAPS_LOCK_ON;
-		}
-		return result;
-	}
-
-	/**
-	 * Text committed for a character key. Modifier combos never print text; the
-	 * game receives the key event plus the meta state instead.
-	 */
-	String resolveText(BuiltinKeyboardLayout.Key key) {
-		if (key.baseText.isEmpty()) return "";
-		if (ctrl.isActive() || alt.isActive() || meta.isActive()) return "";
-		return key.resolveText(shift.isActive(), capsLock);
-	}
-
-	private Slot slotFor(BuiltinKeyboardLayout.Modifier modifier) {
-		if (modifier == null) return null;
-		switch (modifier) {
-			case SHIFT: return shift;
-			case CTRL: return ctrl;
-			case ALT: return alt;
-			case META: return meta;
-			default: return null;
-		}
+		return capsLock ? mask | KeyEvent.META_CAPS_LOCK_ON : mask;
 	}
 }

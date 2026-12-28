@@ -1,7 +1,6 @@
 package com.godot.game;
 
 import android.app.Activity;
-import android.os.SystemClock;
 import android.util.Log;
 import android.view.inputmethod.InputMethodManager;
 
@@ -9,6 +8,7 @@ import org.godotengine.godot.Godot;
 import org.godotengine.godot.input.GodotEditText;
 import org.godotengine.godot.input.GodotInputHandler;
 
+import java.util.function.Supplier;
 
 /**
  * UI-thread owner of the built-in full PC keyboard.
@@ -18,8 +18,7 @@ import org.godotengine.godot.input.GodotInputHandler;
  * one is visible at a time, and either tab can be chosen from the switcher that
  * floats just above whichever keyboard is showing.</p>
  */
-final class BuiltinKeyboardController implements BuiltinKeyboardView.Listener,
-		BuiltinKeyboardDispatcher.InputTarget {
+final class BuiltinKeyboardController implements BuiltinKeyboardView.Listener {
 	private static final String TAG = "BuiltinKeyboard";
 	private static final long IDLE_DELAY_MS = 4000L;
 	private static final float IDLE_ALPHA = 0.55f;
@@ -33,11 +32,21 @@ final class BuiltinKeyboardController implements BuiltinKeyboardView.Listener,
 	private boolean visible;
 	private boolean deferredSystemIme;
 	private boolean systemImeWasVisible;
-	private volatile GodotInputHandler activeHandler;
+	private final BuiltinKeyboardDispatcher dispatcher;
+	private boolean paused;
 	private boolean toggling;
 
 	BuiltinKeyboardController(GodotApp activity) {
+		this(activity, () -> BuiltinKeyboardDispatcher.resolveHandler(activity.getGodot()));
+	}
+
+	BuiltinKeyboardController(GodotApp activity, Supplier<GodotInputHandler> input) {
 		this.activity = activity;
+		dispatcher = new BuiltinKeyboardDispatcher(input);
+		state.setObserver(() -> {
+			dispatcher.syncModifiers(state.metaState());
+			if (view != null) view.refresh();
+		});
 	}
 
 	// region settings / lifecycle
@@ -48,6 +57,8 @@ final class BuiltinKeyboardController implements BuiltinKeyboardView.Listener,
 
 	/** Re-reads the setting and synchronizes the panel with it. */
 	void onResume() {
+		paused = false;
+		if (activity.hasWindowFocus()) dispatcher.resume();
 		syncFloatingButton();
 		if (!isEnabled(activity)) {
 			dismissAll();
@@ -59,7 +70,18 @@ final class BuiltinKeyboardController implements BuiltinKeyboardView.Listener,
 		hideBoth(false);
 	}
 
+	void onWindowFocusChanged(boolean hasFocus) {
+		if (hasFocus) {
+			if (!paused) dispatcher.resume();
+		} else {
+			if (activity.isInputSourceBound()) dispatcher.suspend();
+			if (view != null) view.resetKeys();
+		}
+	}
+
 	void onPause() {
+		paused = true;
+		if (activity.isInputSourceBound()) dispatcher.suspend();
 		dismissAll();
 		detach();
 		if (floatingButton != null) {
@@ -90,16 +112,12 @@ final class BuiltinKeyboardController implements BuiltinKeyboardView.Listener,
 		visible = false;
 		deferredSystemIme = false;
 		systemImeWasVisible = false;
-		activeHandler = null;
-		state.setObserver(null);
-		state.reset();
 	}
 
 	private void ensureView() {
 		if (view != null) return;
 		view = new BuiltinKeyboardView(activity, this);
 		view.attachTo(activity);
-		state.setObserver(this);
 	}
 
 	private void syncFloatingButton() {
@@ -144,7 +162,6 @@ final class BuiltinKeyboardController implements BuiltinKeyboardView.Listener,
 		if (toggling) return false;
 		toggling = true;
 		try {
-			if (state.getActiveTab() != tab) state.reset();
 			state.setActiveTab(tab);
 			ensureView();
 			systemImeWasVisible = false;
@@ -195,7 +212,6 @@ final class BuiltinKeyboardController implements BuiltinKeyboardView.Listener,
 		deferredSystemIme = false;
 		systemImeWasVisible = false;
 		cancelIdleFade();
-		state.reset();
 		if (view != null) {
 			view.onHidden();
 			view.setAlpha(1f);
@@ -273,33 +289,17 @@ final class BuiltinKeyboardController implements BuiltinKeyboardView.Listener,
 	}
 
 	@Override
-	public void onKeyTap(BuiltinKeyboardLayout.Key key, CharSequence text) {
-		if (view == null) return;
+	public void onKeyDown(BuiltinKeyboardLayout.Key key) {
 		cancelIdleFade();
 		view.setAlpha(1f);
-		GodotInputHandler handler = BuiltinKeyboardDispatcher.resolveHandler(activity.getGodot());
-		activeHandler = handler;
-		BuiltinKeyboardDispatcher.sendKey(this, handler, key, state.metaState(), text,
-			SystemClock.uptimeMillis());
+		int meta = state.metaState();
+		if (state.hasModifiers()) dispatcher.syncModifiers(meta);
+		dispatcher.press(key.keyCode, meta);
 	}
 
 	@Override
-	public void onLongPressModifier(BuiltinKeyboardLayout.Modifier modifier) {
-		state.lockModifier(modifier);
-		onStateChanged();
-	}
-
-	@Override
-	public void onToggleCapsLock() {
-		state.toggleCapsLock();
-		onStateChanged();
-	}
-
-	@Override
-	public void onStateChanged() {
-		if (view != null) {
-			view.refresh();
-		}
+	public void onKeyUp(BuiltinKeyboardLayout.Key key) {
+		dispatcher.release(key.keyCode, state.metaState());
 	}
 
 	@Override
@@ -326,16 +326,6 @@ final class BuiltinKeyboardController implements BuiltinKeyboardView.Listener,
 			// Ignore initial hidden insets while showKeyboard is still opening the IME.
 			hideBoth(false);
 		}
-	}
-
-	// endregion
-
-	// region BuiltinKeyboardDispatcher.InputTarget
-
-	@Override
-	public GodotInputHandler inputHandler() {
-		if (activeHandler != null) return activeHandler;
-		return BuiltinKeyboardDispatcher.resolveHandler(activity.getGodot());
 	}
 
 	// endregion
