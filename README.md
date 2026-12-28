@@ -135,7 +135,7 @@ With the full compatibility pack, swipe up or down on the main menu buttons to r
 
 In automatic mode, a full pack with the gamepad fix lets you play cards and choose card rewards with the game's normal controller bindings. You don't need to tap the screen to confirm. Finger taps still use your saved preview and confirmation settings.
 
-With the updated APK and full compatibility pack, LT and RT (L2/R2) work in both automatic and PC modes, including controllers that report buttons instead of analog triggers. The game uses your current bindings; by default, release LT to view the draw pile or RT to view the discard pile.
+Launcher `v0.1.16-fix` and full compatibility pack `v0.8.4` fix LT and RT (L2/R2) in both automatic and PC modes, including on controllers that report buttons instead of analog triggers. The game uses your current bindings; by default, release LT to view the draw pile or RT to view the discard pile.
 
 Under **Peripherals** at the bottom of **Settings → Controls**, turn on **Peripheral controls (PC mode)** to keep the original keyboard, mouse and gamepad behavior from the next game launch, even after a touch. Touch previews, extra confirmations, mobile hand and tooltip changes, the floating reaction button and finger scrolling are suspended. The launcher also pauses the built-in keyboard, floating mouse/keyboard and automatic keyboard requests. You can still open the system keyboard manually. Turn the switch off and relaunch to restore your saved touch preferences and automatic switching. The in-game changes require the full compatibility pack v0.8.2 or later, not the offline fallback.
 

@@ -11,7 +11,7 @@
 - DEX 打包：`useLegacyPackaging = true`（APK 内压缩）。release 开启 R8 与资源裁剪，`android/runtime.pro` 保留 Godot、FMOD、托管桥、TLS、归档和 JavaSteam 反射入口；改动需检查签名验证、运行时切换、Steam 登录/云、MOD 和 JNI 回调。
 - Steam 子模块：`android/steam-protocol`、`android/steam-content`（JavaSteam `1.6.0`、OkHttp `5.3.2`、protobuf `4.31.1`、AndroidX Security Crypto、Android Prefab zstd、XZ）
 - flavor `mono` / 默认 build type `release`（`assembleMonoRelease`）/ ABI `arm64-v8a`
-- `applicationId`：`com.megacrit.sts2re` / `versionName`：`v0.1.16` / `versionCode`：`118`
+- `applicationId`：`com.megacrit.sts2re` / `versionName`：`v0.1.16-fix` / `versionCode`：`119`
 - **注意**：`release` build type 当前保留 `debuggable true`（便于 `run-as` 验证）；容器系统自带 Java 可能只是 JRE，务必走 `tools/android/gradle-with-s2-env.sh <task>`（或先 `source tools/android/env-from-s2.sh`）。实际打包推荐走 `tools/package/*.sh`，不要裸跑 Gradle。
 - **外部参考仓库**：用 `tools/deps/prepare-external-projects.sh` 按 `tools/deps/external-github-projects.json` 准备可公开 clone 的仓库（`SlayTheAmethystModded`、`WorkshopAndroidDownloader`、`StS2-Launcher_Mod_Manager` 等），不下载商业/私有输入。
 

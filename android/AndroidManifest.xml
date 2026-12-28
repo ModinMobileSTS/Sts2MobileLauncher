@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
-    android:versionCode="118"
-    android:versionName="v0.1.16"
+    android:versionCode="119"
+    android:versionName="v0.1.16-fix"
     android:installLocation="auto" >
 
     <supports-screens
