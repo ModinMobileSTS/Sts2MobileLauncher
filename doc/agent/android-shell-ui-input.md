@@ -92,6 +92,8 @@
   - `HighRefreshRateController` 由 `android_display_refresh_rate_mode=high/60hz/system` 三挡控制（旧 `android_high_refresh_rate_enabled` 迁移为 high/system 并移除旧字段；无兼容 60Hz 目标时撤销旧请求交回系统，不选 50/90/120Hz，不改 FPS/VSync）。Activity 级 generation + surface epoch 控制器仅在 resumed + focused + render View attached + `Surface.isValid()` 时 apply（100/500/1500ms 有限重试，暂停/失焦/销毁/Surface 销毁/切模式取消旧回调）；Android 12+ 使用 `CHANGE_FRAME_RATE_ALWAYS` 且同 Surface 未变模式只投票一次，精确 mode 设 `preferredDisplayModeId`、alternative-only 清 ID 仅设 `preferredRefreshRate` 并有界验证实际 mode/Hz，**禁止**使用 `SurfaceControl` 或改 Surface/viewport 尺寸。回归：`HighRefreshRateControllerTest`、`DisplayRefreshRateSettingsTest`。
 - **暴露给 C# 的静态桥**：`launchGameSettingsFromGame()`、`restartToSettingsFromGame()`、`showSoftKeyboardFromOverlay()`、`getGodotDataDir()`、`getSelectedGameDir()`、`getSelectedAccountRootDir()`、`getSelectedModsDir()`、`getSelectedLaunchContextJson()`、`getSelectedCompatPackDir()`、`getSelectedCompatOverlayPck()`。
 
+- `GodotMixerHost` 仅在 Android 9+、开启功耗优化且关闭声音兼容模式时注册，仅在 full compat 订阅且前台有焦点时于 Android 主线程读取媒体状态。必须确认媒体音量 0、零档增益为负无穷、内置扬声器且无外接/远程输出、录音及通话；空枚举、固定音量和查询异常放弃。音量加/静音键提前释放，不消耗按键，不抢悬浮键盘。`GodotMixerHostTest`、`GodotInputSourceHostTest`、`PowerSavingSettingsTest` 验证。
+
 ### 4.2 应用内快捷面板与开发者检查器
 
 - `android_in_game_overlay_enabled`（默认关）在 `GodotApp` 内叠加可拖动、避开 system bars/cutout 的“快捷”胶囊（非系统悬浮窗，不需 `SYSTEM_ALERT_WINDOW`）；点击滑出约 40% 宽无标题左侧抽屉，右侧暗区与 Back 先关抽屉，触控目标 >= 48dp；开发者工具开启时快捷页用 MD 卡片展示 profile/payload/compat。

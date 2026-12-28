@@ -97,6 +97,8 @@ public class GodotApp extends GodotActivity {
 	private PerformanceRecorder performanceRecorder;
 	private GodotKeyboardHost keyboardHostPlugin;
 	private GodotInputSourceHost inputSourceHostPlugin;
+	private GodotMixerHost mixerHostPlugin;
+	private boolean audioCompatibilityMode;
 	private BionicSteam bionicSteam;
 	private volatile NativeGameLoadingScreen nativeLoadingScreen;
 	private String nativeLoadingRuntime;
@@ -220,7 +222,6 @@ public class GodotApp extends GodotActivity {
 		applyConfiguredScreenOrientation();
 		EdgeToEdge.enable(this);
 		updateNativeLoadingState(50, R.string.native_loading_audio);
-		boolean audioCompatibilityMode = false;
 		try {
 			JSONObject settings = new ExtraSettingsRepository(this).loadSettingsJson();
 			// The full pack selects its Harmony patches once, before the game enters the tree.
@@ -811,6 +812,9 @@ public class GodotApp extends GodotActivity {
 			}
 			return true;
 		}
+		if (mixerHostPlugin != null && event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+			mixerHostPlugin.onVolumeKey(event.getKeyCode());
+		}
 		return super.dispatchKeyEvent(event);
 	}
 
@@ -970,6 +974,10 @@ public class GodotApp extends GodotActivity {
 		if (inputSourceHostPlugin == null) {
 			inputSourceHostPlugin = new GodotInputSourceHost(godot);
 		}
+		if (powerSavingModeAtLaunch && !audioCompatibilityMode && android.os.Build.VERSION.SDK_INT >= 28) {
+			if (mixerHostPlugin == null) mixerHostPlugin = new GodotMixerHost(godot);
+			return Set.of(keyboardHostPlugin, inputSourceHostPlugin, mixerHostPlugin);
+		}
 		return Set.of(keyboardHostPlugin, inputSourceHostPlugin);
 	}
 
@@ -1038,6 +1046,7 @@ public class GodotApp extends GodotActivity {
 		if (inputSourceHostPlugin != null) {
 			inputSourceHostPlugin.onWindowFocusChanged(hasFocus);
 		}
+		if (mixerHostPlugin != null) mixerHostPlugin.onWindowFocusChanged(hasFocus);
 		highRefreshRateController.onWindowFocusChanged(this, getGodot(), hasFocus);
 		if (hasFocus) {
 			requestDisplayRefreshRate("onWindowFocusChanged");

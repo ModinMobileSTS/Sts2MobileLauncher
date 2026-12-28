@@ -30,7 +30,7 @@ With a matching full pack, Power optimization also uses lighter shaders for reco
 
 Power optimization also reduces particle density in waterfalls, sand, mist, combat bursts, character effects, events and menus. Some drifting sparks follow simpler paths. Card trails still fade out; effects tied to reward amounts, healing or completion signals keep their original controls.
 
-In supported unmodded games, Power optimization skips repeated updates to a stationary audio listener and unnecessary parameter lookups for simple sound effects. It keeps the original audio quality, buffer size and update rate.
+In supported unmodded games, Power optimization skips repeated updates to a stationary audio listener and unnecessary parameter lookups for simple sound effects. On Android 9 or later it can also reduce silent mixing at zero media volume on the built-in speaker, without pausing music or changing audio quality, buffer size or update rate.
 
 On supported OpenGL ES builds, Power optimization skips hidden hand highlights, clips visible highlights without changing their animation, and avoids extra passes for ordinary character selection icons. It also reuses more of the Overgrowth scenery while leaving fog in motion. In the Underdocks, simplified reflections now cover two more boss encounters. Unchanged map drawings and hidden multiplayer card previews no longer need continuous redrawing in recognized unmodded scenes.
 
