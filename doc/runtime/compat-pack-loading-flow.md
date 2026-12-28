@@ -210,6 +210,7 @@ Steam Cloud 与 WebDAV 的非强制同步使用逐文件的共同基线：仅本
 - `android_block_automatic_keyboard` 默认关闭；启用后只阻止 Godot 文本输入请求自动显示系统 / 内置键盘，仍可通过音量上键、快捷面板或键盘悬浮按钮显式打开。该设置保留在 `AndroidSettingsMerge` 白名单中，不能通过全局 IME 拦截实现。
 - 在**设置 → 操作**页底部的**键鼠与手柄**卡片中开启**外设操作（PC 模式）**（`android_input_mode=peripheral`）：下次启动起沿用原版键鼠、手柄操作，即使触摸也不再切换。不同于只改变三个选项的“原版操作”预设，该模式暂停全部触控辅助，不改已保存的各项偏好，也不拦截引擎的基础触摸输入。鼠标光标恢复、手柄扳机、Android Back、主菜单滚轮和方向焦点仍可用。启动器暂停悬浮键鼠、内置全键盘和自动弹出，音量上键或快捷面板仍可手动打开系统键盘。游戏内部分需 `v0.8.2` 或更新的完整兼容包，旧版和离线包不支持。关闭后重启恢复自动切换。
 - 使用新版 full 兼容包时，Android 返回手势或返回键在游戏内一次只执行一次取消或暂停，连续两次返回仍可分别操作。自动模式和外设操作模式均适用；实体键盘 Esc 的按下、松开和自定义键位不变。
+- 手柄 LT / RT（L2 / R2）按游戏当前键位生效，默认松开 LT 查看抽牌堆，松开 RT 查看弃牌堆。自动模式和外设操作模式均适用。新版 full 兼容包修复了部分手柄松开后仍被当作按住的问题，右摇杆不再代替扳机。只发按键或扳机轴排列不同的手柄还需配套新版 APK。
 - 默认模式（`android_input_mode=auto`）下，**full compat** 的 `MobileInputPolicyPatches` 按实际操作自动切换触屏与键鼠策略，不监听设备连接来切模式。真实实体键盘非重复按下、鼠标按键/滚轮或累计至少 4 个逻辑像素的净移动进入键鼠策略；过大的指针 warp 不计入切换，下一次手指按下恢复用户保存的触屏预览、奖励/商店二次确认与 tooltip 模式。实体键鼠使用原版 PC 语义，不改键位映射；实体 Escape 保留原版可重绑定的真实按下/松开，Android Back 才走 cancel/pause 兼容。内置全键盘、IME、音量/返回键及手柄不冒充实体键盘；浮动右键和引擎 `Device=-1` 触摸仿真仍属于触屏。
   - 手柄按游戏绑定的选择键时，战斗出牌、奖励选牌与其他单卡选择沿用原版流程，不触发触摸抬牌或额外确认。若先点过一张奖励牌再用手柄选另一张，以手柄选中的牌为准。无需开启 PC 模式，手指点牌仍保留原有偏好。
   - 来源 ABI：`GodotInputSourceHost` singleton 的 `android_input_source(int)`，数值为 Unknown=0、Touch=1、HardwareMouse=2、HardwareKeyboard=3、Virtual=4。C# 先 Connect，再调用 `bindInputSource(long)` 并传入 **plugin 自己**的 `GetInstanceId()`；staged runnable 在实际 native 派发前于 Godot 主线程同步发送来源边界，C# 先 `Input.FlushBufferedEvents()` 排空旧来源，再安装新来源。不能用 UI 线程的瞬时全局布尔值标记后续输入。NGame Ready 后在 root 最后一个 sibling 挂 plain Node + 小型 GDScript `_input` 信号观察器，确保策略更新早于游戏后代 `_Input` 和 GUI；不依赖普通 Microsoft.NET.Sdk 缺少的自定义 Godot C# 虚回调胶水。
@@ -329,7 +330,7 @@ STS2Mobile.ModEntry
 
   稳态热路径维护约束：`MobileTooltipPatches` 在默认 `immediate` 模式下先返回，不建立逐帧追踪；需要接管时复用同一 owner/tip 的弱引用，详情界面分类按 owner 生命周期缓存，`TreeExiting` 后失效，以覆盖重新挂树。长按达到阈值或 tooltip 被重建时才执行完整显示切换，稳定显示时不反复扫描其他 tooltip，也不重复写相同的 `Visible`；原版 tooltip 跟随位置的 `_Process` 仍保留。长按期间 `Clear()`/重建必须延续同一按压计时，松手/明显拖动和详情页豁免不变。
 
-  触摸释放专用入口先过滤事件类型，再读平台/设置；`TouchInputPatches` 按实际运行时类型缓存反射成员，保留 MOD 子类型的查找边界。手柄兼容入口不为非轴事件创建映射迭代器。表情按钮只在有效按压期间把输入路由绑定到该按钮与当前 `NGame`，取消、松手、隐藏或退出树时解除；空闲输入不再按名称查找按钮，旧按钮退出不得清除新按钮的路由。
+  触摸释放专用入口先过滤事件类型，再读平台/设置；`TouchInputPatches` 按实际运行时类型缓存反射成员，保留 MOD 子类型的查找边界。手柄扳机只在进树时校正输入死区，由游戏按当前绑定处理，不再遍历私有按键表补发热键。表情按钮只在有效按压期间把输入路由绑定到该按钮与当前 `NGame`，取消、松手、隐藏或退出树时解除；空闲输入不再按名称查找按钮，旧按钮退出不得清除新按钮的路由。
 
   `IntentAnimationPatches` 使用 Harmony 字段注入读取当前动画名、Sprite 和浮动参数，不逐帧查找字段。已有原版 `_animationFrames: List<Texture2D>` 的 payload 直接复用该列表；旧 API 则按当前意图实例惰性缓存已播放纹理帧，换动画/退出树后解除引用。保持兼容层现有 24 FPS 动画和浮动 tween，不扩大预加载范围；`UpdateIntent()` 以外的战斗状态更新也必须立即反映到播放动画。legacy staging 同时注入 `IntentAnimationPatches.cs`、`TouchInputPatches.cs` 和 `AndroidInputCompatPatches.cs`。
 

@@ -102,7 +102,7 @@ public final class PatchGodotInputRunnable implements Opcodes {
     }
 
     private static void require(boolean condition, String detail) {
-        if (!condition) throw new IllegalArgumentException("unsupported Godot InputEventRunnable shape: " + detail);
+        if (!condition) throw new IllegalArgumentException("unsupported Godot input shape: " + detail);
     }
 
     private static void clearSource(MethodVisitor method) {
@@ -114,8 +114,54 @@ public final class PatchGodotInputRunnable implements Opcodes {
         method.visitFieldInsn(PUTFIELD, OWNER, EPOCH, "J");
     }
 
+    // Keep Godot's device assignment, per-axis change detection and pooled dispatch.
+    // Only the same-package handler overlay needs the two tables and axis hook.
+    private static void exposeJoystickRoute(Path base) throws Exception {
+        ClassReader reader = new ClassReader(Files.readAllBytes(base));
+        String owner = "org/godotengine/godot/input/GodotInputHandlerBase";
+        require(owner.equals(reader.getClassName()), "joystick handler class");
+        ClassWriter writer = new ClassWriter(reader, 0);
+        reader.accept(new ClassVisitor(ASM8, writer) {
+            int fields, methods, calls;
+
+            @Override public FieldVisitor visitField(int access, String name, String descriptor, String signature, Object value) {
+                if ((name.equals("mJoystickIds") && descriptor.equals("Landroid/util/SparseIntArray;"))
+                        || (name.equals("mJoysticksDevices") && descriptor.equals("Landroid/util/SparseArray;"))) {
+                    require(access == (ACC_PRIVATE | ACC_FINAL), name + " flags");
+                    access = ACC_FINAL;
+                    fields++;
+                }
+                return super.visitField(access, name, descriptor, signature, value);
+            }
+
+            @Override public MethodVisitor visitMethod(int access, String name, String desc, String signature, String[] exceptions) {
+                if (name.equals("handleJoystickAxisEvent") && desc.equals("(IIF)V")) {
+                    require(access == ACC_PRIVATE, "joystick axis flags");
+                    access = 0;
+                    methods++;
+                }
+                MethodVisitor mv = super.visitMethod(access, name, desc, signature, exceptions);
+                if (!name.equals("onGenericMotionEvent")) return mv;
+                return new MethodVisitor(ASM8, mv) {
+                    @Override public void visitMethodInsn(int opcode, String type, String method, String descriptor, boolean itf) {
+                        if (opcode == INVOKEVIRTUAL && owner.equals(type) && method.equals("handleJoystickAxisEvent")
+                                && descriptor.equals("(IIF)V")) calls++;
+                        super.visitMethodInsn(opcode, type, method, descriptor, itf);
+                    }
+                };
+            }
+
+            @Override public void visitEnd() {
+                require(fields == 2 && methods == 1 && calls == 1, "joystick axis dispatch");
+                super.visitEnd();
+            }
+        }, 0);
+        Files.write(base, writer.toByteArray());
+    }
+
     public static void main(String[] args) throws Exception {
-        if (args.length != 2) throw new IllegalArgumentException("input.class output.class required");
+        if (args.length != 3) throw new IllegalArgumentException("input.class output.class handler-base.class required");
+        exposeJoystickRoute(Path.of(args[2]));
         byte[] input = Files.readAllBytes(Path.of(args[0]));
         ClassReader reader = new ClassReader(input);
         Shape shape = new Shape();

@@ -5,6 +5,8 @@ import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
 import android.app.Application;
+import android.hardware.input.InputManager;
+import android.util.SparseArray;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -27,6 +29,7 @@ import org.robolectric.annotation.Implements;
 import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.InputDeviceBuilder;
 import org.robolectric.shadows.ShadowInputEvent;
+import org.robolectric.shadows.ShadowInputManager;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -38,7 +41,7 @@ import java.util.concurrent.Executors;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, application = Application.class, sdk = 35,
 	shadows = {GodotInputSourceHostTest.Engine.class, GodotInputSourceHostTest.NativeInput.class,
-		GodotInputSourceHostTest.Signal.class})
+		GodotInputSourceHostTest.Signal.class, GodotInputSourceHostTest.Pads.class})
 public class GodotInputSourceHostTest {
 	private static final ArrayDeque<Runnable> renderQueue = new ArrayDeque<>();
 	private static final List<String> buffered = new ArrayList<>();
@@ -48,12 +51,14 @@ public class GodotInputSourceHostTest {
 	private static Thread renderThread;
 	private static Activity activity;
 	private static InputDevice hardwareDevice;
+	private static final SparseArray<InputDevice> pads = new SparseArray<>();
 	private ExecutorService renderer;
 	private Godot godot;
 	private GodotInputHandler input;
 
 	@Before public void setUp() throws Exception {
 		renderQueue.clear();
+		pads.clear();
 		buffered.clear();
 		delivered.clear();
 		boundaries.clear();
@@ -129,6 +134,81 @@ public class GodotInputSourceHostTest {
 		input.onKeyUp(code, up);
 	}
 
+	private void connectPad(int id, int... axes) {
+		InputDeviceBuilder builder = InputDeviceBuilder.newBuilder().setId(id).setName("Test gamepad")
+			.setSources(InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_JOYSTICK);
+		for (int axis : axes) builder.addMotionRange(axis, InputDevice.SOURCE_JOYSTICK, 0, 1, 0, 0, 0);
+		pads.put(id, builder.build());
+		input.onInputDeviceAdded(id);
+		if (axes.length != 0) movePad(id, new MotionEvent.PointerCoords());
+		buffered.clear(); // Ignore connection and initial zero samples.
+	}
+
+	private void movePad(int id, MotionEvent.PointerCoords coords) {
+		MotionEvent.PointerProperties pointer = new MotionEvent.PointerProperties();
+		pointer.id = 0;
+		MotionEvent event = MotionEvent.obtain(10, 10, MotionEvent.ACTION_MOVE, 1,
+			new MotionEvent.PointerProperties[] {pointer}, new MotionEvent.PointerCoords[] {coords},
+			0, 0, 1, 1, id, 0, InputDevice.SOURCE_JOYSTICK, 0);
+		try { assertTrue(input.onGenericMotionEvent(event)); } finally { event.recycle(); }
+	}
+
+	@Test public void analogTriggersKeepPressureAndIgnoreCompanionButtonsAndPedalAliases() {
+		connectPad(12, MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ,
+			MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_BRAKE, MotionEvent.AXIS_GAS);
+		MotionEvent.PointerCoords coords = new MotionEvent.PointerCoords();
+		coords.setAxisValue(MotionEvent.AXIS_LTRIGGER, 0.75f);
+		coords.setAxisValue(MotionEvent.AXIS_RTRIGGER, 1);
+		coords.setAxisValue(MotionEvent.AXIS_BRAKE, 0.75f);
+		coords.setAxisValue(MotionEvent.AXIS_GAS, 1);
+		movePad(12, coords);
+		keyPair(KeyEvent.KEYCODE_BUTTON_L2, 12, 0, InputDevice.SOURCE_GAMEPAD);
+		keyPair(KeyEvent.KEYCODE_BUTTON_R2, 12, 0, InputDevice.SOURCE_GAMEPAD);
+		coords.setAxisValue(MotionEvent.AXIS_Z, -1);
+		coords.setAxisValue(MotionEvent.AXIS_RZ, 1);
+		movePad(12, coords);
+		coords.setAxisValue(MotionEvent.AXIS_LTRIGGER, 0);
+		movePad(12, coords);
+		coords.setAxisValue(MotionEvent.AXIS_RTRIGGER, 0);
+		movePad(12, coords);
+		assertEquals(List.of("axis/0/4/0.75", "axis/0/5/1.0", "axis/0/2/-1.0", "axis/0/3/1.0",
+			"axis/0/4/0.0", "axis/0/5/0.0"), buffered);
+		assertTrue(boundaries.isEmpty());
+	}
+
+	@Test public void compactPadsMapTriggersByNameNotBySortedIndexOrPedalOrder() {
+		connectPad(20, MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_RTRIGGER);
+		connectPad(30, MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_BRAKE, MotionEvent.AXIS_GAS);
+		MotionEvent.PointerCoords coords = new MotionEvent.PointerCoords();
+		coords.setAxisValue(MotionEvent.AXIS_LTRIGGER, 1);
+		coords.setAxisValue(MotionEvent.AXIS_RTRIGGER, 0.75f);
+		movePad(20, coords);
+		coords.setAxisValue(MotionEvent.AXIS_BRAKE, 1);
+		coords.setAxisValue(MotionEvent.AXIS_GAS, 0.75f);
+		movePad(30, coords);
+		movePad(20, new MotionEvent.PointerCoords());
+		movePad(30, new MotionEvent.PointerCoords());
+		assertEquals(List.of("axis/0/4/1.0", "axis/0/5/0.75", "axis/1/5/0.75", "axis/1/4/1.0",
+			"axis/0/4/0.0", "axis/0/5/0.0", "axis/1/5/0.0", "axis/1/4/0.0"), buffered);
+	}
+
+	@Test public void buttonOnlyPadReusesDisconnectedIdWithoutLosingReleaseOrRemappingShare() {
+		connectPad(10, MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_RTRIGGER);
+		input.onInputDeviceRemoved(10);
+		connectPad(11);
+		for (int key : new int[] {KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_BUTTON_R2}) {
+			KeyEvent down = new KeyEvent(10, 10, KeyEvent.ACTION_DOWN, key, 0, 0, 11, 0, 0, InputDevice.SOURCE_GAMEPAD);
+			input.onKeyDown(key, down);
+			input.onKeyDown(key, KeyEvent.changeTimeRepeat(down, 20, 1));
+			input.onKeyUp(key, KeyEvent.changeAction(down, KeyEvent.ACTION_UP));
+		}
+		keyPair(KeyEvent.KEYCODE_MEDIA_RECORD, 11, 0, InputDevice.SOURCE_GAMEPAD);
+		keyPair(KeyEvent.KEYCODE_BUTTON_R1, 11, 0, InputDevice.SOURCE_GAMEPAD);
+		assertEquals(List.of("axis/0/4/1.0", "axis/0/4/0.0", "axis/0/5/1.0", "axis/0/5/0.0",
+			"button/0/15/true", "button/0/15/false", "button/0/10/true", "button/0/10/false"), buffered);
+		assertTrue(boundaries.isEmpty());
+	}
+
 	@Test public void originalHandlersCarryTouchMouseKeyboardAndSyntheticProvenanceInOrder() throws Exception {
 		pointerPair(false);
 		MotionEvent hover = pointer(MotionEvent.ACTION_HOVER_MOVE, InputDevice.SOURCE_MOUSE, MotionEvent.TOOL_TYPE_MOUSE, 0, 7);
@@ -201,6 +281,11 @@ public class GodotInputSourceHostTest {
 		for (String event : delivered) assertTrue(event, event.startsWith("4:key/"));
 	}
 
+	@Implements(InputManager.class)
+	public static class Pads extends ShadowInputManager {
+		@Implementation protected InputDevice getInputDevice(int id) { return pads.get(id); }
+	}
+
 	@Implements(value = Godot.class, isInAndroidSdk = false)
 	public static class Engine {
 		@Implementation protected void runOnRenderThread(Runnable action) { renderQueue.addLast(action); }
@@ -210,6 +295,15 @@ public class GodotInputSourceHostTest {
 	@Implements(value = GodotLib.class, isInAndroidSdk = false)
 	public static class NativeInput {
 		@Implementation protected static boolean shouldDispatchInputToRenderThread() { return false; }
+		@Implementation protected static void joyconnectionchanged(int device, boolean connected, String name) {
+			buffered.add("connected/" + device + "/" + connected);
+		}
+		@Implementation protected static void joybutton(int device, int button, boolean pressed) {
+			buffered.add("button/" + device + "/" + button + "/" + pressed);
+		}
+		@Implementation protected static void joyaxis(int device, int axis, float value) {
+			buffered.add("axis/" + device + "/" + axis + "/" + value);
+		}
 		@Implementation protected static void dispatchMouseEvent(int action, int buttons, float x, float y, float dx, float dy,
 				boolean doubleTap, boolean relative, float pressure, float tiltX, float tiltY) {
 			assertEquals(renderThread, Thread.currentThread());

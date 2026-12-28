@@ -231,6 +231,7 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/MerchantSelectionConfirmationPatches.cs" \
     "STS2AndroidPortCompat/Patches/TouchInputPatches.cs" \
     "STS2AndroidPortCompat/Patches/AndroidBackDispatch.cs" \
+    "STS2AndroidPortCompat/Patches/AndroidTriggerBindings.cs" \
     "STS2AndroidPortCompat/Patches/AndroidInputCompatPatches.cs" \
     "STS2AndroidPortCompat/Patches/MobileReactionButtonPatches.cs" \
     "STS2AndroidPortCompat/Patches/MobileReactionSurfaceTracker.cs" \

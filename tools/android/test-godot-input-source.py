@@ -27,13 +27,16 @@ def replace_classes(aar, destination, classes):
             output.writestr(info, classes if info.filename == "classes.jar" else source.read(info.filename))
 
 
-def mutate_jar(classes, *, rename_setter=False, remove_manifest=False):
+def mutate_jar(classes, *, rename_setter=False, rename_axis_hook=False, remove_manifest=False):
     result = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(classes)) as source, zipfile.ZipFile(result, "w") as output:
         for info in source.infolist():
             if remove_manifest and info.filename == patch.PATCH_ENTRY:
                 continue
             value = source.read(info.filename)
+            if rename_axis_hook and info.filename == patch.HANDLER_ENTRY:
+                require(b"handleJoystickAxisEvent" in value, "fixture handler has no joystick axis hook")
+                value = value.replace(b"handleJoystickAxisEvent", b"rejectJoystickAxisEvent")
             if rename_setter and info.filename == patch.RUNNABLE_ENTRY:
                 require(b"setKeyEvent" in value, "fixture runnable has no key setter")
                 value = value.replace(b"setKeyEvent", b"badKeyEvent")
@@ -87,6 +90,8 @@ def exercise(source, javac, android_jar, root):
                         "org.godotengine.godot.input.InputSourceBridgeRegression"], check=True)
         unknown = work / "unknown.aar"
         replace_classes(source, unknown, mutate_jar(original_classes, rename_setter=True))
+        rejected_without_writing(unknown, javac, android_jar)
+        replace_classes(source, unknown, mutate_jar(original_classes, rename_axis_hook=True))
         rejected_without_writing(unknown, javac, android_jar)
         partial = work / "partial.aar"
         replace_classes(aar, partial, mutate_jar(patched_classes, remove_manifest=True))
