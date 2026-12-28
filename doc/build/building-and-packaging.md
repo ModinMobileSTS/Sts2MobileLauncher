@@ -498,7 +498,7 @@ android/assets/compat_packs/sts2-android-compat.zip
 android/assets/compat_packs/sts2-android-offline-bootstrap.zip
 ```
 
-默认 `COMPAT_PACK_BUILD_MODE=release`。`sts2-android-compat.zip` 是从 [官方 Release](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.2) 验签后原样内置的 schema 2 full family，当前固定 `v0.8.2`（revision 802，12 个 target，支持 CoreCLR 和 Mono）。`matrix` 本地模式生成相同结构的开发包：
+默认 `COMPAT_PACK_BUILD_MODE=release`。`sts2-android-compat.zip` 是从 [官方 Release](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.3) 验签后原样内置的 schema 2 full family，当前固定 `v0.8.3`（revision 803，12 个 target，支持 CoreCLR 和 Mono）。已发布的启动器 v0.1.16 内置 v0.8.2，可在“版本 → 兼容包 → 在线更新”安装 v0.8.3，无需重装 APK。`matrix` 本地模式生成相同结构的开发包：
 
 ```text
 android/assets/compat_packs/sts2-android-compat.zip
@@ -620,7 +620,7 @@ python3 port-mod/tools/test-compat-release-signing.py
 
 ```bash
 port-mod/tools/publish-compat-release.sh \
-  --tag v0.8.2 --version 0.8.2 --revision 802 \
+  --tag v0.8.3 --version 0.8.3 --revision 803 \
   --min-launcher-version-code 115 --min-launcher-version-name v0.1.13 \
   --notes-file /path/to/release-notes.md
 ```

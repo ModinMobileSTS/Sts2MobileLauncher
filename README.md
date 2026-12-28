@@ -145,13 +145,13 @@ With an updated pack, CoreCLR and the paired Mono runtime warm up the first turn
 
 On supported builds, low-level optimizations also reduce temporary allocations when refreshing the hand and querying combat effects. MODs still see each playability check and can change the roster, card visibility and effect order between queries.
 
-Keep **Use low-level optimizations** on to reduce stutter when drawing and playing cards with RitsuLib. The full pack built from this checkout recognizes the affected behavior regardless of the RitsuLib version, including 0.6.27. The signed v0.8.2 pack does not apply this optimization to 0.6.27. Restart the game after switching packs. No MOD files or saves need to be changed.
+If drawing or playing cards stutters with RitsuLib 0.6.27, install [compatibility pack v0.8.3](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.3) or later under **Versions → Compatibility Packs → Online Updates**. Keep **Use low-level optimizations** on and restart the game. The fix detects redundant scans rather than checking the RitsuLib version. No APK reinstall, MOD downgrade or save changes are needed.
 
 Updated source-built Android runtimes reuse repeated short text shaping and font searches without slowing down overlay refreshes. When different packs use the same material UID, a verified explicit dependency can still select its own material. With the matching full pack, GLES startup preparation skips external inputs, not actual MOD rendering. Eligible first-turn MOD callbacks can be compiled in advance without executing them.
 
 On supported solo game versions, low-level optimizations prepare card displays during transitions and on the rewards list, and spread deck selection work across frames. Selection, confirmation, cancellation and rerolls stay with the game.
 
-The older **Preload** controls are disabled, not erased. Turn off low-level optimizations to restore them, including the optional experimental native render-replica warmup. Use the matching full compatibility pack (`v0.8.2`) and engine; Vulkan does not use the OpenGL ES cache. See [warmup boundaries and diagnostics](doc/runtime/compat-pack-loading-flow.md#performance-preloading).
+The older **Preload** controls are disabled, not erased. Turn off low-level optimizations to restore them, including the optional experimental native render-replica warmup. Use the matching full compatibility pack (`v0.8.2` or later) and engine; Vulkan does not use the OpenGL ES cache. See [warmup boundaries and diagnostics](doc/runtime/compat-pack-loading-flow.md#performance-preloading).
 
 On Vulkan, source-built Android engines [try another descriptor pool](https://github.com/godotengine/godot/pull/114313) when the driver reports a fragmented or exhausted pool during combat. This does not change the renderer or recover from device memory exhaustion.
 
@@ -279,7 +279,7 @@ Stage both bundled compatibility artifacts into APK assets:
 ```bash
 tools/android/stage-bundled-compat-artifacts.sh
 ```
-Launcher `v0.1.16` verifies and embeds the original schema-2 ZIP from the [official v0.8.2 Release](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.2) (revision 802, 12 targets, CoreCLR and Mono), plus the separately built `offline-bootstrap/` fallback pack. The official pack is available offline on first install. Its exact ZIP hash is recognized as installed in the online list.
+Release builds verify and embed the original schema-2 ZIP from the [official v0.8.3 Release](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.3) (revision 803, 12 targets, CoreCLR and Mono), plus the separately built `offline-bootstrap/` fallback pack. The published `v0.1.16` APK shipped with `v0.8.2` and can install `v0.8.3` online. The bundled pack is available offline on first install and recognized by its exact ZIP hash in the online list.
 
 See the [release SOP](doc/build/building-and-packaging.md#6-构建内置兼容包) for choosing between an OTA-only compatibility release, a new APK with a pinned official release, and a local development build. Signing and build-time verification use [Python `cryptography`](https://github.com/pyca/cryptography); only publishing requires the Ed25519 private key. The APK bundler trusts the same public key as the launcher.
 
