@@ -464,10 +464,10 @@ REFERENCE_FLAVOR=original tools/android/build-port-mod.sh
 <a id="bionic-steam"></a>
 ### 5.1 原版 Steam 联机与同版本覆盖测试
 
-签名包 `v0.8.2` 用同一个 `sts2-android-compat` 完整包支持本地和 Steam 联机。要在已安装内置 `0.8.2` 的设备上测试未发布的兼容层改动，使用相同的版本号；默认开发版 `0.8.2-dev.1` 会被防降级规则拦截：
+从 `v0.8.2` 起，同一个 `sts2-android-compat` 完整包支持本地和 Steam 联机。要在已安装内置 `0.8.4` 的设备上测试未发布的兼容层改动，使用相同的版本号；默认开发版 `0.8.2-dev.1` 会被防降级规则拦截：
 
 ```bash
-COMPAT_PACK_BUILD_MODE=matrix COMPAT_MATRIX_VERSION=0.8.2 \
+COMPAT_PACK_BUILD_MODE=matrix COMPAT_MATRIX_VERSION=0.8.4 \
 tools/package/build_importer_apk.sh
 ```
 
@@ -498,7 +498,7 @@ android/assets/compat_packs/sts2-android-compat.zip
 android/assets/compat_packs/sts2-android-offline-bootstrap.zip
 ```
 
-默认 `COMPAT_PACK_BUILD_MODE=release`。`sts2-android-compat.zip` 是从 [官方 Release](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.3) 验签后原样内置的 schema 2 full family，当前固定 `v0.8.3`（revision 803，12 个 target，支持 CoreCLR 和 Mono）。已发布的启动器 v0.1.16 内置 v0.8.2，可在“版本 → 兼容包 → 在线更新”安装 v0.8.3，无需重装 APK。`matrix` 本地模式生成相同结构的开发包：
+默认 `COMPAT_PACK_BUILD_MODE=release`。启动器 `v0.1.16-fix` 从 [官方 Release](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.4) 验签后原样内置 `sts2-android-compat.zip`，固定为 `v0.8.4`（schema 2 full family，revision 804，12 个 target，支持 CoreCLR 和 Mono）。启动器 v0.1.16 内置 v0.8.2，可在“版本 → 兼容包 → 在线更新”安装新版兼容包；完整的手柄修复还需要更新 APK。`matrix` 本地模式生成相同结构的开发包：
 
 ```text
 android/assets/compat_packs/sts2-android-compat.zip
@@ -620,7 +620,7 @@ python3 port-mod/tools/test-compat-release-signing.py
 
 ```bash
 port-mod/tools/publish-compat-release.sh \
-  --tag v0.8.3 --version 0.8.3 --revision 803 \
+  --tag v0.8.4 --version 0.8.4 --revision 804 \
   --min-launcher-version-code 115 --min-launcher-version-name v0.1.13 \
   --notes-file /path/to/release-notes.md
 ```

@@ -193,7 +193,7 @@ tools/android/sync-runtime-from-references.sh
 ```bash
 tools/android/stage-bundled-compat-artifacts.sh
 ```
-启动器 `v0.1.16` 默认验签并原样内置[官方兼容包 v0.8.2](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.2)（revision 802，支持 CoreCLR 和 Mono），另行构建最低优先级的通用离线兜底包。离线包的 wildcard 只代表允许尽力尝试，不是任意未来版本的兼容保证；probe v2 只接管已理解的运行时 API 形状，在真实 ModelDb 初始化成功后才标记通过，并避免已知失败的相同 pack/version/payload SHA 组合再次自动选中。可单独运行 `offline-bootstrap/tools/test-offline-contract.sh`，验证合成 API 变更和本机已配置的所有原版引用。
+启动器 `v0.1.16-fix` 默认验签并原样内置[官方兼容包 v0.8.4](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.4)（revision 804，支持 CoreCLR 和 Mono），另行构建最低优先级的通用离线兜底包。离线包的 wildcard 只代表允许尽力尝试，不是任意未来版本的兼容保证；probe v2 只接管已理解的运行时 API 形状，在真实 ModelDb 初始化成功后才标记通过，并避免已知失败的相同 pack/version/payload SHA 组合再次自动选中。可单独运行 `offline-bootstrap/tools/test-offline-contract.sh`，验证合成 API 变更和本机已配置的所有原版引用。
 
 完整包保留全部 12 个兼容目标，包括正式版 **v0.111.1** 和 Steam `public-beta` **v0.115.0**（build `27301894`）。测试未发布的兼容层改动时才使用 `COMPAT_PACK_BUILD_MODE=matrix`，详见[构建与发布流程](doc/build/building-and-packaging.md#6-构建内置兼容包)。
 

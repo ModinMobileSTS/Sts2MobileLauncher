@@ -281,7 +281,7 @@ Stage both bundled compatibility artifacts into APK assets:
 ```bash
 tools/android/stage-bundled-compat-artifacts.sh
 ```
-Release builds verify and embed the original schema-2 ZIP from the [official v0.8.3 Release](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.3) (revision 803, 12 targets, CoreCLR and Mono), plus the separately built `offline-bootstrap/` fallback pack. The published `v0.1.16` APK shipped with `v0.8.2` and can install `v0.8.3` online. The bundled pack is available offline on first install and recognized by its exact ZIP hash in the online list.
+Launcher `v0.1.16-fix` verifies and embeds the original schema-2 ZIP from the [official v0.8.4 release](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.4) (revision 804, 12 targets, CoreCLR and Mono), plus the separately built `offline-bootstrap/` fallback pack. The bundled pack is available offline on first install and recognized by its exact ZIP hash in the online list. If you use `v0.1.16`, updating the pack online fixes RitsuLib stutter. Install the new APK for the full LT/RT fix.
 
 See the [release SOP](doc/build/building-and-packaging.md#6-构建内置兼容包) for choosing between an OTA-only compatibility release, a new APK with a pinned official release, and a local development build. Signing and build-time verification use [Python `cryptography`](https://github.com/pyca/cryptography); only publishing requires the Ed25519 private key. The APK bundler trusts the same public key as the launcher.
 
