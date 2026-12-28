@@ -30,7 +30,7 @@ With a matching full pack, Power optimization also uses lighter shaders for reco
 
 Power optimization also reduces particle density in waterfalls, sand, mist, combat bursts, character effects, events and menus. Some drifting sparks follow simpler paths. Card trails still fade out; effects tied to reward amounts, healing or completion signals keep their original controls.
 
-In supported unmodded games, Power optimization skips repeated updates to a stationary audio listener and unnecessary parameter lookups for simple sound effects. On Android 9 or later it can also reduce silent mixing at zero media volume on the built-in speaker, without pausing music or changing audio quality, buffer size or update rate.
+In supported unmodded games, Power optimization skips repeated updates to a stationary audio listener and unnecessary parameter lookups for simple sound effects. On Android 9 or later it can also reduce silent mixing at zero media volume on the built-in speaker. With the [playback bridge](doc/build/building-and-packaging.md#fmod-16k), normal playback skips a verified zero-gain EQ band and feeds bank data directly into the decoder's input buffer. Neither mode changes sampling, buffers, voice limits or update rate.
 
 On supported OpenGL ES builds, Power optimization skips hidden hand highlights, clips visible highlights without changing their animation, and avoids extra passes for ordinary character selection icons. It also reuses more of the Overgrowth scenery while leaving fog in motion. In the Underdocks, simplified reflections now cover two more boss encounters. Unchanged map drawings and hidden multiplayer card previews no longer need continuous redrawing in recognized unmodded scenes.
 
@@ -270,7 +270,7 @@ tools/android/sync-runtime-from-references.sh
 ```
 The pinned Android FMOD 2.03.06 libraries and `fmod-release.aar` come from Utopia-rise's [prebuilt 6.1.0-4.5.0 addon](https://github.com/utopia-rise/fmod-gdextension/releases/download/6.1.0-4.5.0/addons.zip). See [FMOD Android build inputs](doc/build/building-and-packaging.md#44-fmod-android-构建输入) for the debug/release layout, checksums, and why the APK cannot be used as the reference input.
 
-For a **16 KiB** build, [rebuild and select the ARM64 bridge](doc/build/building-and-packaging.md#fmod-16k) using the pinned Godot extension, godot-cpp and [FMOD's 2.03.06 C/C++ headers](https://github.com/fmod/fmod-for-unreal/tree/716995c9b06c664871de311141af8658661ee9b8/FMODStudio/Source/FMODStudio/Public/FMOD). Both FMOD engine libraries stay unchanged. The default upstream bridge still requires 4 KiB compatibility. Workshop links zstd statically in either build.
+For a **16 KiB** build, [rebuild the ARM64 playback bridge](doc/build/building-and-packaging.md#fmod-16k) using the pinned Godot extension, godot-cpp and [FMOD's 2.03.06 C/C++ headers](https://github.com/fmod/fmod-for-unreal/tree/716995c9b06c664871de311141af8658661ee9b8/FMODStudio/Source/FMODStudio/Public/FMOD). Dual builds prefer the prepared bridge unless a library directory is explicitly selected. Both FMOD engine libraries stay unchanged. The upstream bridge still requires 4 KiB compatibility. Workshop links zstd statically in either build.
 
 ### 5. Stage Compatibility Packs (Compat Packs)
 Stage both bundled compatibility artifacts into APK assets:

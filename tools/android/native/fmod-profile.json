@@ -1,0 +1,6 @@
+{
+  "enabled_classes": [
+    "CanvasItem", "DirAccess", "Engine", "FileAccess", "Mutex", "Node2D", "Node3D",
+    "OS", "ProjectSettings", "ResourceLoader", "Resource", "SceneTree", "Time"
+  ]
+}

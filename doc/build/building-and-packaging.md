@@ -137,7 +137,7 @@ tools/android/sync-runtime-from-references.sh
 - Godot Android template AAR/native libs
 - `.NET/Godot` BCL/runtime DLL
 - crypto native jar
-- FMOD 2.03.06 Android 三件套：`libfmod.so`、`libfmodstudio.so`、`libGodotFmod.android.template_release.arm64.so`。默认从 `STS2_FMOD_PLUGIN_AAR` 同级的 `arm64/` 读取，也可通过 `STS2_FMOD_ANDROID_LIBS_DIR` / `runtime.fmod_android_libs_dir` 指定；同步前核对已知 2.03.06 SHA，拒绝旧 2.02 和混用版本，然后覆盖参考 runtime 中 debug/release 两套 staged native 文件并移除未使用、依赖未打包 `libfmodL` 的 debug 桥。不能只升级两个 FMOD 引擎库而保留旧 Godot 桥。
+- FMOD 2.03.06 Android 三件套：`libfmod.so`、`libfmodstudio.so`、`libGodotFmod.android.template_release.arm64.so`。默认从 `STS2_FMOD_PLUGIN_AAR` 同级的 `arm64/` 读取（`dual` 已准备播放桥时见 §4.4.1），也可通过 `STS2_FMOD_ANDROID_LIBS_DIR` / `runtime.fmod_android_libs_dir` 指定；同步前核对已知 2.03.06 SHA，拒绝旧 2.02 和混用版本，然后覆盖参考 runtime 中 debug/release 两套 staged native 文件并移除未使用、依赖未打包 `libfmodL` 的 debug 桥。不能只升级两个 FMOD 引擎库而保留旧 Godot 桥。
 - FMOD AAR，并应用 `tools/android/fmod-shim/` 中的 Java shim；当前 2.03.06 native 使用 `getDevices`/设备名/类型 JNI 接口，仍保留旧 `getAudioDevices(int)` 接口。两条路径统一过滤 remote-submix，耳机/USB/蓝牙输出变化分别通知设备枚举与 AAudio 重连。`audio_compatibility_mode` 在 native 初始化前决定是否禁用 AAudio/低延迟路径；同步脚本替换全部生成的 `FMOD*.class` 并校验 AAR 内 `libs/fmod.jar`，缺少目标 jar 或 class 时直接终止构建。
 - Godot template AAR 的输入池与有序来源修补：`tools/android/patch-godot-input-pool.py` 只修改 staged debug/release AAR，在 `InputEventRunnable.obtain()` 前过滤未处理 mouse action，并给原 pooled runnable 添加 source/epoch 旁带信息。使用 JDK 21 自带 ASM，保留原 JNI、池及回收路径；未知 ABI 拒绝构建，参考 AAR 不变。详见 §4.3。
 - Gradle wrapper jar
@@ -392,6 +392,8 @@ Android ARM64 的 FMOD 2.03.06 三件套和原始插件 AAR 来自 Utopia-rise `
 <a id="fmod-16k"></a>
 #### 4.4.1 Android ARM64 16 KiB 构建
 
+新版播放桥在锁定版本的 Godot 扩展上应用 `fmod-audible.patch`，使用 `fmod-profile.json` 裁剪编译依赖。`dual` 构建优先选择已准备好的整套播放桥；显式指定目录始终优先。未准备时仍支持上游输入。
+
 Steam 本体和创意工坊的 `libworkshop_zstd.so` 静态链接 Prefab 1.5.2，不再打包 `libzstd.so`。**只改 zstd 不能消除系统兼容性告警**。默认保留上游 4 KiB 桥并提示；要构建 16 KiB 版本，先按 §4.4 准备原始输入，再单独重编一次桥。不改原始文件、引擎库、Java AAR 或游戏 Bank。
 
 在 Linux x86-64 上使用 NDK `28.1.13356709`、SCons `4.8.1`（在 `PATH` 中）、Git 和 tar。脚本从指定 Git 仓库的固定提交读取插件、godot-cpp 子模块和 [FMOD 2.03.06 公共头文件](https://github.com/fmod/fmod-for-unreal/tree/716995c9b06c664871de311141af8658661ee9b8/FMODStudio/Source/FMODStudio/Public/FMOD)，只链接 §4.4 的两份 ARM64 release 引擎库，不需要 Unreal 或 FMOD 账号。源码、头文件、生成库均不提交。
@@ -405,13 +407,13 @@ git clone --single-branch -b 2.03-UE5.5 --no-checkout \
 tools/android/native/build-fmod.sh .agent/reference-repos/fmod-gdextension-6.1.0 .agent/reference-repos/fmod-ue-203
 ```
 
-完成后在 `.env` 设置 `STS2_FMOD_ANDROID_LIBS_DIR=local-inputs/fmod-16k/arm64`，或在 `local.properties` 设置 `runtime.fmod_android_libs_dir=local-inputs/fmod-16k/arm64`。不要修改 `STS2_FMOD_PLUGIN_AAR`。回滚时恢复原目录再完整打包。两种桥的输入和打包后允许的摘要都在 `verify-libs.py` 中，不提供跳过校验的自定义摘要。
+完成后 `dual` 构建自动选用 `local-inputs/fmod-16k/playback/arm64`（未配置覆盖目录时）。也可在 `.env` 或打包命令指定 `STS2_FMOD_ANDROID_LIBS_DIR=local-inputs/fmod-16k/playback/arm64`，或在 `local.properties` 设置 `runtime.fmod_android_libs_dir`。不修改 `STS2_FMOD_PLUGIN_AAR`。若需回滚，显式指向原来的 `local-inputs/fmod-16k/arm64` 或 AAR 旁的 `arm64/` 后完整打包。三种桥均由 `verify-libs.py` 核对输入和打包后摘要，不能传入自定义摘要。准备目录残缺时报错，不回落到其他桥。
 
 ```bash
 tools/package/build_importer_apk.sh
-# 严格验收：不允许旧桥。直装版替换最后一个路径。
+# 严格验收：指定新版播放桥，打包输入与 APK 内版本必须匹配。直装版替换最后一个路径。
 source tools/android/env-from-s2.sh
-python3 tools/android/native/verify-libs.py local-inputs/fmod-16k/arm64 --apk dist/sts2-re-importer.apk
+python3 tools/android/native/verify-libs.py local-inputs/fmod-16k/playback/arm64 --apk dist/sts2-re-importer.apk
 ```
 
 导入版与直装版在覆盖稳定 APK 之前，检查 ARM64 各 `.so` 的 LOAD 对齐、RELRO 尾页、FMOD release 依赖和入口、JNI 入口、残留 zstd 共享库及依赖，并用 Build Tools 35 的 `zipalign -c -P 16 4` 检查 ZIP 布局。打包脚本仅为明确匹配上游原版的桥保留 4 KiB 例外。产物检查不等于设备兼容性：发布前在 4 KiB、16 KiB 设备分别验证冷启动、音频播放及后台恢复、Steam 本体和创意工坊 VZstd 下载。

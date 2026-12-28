@@ -26,7 +26,7 @@
 
 「功耗优化」也会降低瀑布、流沙、烟雾、战斗爆发、角色、事件和菜单中的粒子密度，部分火星改用较简单的漂移轨迹。卡牌拖尾仍按原时长淡出，金币、治疗量和需要等待完成信号的粒子保留原控制方式。
 
-在支持的无 MOD 游戏中，「功耗优化」还会减少前台声音监听位置的重复更新，跳过普通无参数音效不需要的参数查询。Android 9 及以上使用内置扬声器且系统媒体音量为零时，还可[减少无声混音](doc/runtime/compat-pack-loading-flow.md#android-音频路由与后台静音)，音乐进度照常推进。音质、缓冲区大小和声音更新频率不变。
+在支持的无 MOD 游戏中，「功耗优化」还会减少声音监听位置的重复更新及普通音效的参数查询。使用[新版播放桥](doc/build/building-and-packaging.md#fmod-16k)时，有声播放可跳过已确认无增益的均衡段，音频库数据直接写入解码输入缓冲。Android 9 及以上使用内置扬声器且系统媒体音量为零时，还可[减少无声混音](doc/runtime/compat-pack-loading-flow.md#android-音频路由与后台静音)。不改变采样率、缓冲区、声部上限或播放进度。
 
 使用自编引擎的 Android 版会在 PowerVR 设备上自动跳过有问题的 OpenGL ES 粒子程序缓存，避免第二次启动或再次进入战斗时读取旧程序导致闪退。粒子效果保留，无需清数据或手动关缓存。
 
@@ -180,7 +180,7 @@ tools/android/sync-runtime-from-references.sh
 ```
 脚本锁定的 FMOD 2.03.06 Android 原生库及 `fmod-release.aar` 来自 Utopia-rise 的 [6.1.0-4.5.0 预编译插件包](https://github.com/utopia-rise/fmod-gdextension/releases/download/6.1.0-4.5.0/addons.zip)。debug/release 输入路径、SHA-256 和 APK 不能替代参考输入的原因见 [FMOD Android 构建输入](doc/build/building-and-packaging.md#44-fmod-android-构建输入)。
 
-构建 **16 KiB** 版需[重编并选用 ARM64 桥](doc/build/building-and-packaging.md#fmod-16k)，使用固定版 Godot 扩展、godot-cpp 与 [FMOD 官方 2.03.06 C/C++ 头文件](https://github.com/fmod/fmod-for-unreal/tree/716995c9b06c664871de311141af8658661ee9b8/FMODStudio/Source/FMODStudio/Public/FMOD)，保留两个原版 FMOD 引擎库。默认上游桥仍需 4 KiB 兼容模式。两种构建的 Workshop 均静态链接 zstd。
+构建 **16 KiB** 版需[重编 ARM64 播放桥](doc/build/building-and-packaging.md#fmod-16k)，使用固定版 Godot 扩展、godot-cpp 与 [FMOD 官方 2.03.06 C/C++ 头文件](https://github.com/fmod/fmod-for-unreal/tree/716995c9b06c664871de311141af8658661ee9b8/FMODStudio/Source/FMODStudio/Public/FMOD)，保留两个原版 FMOD 引擎库。准备好后，未显式选择库目录的双运行时构建优先使用新版桥。原上游桥仍需 4 KiB 兼容模式。两种构建的 Workshop 均静态链接 zstd。
 
 ### 5. 编译兼容包 (Compat Packs)
 将 full compatibility family 包和通用 offline bootstrap 一并构建并放入 Assets：

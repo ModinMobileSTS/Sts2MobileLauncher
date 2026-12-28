@@ -113,6 +113,8 @@
 
 ## 5. Android 音频约束
 
+- **正常播放**：仅 `GodotMixerHost` 可用、原版音频代理及 `Master.bank` 命中且有 `_sts2_audible_v1` 的组合启用播放桥。`bus:/master/music` 上仅允许跳过固定形状、精确 0 dB 的 A 低架，不动 B 高通、Limiter、其他音效或播放时间轴。不能以静音路径数据作为有声收益。测量需核实 FMOD 总线非零、非 mute、音乐和环境事件未虚拟化，并按首章分支比较。退树或晚加载 MOD 释放自身优化；缺旧接口时保留原音频。
+
 - **系统外放静音时的 FMOD Mixer**：仅 `PowerAudioCpu` 原版准入通过后订阅 `GodotMixerHost`。信号 `android_silent_speaker(int)` 只有 `1` 可以接管 `bus:/master` 的独立 mute 位。不得通过暂停、写 volume、跳过事件、停 Studio 更新或改变采样率/缓冲区实现。不可接管已静音、已暂停、非原总线；未知输出、失焦、退树、脚本替换、MOD 接管时只撤销自身持有的 mute。保留后台静音和音乐暂停的独立归属。`Main.PowerAudioCpu.cs` 测重入和退出；真机 `Android mixer:` 配合两条首章音乐分支、Perfetto 的 `FMOD mixer`/`FMOD stream` 分线程核算，不将不同曲目的单次比较当作节电比例。
 
 - **前台 FMOD（`PowerAudioCpu`）**：首菜单、已知版本、无 MOD、功耗开启、原包 `audio_manager_proxy.gdc` 和 remap 匹配才可安装。原生单监听器须已经提交相同变换且未被锁定；移动、退树和换脚本时只撤销自身持有的锁。仅无参数 `PlayOneShot` 省去空字典和参数遍历，保留原音量（含静音预热）、缺失事件诊断、每次创建/播放/释放、参数重载及循环语义。不得限频 `FmodServer.update()`，不得跨 bank 缓存事件或描述。回归 `FramePreparation.Tests` 的 `--power-only`、`AndroidAudioLifecycle.Tests`；真机以 `Android foreground audio` 与 FMOD 线程 Perfetto 对照核实。

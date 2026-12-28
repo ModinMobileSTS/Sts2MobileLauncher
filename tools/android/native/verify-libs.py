@@ -24,9 +24,11 @@ ENGINES = {
 # Each source pin permits only itself or its NDK r28b --strip-unneeded output in the APK.
 UPSTREAM = '4e5c2529134ed8424a2958e2ed3825a0383ec9b33ffb853778eddd0174ea68fc'
 REBUILT = '1e0fb831801f96bd75e86168783b380a67754a738ad3612447bf92e3e996b2b7'
+PLAYBACK = '5d15bb2923016e9eacb7602a8361da837e454f95850ddfd0a1e91950a284a3bd'
 STRIPPED = {
     UPSTREAM: '63c1455ca51f25b342bf808e41450e92091038d72560829b57f99a217b6013e9',
     REBUILT: 'fa88d75d8d7d377dc621278649bade85f4c5c3d4a6328c57391884c07aeac642',
+    PLAYBACK: '10fd50bd81412280d58654b26f6db9aecdbef8a7e6d60c04e14de247690da09e',
 }
 EXPORTS = {
     BRIDGE: 'fmod_library_init',
@@ -228,7 +230,7 @@ def main():
         sha = digest(bridge)
         if sha == UPSTREAM and args.allow_upstream_bridge:
             print('WARNING: original 4 KiB FMOD bridge; this build is NOT 16 KiB compatible.', flush=True)
-        elif sha != REBUILT:
+        elif sha not in (REBUILT, PLAYBACK):
             raise ValueError(f'Expected the pinned 16 KiB FMOD 2.03.06 bridge, got {sha}')
         if args.apk:
             verify_apk(args.apk, sha)

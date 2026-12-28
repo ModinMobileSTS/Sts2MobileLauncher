@@ -1,0 +1,159 @@
+--- a/src/studio/fmod_bus.h
++++ b/src/studio/fmod_bus.h
+@@ -1,6 +1,7 @@
+ #ifndef GODOTFMOD_FMOD_BUS_H
+ #define GODOTFMOD_FMOD_BUS_H
+ 
++#include "classes/ref_counted.hpp"
+ #include "fmod_studio.hpp"
+ #include "helpers/common.h"
+ 
+--- a/src/fmod_server.h
++++ b/src/fmod_server.h
+@@ -31,6 +31,7 @@
+ #include <core/object.hpp>
+ #include <fmod.hpp>
+ #include <fmod_studio.hpp>
++#include "fmod-audible.h"
+ #include <godot.hpp>
+ #include <variant/utility_functions.hpp>
+ 
+@@ -89,6 +90,10 @@
+ 
+         bool isInitialized;
+         bool isNotInitializedPrinted;
++        bool playback_power = false;
++        bool reported_reads = false;
++        unsigned int next_shelf_check = 0;
++        Sts2Audio::MusicShelf music_shelf;
+ 
+         float distanceScale;
+ 
+@@ -129,6 +134,7 @@
+         void init(const Ref<FmodGeneralSettings>& p_settings);
+         void update();
+         void shutdown();
++        bool set_playback_power(bool enabled);
+ 
+         // SETTINGS
+         void set_software_format(const Ref<FmodSoftwareFormatSettings>& p_settings);
+--- a/src/fmod_server.cpp
++++ b/src/fmod_server.cpp
+@@ -23,6 +23,7 @@
+     ClassDB::bind_method(D_METHOD("init", "p_settings"), &FmodServer::init);
+     ClassDB::bind_method(D_METHOD("update"), &FmodServer::update);
+     ClassDB::bind_method(D_METHOD("shutdown"), &FmodServer::shutdown);
++    ClassDB::bind_method(D_METHOD("_sts2_audible_v1", "enabled"), &FmodServer::set_playback_power);
+ 
+     // SETTINGS
+     ClassDB::bind_method(D_METHOD("set_software_format", "p_settings"), &FmodServer::set_software_format);
+@@ -265,7 +266,18 @@
+         // Editor only needs to run the server for events preview in the explorer.
+         //  We don't need to update performance_data and listeners
+         _set_listener_attributes();
+-        _update_performance_data();
++        // The getter refreshes on first subscription. Once a caller holds
++        // the resource it continues to receive the original per-frame data.
++        if (!playback_power || performanceData->get_reference_count() > 1) _update_performance_data();
++        if (playback_power && ++next_shelf_check == 120) {
++            // Studio can retire the entire music channel group between rooms.
++            next_shelf_check = 0;
++            if (!reported_reads && Sts2Audio::bank_read.load(std::memory_order_relaxed)) {
++                reported_reads = true;
++                UtilityFunctions::print("Android FMOD: direct bank read completed.");
++            }
++            if (music_shelf.refresh(system, true)) UtilityFunctions::print("Android FMOD: music EQ unity shelf skipped.");
++        }
+ #ifdef TOOLS_ENABLED
+     }
+ #endif
+@@ -300,8 +312,20 @@
+     }
+ }
+ 
++bool FmodServer::set_playback_power(bool enabled) {
++    if (!isInitialized) return false;
++    if (enabled != playback_power) {
++        playback_power = enabled;
++        next_shelf_check = 119;
++        Sts2Audio::direct_reads.store(enabled, std::memory_order_relaxed);
++        if (!enabled) music_shelf.refresh(system, false);
++    }
++    return playback_power;
++}
++
+ void FmodServer::shutdown() {
+     if (!isInitialized) { return; }
++    set_playback_power(false);
+ 
+     FMOD::Debug_Initialize(FMOD_DEBUG_LEVEL_ERROR | FMOD_DEBUG_LEVEL_WARNING, FMOD_DEBUG_MODE_TTY, nullptr, nullptr);
+ 
+@@ -978,6 +1002,7 @@
+ }
+ 
+ Ref<FmodPerformanceData> FmodServer::get_performance_data() {
++    if (playback_power && performanceData->get_reference_count() == 1) _update_performance_data();
+     return performanceData;
+ }
+ 
+--- a/src/callback/file_callbacks.h
++++ b/src/callback/file_callbacks.h
+@@ -13,6 +13,8 @@
+ namespace Callbacks {
+     struct GodotFileHandle {
+         godot::Ref<godot::FileAccess> file;
++        bool bank;
++        uint64_t cursor = UINT64_MAX;
+     };
+ 
+     class GodotFileRunner {
+--- a/src/callback/file_callbacks.cpp
++++ b/src/callback/file_callbacks.cpp
+@@ -1,4 +1,5 @@
+ #include "file_callbacks.h"
++#include "fmod-audible.h"
+ 
+ namespace Callbacks {
+ 
+@@ -63,20 +64,18 @@
+                 GodotFileHandle* handle {reinterpret_cast<GodotFileHandle*>(current_request->handle)};
+                 godot::Ref<godot::FileAccess> file {handle->file};
+ 
+-                // update the position of the cursor
+-                file->seek(current_request->offset);
+-
+-                // We read and store the requested data in an array.
+-                godot::PackedByteArray buffer {file->get_buffer(current_request->sizebytes)};
+-                int size {static_cast<int>(buffer.size())};
+-                const uint8_t* data {buffer.ptr()};
+-
+-                // We copy the data to FMOD buffer
+-                memcpy(current_request->buffer, data, size * sizeof(uint8_t));
+-                current_request->bytesread = size;
+-
+-                // Remember to return an error if the end of the file is reached
+-                FMOD_RESULT result = (size < current_request->sizebytes) ? FMOD_RESULT::FMOD_ERR_FILE_EOF : FMOD_RESULT::FMOD_OK;
++                FMOD_RESULT result;
++                if (handle->bank && Sts2Audio::direct_reads.load(std::memory_order_relaxed)) {
++                    result = Sts2Audio::read_bank(*file.ptr(), handle->cursor, *current_request);
++                } else {
++                    handle->cursor = UINT64_MAX;
++                    file->seek(current_request->offset);
++                    const godot::PackedByteArray buffer {file->get_buffer(current_request->sizebytes)};
++                    const auto size = buffer.size();
++                    if (size) memcpy(current_request->buffer, buffer.ptr(), size);
++                    current_request->bytesread = size;
++                    result = size < current_request->sizebytes ? FMOD_ERR_FILE_EOF : FMOD_OK;
++                }
+                 current_request->done(current_request, result);
+ 
+                 // Request no longer processed
+@@ -106,7 +105,7 @@
+ 
+         if (access->get_error() == godot::Error::OK) {
+             *filesize = access->get_length();
+-            GodotFileHandle* fileHandle {new GodotFileHandle {access}};
++            GodotFileHandle* fileHandle {new GodotFileHandle {access, Sts2Audio::bank_path(name)}};
+             *handle = reinterpret_cast<void*>(fileHandle);
+             return FMOD_RESULT::FMOD_OK;
+         }
