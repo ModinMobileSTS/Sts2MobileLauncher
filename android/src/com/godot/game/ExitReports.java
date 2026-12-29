@@ -79,15 +79,41 @@ final class ExitReports {
     }
 
     // Called from the existing preparation worker, after settings and the bundled pack are resolved.
-    static void preparing(Context context, LaunchProfileManager profiles, ExtraSettingsRepository repository) {
+    static void preparing(Context context, LaunchProfileManager profiles, ExtraSettingsRepository repository, AndroidLaunchLog log) {
         if (Build.VERSION.SDK_INT < 30 || collection == null) return;
         try {
             boolean enabled = enabled(context);
             String details = enabled ? ExitLaunchContext.capture(context, profiles, repository) : "";
-            History.mark(context, enabled, "game_launch", details);
+            History.mark(context, enabled, "game_launch", details, log);
         } catch (RuntimeException failure) {
             warn(failure);
         }
+    }
+
+    static void gameStarted(Context context) {
+        if (Build.VERSION.SDK_INT < 30) return;
+        SharedPreferences data = prefs(context);
+        String snapshot = data.getString(SESSION, "");
+        if (snapshot.startsWith("phase=game_launch\n")) {
+            data.edit().putString(SESSION, "phase=game_running" + snapshot.substring(snapshot.indexOf('\n'))).apply();
+        }
+    }
+
+    // Only automatic ZIP actions request this, and only for an included internal report.
+    static AndroidLaunchLog.Attachment launchForReport(Context context, String name) {
+        if (!enabled(context)) return null;
+        SharedPreferences data = prefs(context);
+        if (!name.equals(recentName(data)) || !data.getBoolean("latest_launch", false)) return null;
+        return AndroidLaunchLog.read(context.getFilesDir(), data.getString("launch_log", ""),
+                data.getLong("launch_offset", -1), data.getLong("launch_time", 0), data.getLong("latest_time", 0));
+    }
+
+    private static String recentName(SharedPreferences data) {
+        long time = data.getLong("latest_time", 0);
+        long age = System.currentTimeMillis() - time;
+        if (time <= data.getLong("launch_time", 0) || age < 0 || age > DAY) return null;
+        String name = data.getString("latest", null);
+        return ExitReportStore.isReportName(name) ? name : null;
     }
 
     /** Called by the log scan worker only. A rapid reopen must not race the startup collector. */
@@ -100,12 +126,8 @@ final class ExitReports {
             // Android may publish the tombstone after the first exit record. Retry a missing trace
             // only on an explicit log visit; ordinary visits never reparse a complete report.
             History.collect(context, true);
-            SharedPreferences prefs = prefs(context);
-            long time = prefs.getLong("latest_time", 0);
-            long age = System.currentTimeMillis() - time;
-            if (time <= prefs.getLong("launch_time", 0) || age < 0 || age > DAY) return null;
-            String name = prefs.getString("latest", null);
-            return ExitReportStore.isReportName(name) ? DIRECTORY + "/" + name : null;
+            String name = recentName(prefs(context));
+            return name == null ? null : DIRECTORY + "/" + name;
         } catch (InterruptedException cancelled) {
             Thread.currentThread().interrupt();
         } catch (java.util.concurrent.ExecutionException | RuntimeException failure) {
@@ -114,7 +136,7 @@ final class ExitReports {
         return null;
     }
 
-    private static boolean enabled(Context context) {
+    static boolean enabled(Context context) {
         return !ExtraSettingsRepository.LOG_LEVEL_OFF.equals(ExtraSettingsRepository.normalizeLogLevel(
                 ExtraSettingsPreferences.getLogLevel(context, ExtraSettingsRepository.LOG_LEVEL_INFO)));
     }
@@ -133,13 +155,18 @@ final class ExitReports {
         private static final int HISTORY_LIMIT = 32;
         private static boolean preparing;
 
-        private static synchronized void mark(Context context, boolean enabled, String phase, String game) {
+        static synchronized void mark(Context context, boolean enabled, String phase, String game, AndroidLaunchLog log) {
             if (phase.equals("launcher") && preparing) return;
             SharedPreferences data = prefs(context);
             SharedPreferences.Editor editor = data.edit();
             if (phase.equals("game_launch")) {
                 preparing = true;
-                editor.putLong("launch_time", System.currentTimeMillis());
+                boolean attach = enabled && log != null;
+                editor.putLong("launch_time", attach ? log.startedAt() : System.currentTimeMillis())
+                        .putString("launch_session", attach ? SESSION : null)
+                        .putString("launch_log", attach ? log.relativePath() : null)
+                        .putLong("launch_offset", attach ? log.offset() : -1)
+                        .remove("latest_launch");
             }
             // Only a short lookup key goes into the system's 128-byte process summary. Keep
             // the actual settings local and never substitute the configuration after restart.
@@ -167,7 +194,7 @@ final class ExitReports {
                 boolean enabled = enabled(context);
                 if (!viewer) {
                     try {
-                        mark(context, enabled, "launcher", "");
+                        mark(context, enabled, "launcher", "", null);
                     } catch (RuntimeException failure) {
                         warn(failure); // OEM rate limits for summary updates do not preclude history access.
                     }
@@ -189,6 +216,7 @@ final class ExitReports {
             String pending = data.getString("pending", "");
             String latest = data.getString("latest", "");
             long newest = data.getLong("latest_time", 0);
+            boolean latestLaunch = data.getBoolean("latest_launch", false);
             ExitReportStore store = new ExitReportStore(context.getFilesDir());
             int count = 0;
             for (ApplicationExitInfo info : records) {
@@ -232,6 +260,8 @@ final class ExitReports {
                 if (time >= newest) {
                     newest = time;
                     latest = name;
+                    latestLaunch = snapshot != null && snapshot.startsWith("phase=game_launch\n")
+                            && key.equals(data.getString("launch_session", null));
                     pending = missing ? name : "";
                 }
             }
@@ -239,7 +269,8 @@ final class ExitReports {
             if (!processed.equals(seen) || !pending.equals(data.getString("pending", ""))
                     || !latest.equals(data.getString("latest", ""))) {
                 data.edit().putStringSet("seen", processed).putString("latest", latest)
-                        .putLong("latest_time", newest).putString("pending", pending).commit();
+                        .putLong("latest_time", newest).putString("pending", pending)
+                        .putBoolean("latest_launch", latestLaunch).commit();
             }
         }
 

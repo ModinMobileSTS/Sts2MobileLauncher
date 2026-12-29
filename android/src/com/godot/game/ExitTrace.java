@@ -46,12 +46,13 @@ final class ExitTrace {
 	private static final class Stack {
 		String tid = "", sysTid = "", name = "";
 		final StringBuilder frames = new StringBuilder();
-		int count;
+		// ART can print a long native interpreter stack before the first Java frame.
+		int nativeCount, javaCount;
 		boolean truncated;
 
 		void nativeFrame(String pc, String file, String symbol, String offset, String buildId) {
 			String module = file.substring(file.lastIndexOf('/') + 1);
-			frames.append("  #").append(count++).append(" pc ").append(pc).append("  ")
+			frames.append("  #").append(nativeCount++).append(" pc ").append(pc).append("  ")
 				.append(MODULE.matcher(module).matches() ? module : "<unknown>");
 			// Drop arguments, which can include source paths or string literals in demangled names.
 			int args = symbol.indexOf('(');
@@ -71,7 +72,7 @@ final class ExitTrace {
 		boolean omitted;
 
 		void add(Stack stack, boolean priority) {
-			if (stack == null || stack.count == 0) return;
+			if (stack == null || stack.frames.length() == 0) return;
 			StringBuilder out = priority && primary.length() == 0 ? primary : others;
 			if (out.length() + stack.frames.length() > OTHER_LIMIT) {
 				omitted = true;
@@ -253,7 +254,7 @@ final class ExitTrace {
 						case 1 -> id = number();
 						case 2 -> stack.name = text(64);
 						case 4 -> {
-							if (stack.count < FRAME_LIMIT) frame(stack);
+							if (stack.nativeCount < FRAME_LIMIT) frame(stack);
 							else { stack.truncated = true; skip(); }
 						}
 						default -> skip();
@@ -338,15 +339,16 @@ final class ExitTrace {
 		if (text.startsWith("|")) {
 			Matcher tid = SYSTEM_TID.matcher(text);
 			if (tid.lookingAt()) stack.sysTid = tid.group(1);
-		} else if (stack.count >= FRAME_LIMIT) stack.truncated = true;
-		else if (text.startsWith("at ")) {
+		} else if (text.startsWith("at ")) {
+			if (stack.javaCount >= FRAME_LIMIT) { stack.truncated = true; return; }
 			Matcher frame = JAVA_FRAME.matcher(text);
 			if (!frame.matches()) return;
 			stack.frames.append("  at ").append(frame.group(1));
 			if (frame.group(2) != null) stack.frames.append(':').append(frame.group(2));
 			stack.frames.append('\n');
-			stack.count++;
+			stack.javaCount++;
 		} else if (text.startsWith("native:") || text.startsWith("#")) {
+			if (stack.nativeCount >= FRAME_LIMIT) { stack.truncated = true; return; }
 			Matcher frame = NATIVE_FRAME.matcher(text);
 			if (frame.matches()) stack.nativeFrame(frame.group(1), frame.group(2),
 				frame.group(3) == null ? "" : frame.group(3), frame.group(4) == null ? "" : frame.group(4),

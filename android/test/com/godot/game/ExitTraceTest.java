@@ -162,6 +162,24 @@ public class ExitTraceTest {
 		assertFalse(report.contains("deadbeef"));
 	}
 
+	@Test public void interpreterFramesDoNotHideJavaOrConsumeAnotherThreadsNativeBudget() throws IOException {
+		String nativeLine = "  native: #01 pc 00229bd8 /system/lib64/libart.so (ExecuteSwitchImplAsm+8)\n";
+		String javaLine = "  at com.example.Reader.read(Reader.kt:19)\n";
+		String report = anr("\"main\" prio=5 tid=1 Runnable\n" + nativeLine.repeat(180)
+			+ "  at secret.fail(/data/private.java:9)\n"
+			+ "  at org.godotengine.godot.GodotLib.setup(Native method)\n" + javaLine.repeat(160)
+			+ "\"RenderThread\" sysTid=45\n" + javaLine.repeat(140)
+			+ "  #00 pc 00001abc /system/lib64/libhwui.so\n");
+		String main = report.substring(0, report.indexOf("thread sysTid=45"));
+		assertTrue(main.contains("#127 pc 00229bd8"));
+		assertFalse(main.contains("#128 pc"));
+		assertTrue(main.contains("at org.godotengine.godot.GodotLib.setup\n"));
+		assertEquals(127, main.lines().filter(line -> line.contains("Reader.read:19")).count());
+		assertTrue(main.contains("[frames truncated]"));
+		assertFalse(report.contains("secret"));
+		assertTrue(report.contains("#0 pc 00001abc  libhwui.so"));
+	}
+
 	@Test public void anrCapsFramesAndSkipsMalformedInput() throws IOException {
 		assertThrows(IOException.class, () -> anr("secret\n  at private.message(SourceFile:89)"));
 		String report = anr("\"main\" prio=5 tid=1 Runnable\n" + "  at example.Do.work(SourceFile:22)\n".repeat(500)

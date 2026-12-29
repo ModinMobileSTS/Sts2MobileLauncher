@@ -151,7 +151,7 @@ public class LogViewerActivity extends AppCompatActivity {
 		configureSearchAndFilters();
 		configureSelectionActions();
 		shareAllFab.setIcon(MaterialSymbols.drawable(this, "folder_zip", COLOR_ON_PRIMARY, 20));
-        shareAllFab.setOnClickListener(v -> shareLogEntries(latestRuntimeEntries));
+        shareAllFab.setOnClickListener(v -> shareLogEntries(latestRuntimeEntries, true));
 		adapter = new LogAdapter();
 		logsRecyclerView.setLayoutManager(new LinearLayoutManager(this));
 		logsRecyclerView.setAdapter(adapter);
@@ -199,7 +199,7 @@ public class LogViewerActivity extends AppCompatActivity {
 		new Thread(() -> {
 			try (OutputStream rawStream = getContentResolver().openOutputStream(outputUri, "w");
 				 BufferedOutputStream bufferedOutputStream = new BufferedOutputStream(requireNonNull(rawStream))) {
-				writeLogsZip(bufferedOutputStream, exportEntries);
+				writeLogsZip(bufferedOutputStream, exportEntries, false);
 				runOnUiThread(() -> toast(getString(R.string.log_viewer_export_done)));
 			} catch (Exception exception) {
 				runOnUiThread(() -> showError(exception));
@@ -535,7 +535,7 @@ public class LogViewerActivity extends AppCompatActivity {
 		crashBanner.setVisibility(View.VISIBLE);
 		crashBannerText.setText(getString(R.string.log_viewer_crash_banner, crashEntry.file.getName()));
         final LogEntry finalCrashEntry = crashEntry;
-        crashBannerAction.setOnClickListener(v -> shareLogEntries(Collections.singletonList(finalCrashEntry)));
+        crashBannerAction.setOnClickListener(v -> shareLogEntries(Collections.singletonList(finalCrashEntry), true));
         crashBanner.setOnClickListener(v -> openLogDetail(finalCrashEntry));
 	}
 
@@ -725,11 +725,11 @@ public class LogViewerActivity extends AppCompatActivity {
 	private void shareSelectedLogs() {
 		List<LogEntry> entries = getSelectedEntries();
 		if (!entries.isEmpty()) {
-			shareLogEntries(entries);
+			shareLogEntries(entries, false);
 		}
 	}
 
-	private void shareLogEntries(List<LogEntry> entries) {
+	private void shareLogEntries(List<LogEntry> entries, boolean attachLaunch) {
 		if (entries == null || entries.isEmpty()) {
 			return;
 		}
@@ -739,7 +739,7 @@ public class LogViewerActivity extends AppCompatActivity {
 				ensureDirectory(sharedDirectory);
                 File zipFile = File.createTempFile("sts2-logs-", ".zip", sharedDirectory);
 				try (OutputStream outputStream = new BufferedOutputStream(new FileOutputStream(zipFile))) {
-					writeLogsZip(outputStream, entries);
+					writeLogsZip(outputStream, entries, attachLaunch);
 				}
 				Uri uri = FileProvider.getUriForFile(this, BuildConfig.APPLICATION_ID + ".fileprovider", zipFile);
 				runOnUiThread(() -> {
@@ -780,7 +780,7 @@ public class LogViewerActivity extends AppCompatActivity {
 	}
 
 
-	private void writeLogsZip(OutputStream outputStream, List<LogEntry> entries) throws Exception {
+	private void writeLogsZip(OutputStream outputStream, List<LogEntry> entries, boolean attachLaunch) throws Exception {
 		Set<String> usedNames = new HashSet<>();
 		try (ZipOutputStream zipOutputStream = new ZipOutputStream(outputStream)) {
 			for (LogEntry entry : entries) {
@@ -790,6 +790,14 @@ public class LogViewerActivity extends AppCompatActivity {
 					copyStream(inputStream, zipOutputStream);
 				}
 				zipOutputStream.closeEntry();
+				if (attachLaunch && entry.archivePath.equals(ROOT_INTERNAL_ARCHIVE + "/" + ExitReports.DIRECTORY + "/" + entry.file.getName())) {
+					AndroidLaunchLog.Attachment launch = ExitReports.launchForReport(this, entry.file.getName());
+					if (launch != null) {
+						zipOutputStream.putNextEntry(new ZipEntry(ROOT_INTERNAL_ARCHIVE + "/" + launch.relativePath()));
+						zipOutputStream.write(launch.bytes());
+						zipOutputStream.closeEntry();
+					}
+				}
 			}
 		}
 	}

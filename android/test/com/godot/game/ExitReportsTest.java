@@ -99,6 +99,38 @@ public class ExitReportsTest {
         for (File file : reports.listFiles()) assertTrue(text(file).contains("context=unavailable"));
     }
 
+    @Test public void runningGameExitKeepsSettingsButDoesNotAttachStartupLog() throws Exception {
+        AndroidLaunchLog log = AndroidLaunchLog.begin(context.getFilesDir(), new File(context.getFilesDir(), "logs"));
+        assertNotNull(log);
+        ExitReports.History.mark(context, true, "game_launch", "renderer=vulkan\n", log);
+        String key = data.getString("current", "");
+        ExitReports.gameStarted(context);
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(1));
+        long timestamp = System.currentTimeMillis();
+        var crash = record(REASON_CRASH_NATIVE).setPid(android.os.Process.myPid()).setTimestamp(timestamp)
+                .setProcessStateSummary(key.getBytes(StandardCharsets.US_ASCII)).build();
+        ExitReports.History.importRecords(context, List.of(crash), timestamp, false);
+        assertTrue(onlyReport().contains("phase=game_running\n"));
+        assertTrue(onlyReport().contains("renderer=vulkan\n"));
+        assertNull(ExitReports.launchForReport(context, data.getString("latest", "")));
+    }
+
+    @Test public void attachmentRejectsReplacedLogsOtherSessionsAndLinkedDirectories() throws Exception {
+        File root = context.getFilesDir();
+        AndroidLaunchLog log = AndroidLaunchLog.begin(root, new File(root, "instances/chosen/logs"));
+        assertNotNull(log);
+        log.append("stage=godot_setup begin");
+        long end = log.file().lastModified() + 10;
+        assertNotNull(AndroidLaunchLog.read(root, log.relativePath(), log.offset(), log.startedAt(), end));
+        assertNull(AndroidLaunchLog.read(root, log.relativePath(), log.offset(), log.startedAt() - 1, end));
+        assertNull(AndroidLaunchLog.read(root, log.relativePath(), log.offset(), log.startedAt(), end - 20));
+        Files.createSymbolicLink(new File(root, "instances/link").toPath(), new File(root, "instances/chosen").toPath());
+        assertNull(AndroidLaunchLog.begin(root, new File(root, "instances/link/logs")));
+        assertNull(AndroidLaunchLog.read(root, "instances/link/logs/android-launch.log", log.offset(), log.startedAt(), end));
+        Files.write(log.file().toPath(), "unrelated data".repeat(10).getBytes(StandardCharsets.UTF_8));
+        assertNull(AndroidLaunchLog.read(root, log.relativePath(), log.offset(), log.startedAt(), end));
+    }
+
     @Test public void malformedNativeInputKeepsMetadataAndDoesNotLoseEarlierExit() throws Exception {
         var broken = record(REASON_CRASH_NATIVE).setTraceInputStream(new ByteArrayInputStream(new byte[]{(byte)0xff})).build();
         var low = record(REASON_LOW_MEMORY).setTimestamp(NOW - 1).build();

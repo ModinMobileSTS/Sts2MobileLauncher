@@ -128,6 +128,26 @@ public class CompatLaunchReadinessTest {
 		assertNull(host.takePreparedLaunch(previousProfile));
 	}
 
+	@Test public void startupTimingsFollowThePreparedProfileAndRespectLoggingOff() throws Exception {
+		GameLaunchPreparationManager prep = new GameLaunchPreparationManager(context);
+		try {
+			settings.saveLogLevel("info");
+			prep.prepareForLaunch();
+			var log = prep.takePreparedLaunch(prep.preparedIntent(new Intent())).log();
+			AndroidLaunchLog.configureNative(log);
+			File file = new File(profiles.getSelectedLogsRootDir(), "android-launch.log");
+			assertEquals(file.getAbsolutePath(), android.system.Os.getenv("STS2_LAUNCH_LOG"));
+			String original = text(file);
+			settings.saveLogLevel("off");
+			prep.prepareForLaunch();
+			AndroidLaunchLog.configureNative(prep.takePreparedLaunch(prep.preparedIntent(new Intent())).log());
+			assertEquals("", android.system.Os.getenv("STS2_LAUNCH_LOG"));
+			assertEquals(original, text(file));
+		} finally {
+			AndroidLinuxTestShadow.environment.remove("STS2_LAUNCH_LOG");
+		}
+	}
+
 	@Test public void runtimePreferenceChangeInvalidatesTicketForSameProfileAndPayload() throws Exception {
 		var preparation = new GameLaunchPreparationManager(context);
 		preparation.prepareForLaunch();

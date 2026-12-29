@@ -64,7 +64,7 @@ public final class GameLaunchPreparationManager {
 	private static final int VERIFY_START = 96;
 	private static final String EXTRA_HANDOFF = "com.godot.game.PREPARED_LAUNCH";
 	private static final AtomicReference<PreparedLaunch> PENDING = new AtomicReference<>();
-	record PreparedLaunch(String id, File modsRoot, String profile, String steamId) {}
+	record PreparedLaunch(String id, File modsRoot, String profile, String steamId, AndroidLaunchLog log) {}
 
 	private final Context context;
 	private final CompatPackManager.BundledAssets assets;
@@ -116,9 +116,12 @@ public final class GameLaunchPreparationManager {
 		logStepEnd("refresh_bundled_compat_packs");
 		reportProgress(28);
 		logLaunchStateSnapshot("after_bundled_compat_refresh");
-		ExitReports.preparing(context, launchProfiles, repository);
 		// Bundled-pack migration may legitimately change the selected target before staging.
 		String profile = profileBinding();
+		// The collector has already resolved and saved the profile's effective level.
+		AndroidLaunchLog launchLog = ExitReports.enabled(context)
+			? AndroidLaunchLog.begin(context.getFilesDir(), launchProfiles.getSelectedLogsRootDir()) : null;
+		ExitReports.preparing(context, launchProfiles, repository, launchLog);
 		String steamId = selectedSteamId();
 		if (steamId != null) {
 			BionicSteamMode.requireSelectedCompat(context);
@@ -149,7 +152,7 @@ public final class GameLaunchPreparationManager {
 		if (!profile.equals(profileBinding()) || !modsRoot.equals(launchProfiles.getSelectedModsRootDir())) {
 			throw new IOException("Launch profile changed during preparation");
 		}
-		prepared = new PreparedLaunch(UUID.randomUUID().toString(), modsRoot, profile, steamId);
+		prepared = new PreparedLaunch(UUID.randomUUID().toString(), modsRoot, profile, steamId, launchLog);
 		Log.i(TAG, "DIAG prepareForLaunch end elapsed_ms=" + (System.currentTimeMillis() - startedAt));
 	}
 

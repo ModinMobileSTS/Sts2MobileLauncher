@@ -87,6 +87,7 @@ public class GodotApp extends GodotActivity {
 	private static volatile boolean currentWindowFocused;
 	private static volatile boolean currentResumed;
 	private File gameDir;
+	private AndroidLaunchLog launchLog;
 	private boolean redirectingBeforeEngine;
 	private android.view.OrientationEventListener orientationEventListener;
 	private InGameOverlayController inGameOverlayController;
@@ -164,7 +165,9 @@ public class GodotApp extends GodotActivity {
 			// through native creation so an installer cannot slip in after the final check.
 			boolean started = new ModInstallStore(getFilesDir(), launch.modsRoot()).withCleanRoot(() -> {
 				updateNativeLoadingState(22, R.string.native_loading_configuring);
+				launchLog = launch.log();
 				configureGameBeforeGodot(launch.steamId());
+				AndroidLaunchLog.configureNative(launchLog);
 				updateNativeLoadingState(62, R.string.native_loading_engine);
 				super.onCreate(savedInstanceState);
 			});
@@ -531,7 +534,7 @@ public class GodotApp extends GodotActivity {
 			}
 		}
 		Log.i(TAG, "DIAG GodotApp.getCommandLine final=" + commandLine);
-		appendAndroidLaunchLog("Final Godot command line: " + commandLine);
+		appendAndroidLaunchLog("Godot command line prepared");
 		logGodotAppLaunchSnapshot("getCommandLine_final");
 		return commandLine;
 	}
@@ -643,16 +646,7 @@ public class GodotApp extends GodotActivity {
 	}
 
 	private void appendAndroidLaunchLog(String message) {
-		try {
-			File logsDir = new LaunchProfileManager(this).getSelectedLogsRootDir();
-			ensureDirectory(logsDir);
-			File launchLog = new File(logsDir, "android-launch.log");
-			String line = new java.util.Date() + "  " + message + "\n";
-			try (OutputStream outputStream = new FileOutputStream(launchLog, true)) {
-				outputStream.write(line.getBytes(StandardCharsets.UTF_8));
-			}
-		} catch (Exception ignored) {
-		}
+		if (launchLog != null) launchLog.append(message);
 	}
 
 	private File getGameDir() {
@@ -1123,6 +1117,7 @@ public class GodotApp extends GodotActivity {
 				screen.post(this::dismissNativeLoadingScreen);
 			}
 		});
+		ExitReports.gameStarted(this);
 		StartupHealthTracker.markGameLaunchFinished(this);
 		applyConfiguredScreenOrientation();
 		runOnUiThread(updateWindowAppearance);

@@ -51,6 +51,7 @@ public class LogViewerActivityTest {
     private Viewer activity;
     private MaterialToolbar toolbar;
     private View latest;
+    private File sharedZip;
 
     // Stop each tree walk at its root. Direct probes and ZIP creation still use real files.
     private static final class PausedRoot extends File {
@@ -138,6 +139,57 @@ public class LogViewerActivityTest {
         assertEquals(Set.of("internal-files/other/godot.log", "external-files/logs/sts2.log",
                 "internal-files/" + path), share(latest));
         assertEquals(View.VISIBLE, activity.findViewById(R.id.log_crash_banner).getVisibility());
+    }
+
+    @Test public void interruptedStartupIncludesOnlyThatLaunchEvenWithoutRuntimeLogs() throws Exception {
+        advanceScan();
+        finishScan();
+        for (String path : new String[]{"instances/a/logs/godot.log", "instances/b/logs/godot.log", "logs/sts2.log", "other/godot.log"}) {
+            Files.delete(new File(activity.internal, path).toPath());
+        }
+        Files.delete(new File(activity.external, "logs/sts2.log").toPath());
+        String relative = "instances/b/logs/android-launch.log";
+        log(activity.internal, relative, 10); // historical bytes before the new launch
+        AndroidLaunchLog log = AndroidLaunchLog.begin(activity.internal, new File(activity.internal, "instances/b/logs"));
+        assertNotNull(log);
+        ExitReports.History.mark(activity, true, "game_launch", "renderer=opengl_es3\n", log);
+        log.append("stage=pck_mount begin");
+        log(activity.internal, "instances/a/logs/android-launch.log", 20);
+        log(activity.external, relative, 30);
+        String key = activity.getSharedPreferences("sts2_process_exits", 0).getString("current", "");
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(Duration.ofSeconds(1));
+        long timestamp = System.currentTimeMillis();
+        assertTrue(log.file().setLastModified(timestamp));
+        int pid = android.os.Process.myPid();
+        String report = "exit-" + timestamp + "-" + pid + "-anr.log";
+        shadowOf(activity.getSystemService(ActivityManager.class)).addApplicationExitInfo(
+                org.robolectric.shadows.ShadowActivityManager.ApplicationExitInfoBuilder.newBuilder()
+                        .setTimestamp(timestamp).setProcessName(activity.getPackageName()).setPid(pid)
+                        .setProcessStateSummary(key.getBytes(StandardCharsets.US_ASCII))
+                        .setReason(ApplicationExitInfo.REASON_ANR).build());
+        activity.internal = new PausedRoot(activity.internal);
+        activity.external = new PausedRoot(activity.external);
+        assertTrue(toolbar.getMenu().performIdentifierAction(R.id.action_refresh_logs, 0));
+        awaitScan(activity.internal);
+        String reportEntry = "internal-files/exit-reports/" + report;
+        String launchEntry = "internal-files/" + relative;
+        Set<String> expected = Set.of(reportEntry, launchEntry);
+        assertEquals(expected, share(latest));
+        try (ZipFile zip = new ZipFile(sharedZip)) {
+            String section = new String(zip.getInputStream(zip.getEntry(launchEntry)).readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(section.contains("stage=pck_mount begin"));
+            assertFalse(section.contains(relative));
+        }
+        assertEquals(expected, share(activity.findViewById(R.id.log_crash_banner_action)));
+        advanceScan();
+        finishScan();
+        search(report);
+        assertTrue(firstRow().performLongClick());
+        assertEquals(Set.of(reportEntry), shareSelected());
+        activity.getOnBackPressedDispatcher().onBackPressed();
+        Files.delete(log.file().toPath());
+        Files.createSymbolicLink(log.file().toPath(), new File(activity.external, relative).toPath());
+        assertEquals(Set.of(reportEntry), share(latest));
     }
 
     @Test public void longPressKeepsTheSameFileThroughReorderingAndCompletion() throws Exception {
@@ -247,7 +299,8 @@ public class LogViewerActivityTest {
         assertEquals(Intent.ACTION_CHOOSER, chooser.getAction());
         Intent send = chooser.getParcelableExtra(Intent.EXTRA_INTENT);
         Uri uri = send.getParcelableExtra(Intent.EXTRA_STREAM);
-        try (ZipFile zip = new ZipFile(new File(activity.getCacheDir(), "shared/" + uri.getLastPathSegment()))) {
+        sharedZip = new File(activity.getCacheDir(), "shared/" + uri.getLastPathSegment());
+        try (ZipFile zip = new ZipFile(sharedZip)) {
             return zip.stream().map(ZipEntry::getName).collect(Collectors.toSet());
         }
     }

@@ -1,0 +1,86 @@
+--- /dev/null
++++ b/platform/android/sts2_pck_directory.h
+@@ -0,0 +1,41 @@
++#pragma once
++
++#include "sts2_pck_read.h"
++#include <cstring>
++
++namespace Sts2Pck {
++// A standalone V3 directory ends at EOF. In V2 the first data offset bounds
++// the directory, including padding. Never size an allocation from the entry count.
++constexpr uint32_t MAX_DIRECTORY_BYTES = 8 * 1024 * 1024;
++
++inline uint32_t directory_size(uint64_t start, uint64_t end, uint64_t length) {
++	return start && end > start && end <= length && end - start <= MAX_DIRECTORY_BYTES ? uint32_t(end - start) : 0;
++}
++
++template <class Read>
++inline bool read_directory(uint8_t *dst, uint32_t bytes, Read read) {
++	uint64_t pos = 0;
++	if (bytes < 4 || !read_exact(pos, dst, bytes, read)) {
++		return false;
++	}
++	// Validate the entire little-endian index before PackedData publishes any
++	// paths. A short FileAccessMemory read otherwise looks like a zero scalar.
++	uint32_t count;
++	std::memcpy(&count, dst, 4);
++	uint32_t cursor = 4;
++	for (uint32_t i = 0; i < count; ++i) {
++		// path size, offset, size, MD5 and flags (plus the padded path itself).
++		constexpr uint32_t fixed = 4 + 8 + 8 + 16 + 4;
++		if (bytes - cursor < fixed) {
++			return false;
++		}
++		uint32_t length;
++		std::memcpy(&length, dst + cursor, 4);
++		if (length > bytes - cursor - fixed) {
++			return false;
++		}
++		cursor += fixed + length;
++	}
++	return true;
++}
++} // namespace Sts2Pck
+--- a/core/io/file_access_pack.cpp
++++ b/core/io/file_access_pack.cpp
+@@ -34,7 +34,9 @@
+ #include "core/io/file_access_encrypted.h"
+ #ifdef ANDROID_ENABLED
++#include "core/io/file_access_memory.h"
+ #include "core/io/resource_loader.h"
+ #include "platform/android/file_access_filesystem_jandroid.h"
++#include "platform/android/sts2_pck_directory.h"
+ #include "platform/android/sts2_pck_read.h"
+ #include "platform/android/sts2_power_saving.h"
+ #endif
+@@ -364,6 +366,29 @@
+ 	}
+ 
+ 	// Read directory.
++#ifdef ANDROID_ENABLED
++	// Keep the stock parser and path replacement/removal rules. Only replace its
++	// input for ordinary contiguous Android files, never decrypted or virtual data.
++	Vector<uint8_t> directory;
++	if (!enc_directory && !sparse_bundle && !pck_start_pos && !p_offset && !f->is_big_endian() &&
++			Object::cast_to<FileAccessFilesystemJAndroid>(f.ptr())) {
++		const uint64_t start = f->get_position();
++		const uint64_t length = f->get_length();
++		const uint64_t end = version == PACK_FORMAT_VERSION_V3 ? length : file_base;
++		const uint32_t bytes = Sts2Pck::directory_size(start, end, length);
++		if (bytes) {
++			ERR_FAIL_COND_V(directory.resize(bytes) != OK, false);
++			const bool complete = Sts2Pck::read_directory(directory.ptrw(), bytes, [&](uint8_t *dst, uint32_t size) {
++				return f->get_buffer(dst, size);
++			});
++			ERR_FAIL_COND_V_MSG(!complete, false, "Invalid or incomplete PCK directory.");
++			Ref<FileAccessMemory> index;
++			index.instantiate();
++			index->open_custom(directory.ptr(), bytes);
++			f = index;
++		}
++	}
++#endif
+ 	int file_count = f->get_32();
+ 	if (enc_directory) {
+ 		Ref<FileAccessEncrypted> fae;
