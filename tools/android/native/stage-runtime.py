@@ -145,6 +145,7 @@ def stage(out, mode):
                     'mp3-batch.patch', 'canvas-dispatch.patch', 'tween-tail.patch', 'gles-multitex-batch.patch',
                     'power-shader-warmup.patch', 'line-reuse.patch', 'cpu-particle-display.patch', 'richtext-idle.patch',
                     'spine-slot-state.patch', 'gles-multitex-runs.patch', 'canvas-z-buckets.patch'])
+    patches.append('refcount-unreference.patch')
     check_build(engine, {ENGINE}, [*patches, 'apply-series.sh', 'build-godot.sh', 'PatchGodotSwap.java'])
     root = out.parent
     notices = {

@@ -1,0 +1,59 @@
+From: HP van Braam <hp@tmm.cx>
+Subject: [PATCH] Fix race in RefCounted::unreference()
+
+Backport of godotengine/godot@6409ce6bb646e2c73362771b5e5e172de42a5a59
+(Godot #115173, MIT). Adjust constructor context for 4.5.1.
+
+diff --git a/core/object/ref_counted.cpp b/core/object/ref_counted.cpp
+--- a/core/object/ref_counted.cpp
++++ b/core/object/ref_counted.cpp
+@@ -74,6 +74,7 @@ bool RefCounted::reference() {
+ }
+ 
+ bool RefCounted::unreference() {
++	dereference_count.increment();
+ 	uint32_t rc_val = refcount.unrefval();
+ 	bool die = rc_val == 0;
+ 
+@@ -90,6 +91,22 @@ bool RefCounted::unreference() {
+ 		die = die && binding_ret;
+ 	}
+ 
++	dereference_count.decrement();
++
++	// If we are going to be destroyed we need to ensure that no other thread
++	// is still inside our critical section. If they are they might see
++	// a (partially) destroyed Object for get_script_instance, _get_extension,
++	// or _instance_binding_reference.
++	if (die) {
++		// It is unlikely that we will spin here for very long.
++		// Only threads that see die == true will spin, which should only
++		// ever be one. Only threads seeing rc_val == 1 and rc_val == 0
++		// will do anything at all in the critical section.
++		while (dereference_count.get()) {
++			// Spin
++		}
++	}
++
+ 	return die;
+ }
+ 
+@@ -97,6 +114,7 @@ RefCounted::RefCounted() :
+ 		Object(true) {
+ 	refcount.init();
+ 	refcount_init.init();
++	dereference_count.set(0);
+ }
+ 
+ Variant WeakRef::get_ref() const {
+diff --git a/core/object/ref_counted.h b/core/object/ref_counted.h
+--- a/core/object/ref_counted.h
++++ b/core/object/ref_counted.h
+@@ -37,6 +37,7 @@ class RefCounted : public Object {
+ 	GDCLASS(RefCounted, Object);
+ 	SafeRefCount refcount;
+ 	SafeRefCount refcount_init;
++	SafeNumeric<uint32_t> dereference_count;
+ 
+ protected:
+ 	static void _bind_methods();
