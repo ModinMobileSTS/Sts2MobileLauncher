@@ -91,6 +91,14 @@
             android:exported="false" />
 
         <activity
+            android:name=".AnrReportActivity"
+            android:label="@string/anr_title"
+            android:theme="@style/Theme.Sts2Tools"
+            android:exported="false"
+            android:screenOrientation="unspecified"
+            android:resizeableActivity="true" />
+
+        <activity
             android:name=".Sts2CrashActivity"
             android:label="@string/sts2_crash_activity_name"
             android:theme="@style/Theme.Sts2Crash"

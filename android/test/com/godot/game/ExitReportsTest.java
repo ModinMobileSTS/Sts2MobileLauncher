@@ -131,6 +131,47 @@ public class ExitReportsTest {
         assertNull(AndroidLaunchLog.read(root, log.relativePath(), log.offset(), log.startedAt(), end));
     }
 
+    @Test public void onlyTheCurrentUnseenAnrCanInterruptStartup() throws Exception {
+        long now = System.currentTimeMillis();
+        var first = record(REASON_ANR).setTimestamp(now - 8000).build();
+        ExitReports.History.importRecords(context, List.of(first), now, false);
+        var pending = ExitReports.pendingAnr(context);
+        assertNotNull(pending);
+        assertEquals(pending, ExitReports.pendingAnr(context)); // Re-check after an interrupted readiness callback.
+        assertTrue(ExitReports.claimAnr(context, pending));
+        assertFalse(ExitReports.claimAnr(context, pending));
+        assertNull(ExitReports.pendingAnr(context));
+        var next = record(REASON_ANR).setTimestamp(now - 3000).build();
+        ExitReports.History.importRecords(context, List.of(next, first), now, false);
+        var later = ExitReports.pendingAnr(context);
+        assertNotNull(later);
+        assertEquals(next.getTimestamp(), later.time());
+        // Android can attach an earlier recovered ANR trace to a different exit reason.
+        var other = record(REASON_LOW_MEMORY).setTimestamp(now - 1000).setTraceInputStream(new ByteArrayInputStream(
+                "\"main\" prio=5 tid=1 Runnable\n  at android.os.Looper.loop(Looper.java:10)\n".getBytes(StandardCharsets.UTF_8))).build();
+        ExitReports.History.importRecords(context, List.of(other, next, first), now, false);
+        assertNull(ExitReports.pendingAnr(context));
+        assertFalse(ExitReports.claimAnr(context, later));
+    }
+
+    @Test public void staleDisabledSupersededOrRemovedReportsDoNotInterruptStartup() throws Exception {
+        long now = System.currentTimeMillis();
+        ExitReports.History.importRecords(context, List.of(record(REASON_ANR).setTimestamp(now - 90_000_000).build()), now, false);
+        assertNull(ExitReports.pendingAnr(context));
+        ExitReports.History.importRecords(context, List.of(record(REASON_ANR).setTimestamp(now - 2000).build()), now, false);
+        ExtraSettingsPreferences.setLogLevel(context, "off");
+        assertNull(ExitReports.pendingAnr(context));
+        ExtraSettingsPreferences.setLogLevel(context, "info");
+        data.edit().putLong("launch_time", now - 1000).commit();
+        assertNull(ExitReports.pendingAnr(context));
+        data.edit().remove("launch_time").commit();
+        File report = new File(reports, ExitReports.pendingAnr(context).name());
+        Files.delete(report.toPath());
+        assertNull(ExitReports.pendingAnr(context));
+        Files.createSymbolicLink(report.toPath(), reports.listFiles()[0].toPath());
+        assertNull(ExitReports.pendingAnr(context));
+    }
+
     @Test public void malformedNativeInputKeepsMetadataAndDoesNotLoseEarlierExit() throws Exception {
         var broken = record(REASON_CRASH_NATIVE).setTraceInputStream(new ByteArrayInputStream(new byte[]{(byte)0xff})).build();
         var low = record(REASON_LOW_MEMORY).setTimestamp(NOW - 1).build();

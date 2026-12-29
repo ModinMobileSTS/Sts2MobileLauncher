@@ -116,24 +116,51 @@ final class ExitReports {
         return ExitReportStore.isReportName(name) ? name : null;
     }
 
-    /** Called by the log scan worker only. A rapid reopen must not race the startup collector. */
-    static String latestForViewer(Context context) {
-        FutureTask<Void> task = collection;
+    // Both callers are workers. Never wait for Android's exit history on the UI thread.
+    private static String latest(Context context, boolean viewer) {
         if (Build.VERSION.SDK_INT < 30) return null;
         try {
             if (!enabled(context)) return null;
+            FutureTask<Void> task = collection;
             if (task != null) task.get();
-            // Android may publish the tombstone after the first exit record. Retry a missing trace
-            // only on an explicit log visit; ordinary visits never reparse a complete report.
-            History.collect(context, true);
-            String name = recentName(prefs(context));
-            return name == null ? null : DIRECTORY + "/" + name;
+            // Android may publish the trace after the first exit record. Only explicit
+            // log actions should retry it, not each launcher readiness check.
+            if (viewer) History.collect(context, true);
+            return recentName(prefs(context));
         } catch (InterruptedException cancelled) {
             Thread.currentThread().interrupt();
         } catch (java.util.concurrent.ExecutionException | RuntimeException failure) {
             warn(failure);
         }
         return null;
+    }
+
+    static String latestForViewer(Context context) {
+        String name = latest(context, true);
+        return name == null ? null : DIRECTORY + "/" + name;
+    }
+
+    record Anr(String name, long time, boolean startup) {}
+
+    static boolean missingTrace(Context context, String name) {
+        return name.equals(prefs(context).getString("pending", null));
+    }
+
+    static Anr pendingAnr(Context context) {
+        String name = latest(context, false);
+        // A non-ANR exit may include an earlier ANR trace. Only the exit reason counts.
+        if (name == null || !name.endsWith("-anr.log")) return null;
+        SharedPreferences data = prefs(context);
+        if (name.equals(data.getString("anr_shown", null)) || !new ExitReportStore(context.getFilesDir()).exists(name)) return null;
+        return new Anr(name, data.getLong("latest_time", 0), data.getBoolean("latest_launch", false));
+    }
+
+    // Claim on the foreground callback, never from a cancelled readiness worker.
+    static boolean claimAnr(Context context, Anr anr) {
+        SharedPreferences data = prefs(context);
+        if (!enabled(context) || !anr.name.equals(recentName(data)) || anr.name.equals(data.getString("anr_shown", null))) return false;
+        data.edit().putString("anr_shown", anr.name).apply();
+        return true;
     }
 
     static boolean enabled(Context context) {

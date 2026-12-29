@@ -11,7 +11,7 @@ public final class GodotLaunchRetryActivity extends AppCompatActivity {
 	protected void onCreate(Bundle savedInstanceState) {
 		super.onCreate(savedInstanceState);
 		GameLaunchPreparationManager preparation = new GameLaunchPreparationManager(this);
-		ModInstallReadiness.open(this, preparation::prepareForLaunch, () -> {
+		AnrReportActivity.beforeStartup(this, () -> true, preparation::prepareForLaunch, () -> {
 			Intent game = GodotApp.copyRetryArguments(getIntent(), GodotApp.createLaunchIntent(this, false));
 			startActivity(preparation.preparedIntent(game));
 			finish();

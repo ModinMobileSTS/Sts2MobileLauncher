@@ -559,6 +559,13 @@
     <string name="text_editor_status_loading">正在读取…</string>
     <string name="text_editor_status_saving">正在保存…</string>
     <string name="text_editor_status_unsaved">未保存</string>
+    <string name="anr_title">应用无响应</string>
+    <string name="anr_startup_title">游戏启动时无响应</string>
+    <string name="anr_view">查看 ANR 报告</string>
+    <string name="anr_missing_trace">暂无线程堆栈</string>
+    <string name="anr_export">导出日志</string>
+    <string name="anr_share">分享日志</string>
+    <string name="anr_launcher">返回启动器</string>
     <string name="log_viewer_title">日志</string>
     <string name="log_viewer_subtitle">按时间排序选择日志</string>
     <string name="log_viewer_hint">打开、筛选并分享生成的日志文件。</string>

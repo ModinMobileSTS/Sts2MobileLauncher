@@ -559,6 +559,13 @@
     <string name="text_editor_status_loading">Loading…</string>
     <string name="text_editor_status_saving">Saving…</string>
     <string name="text_editor_status_unsaved">Unsaved</string>
+    <string name="anr_title">App stopped responding</string>
+    <string name="anr_startup_title">Game froze on startup</string>
+    <string name="anr_view">View ANR report</string>
+    <string name="anr_missing_trace">Thread stacks unavailable</string>
+    <string name="anr_export">Export logs</string>
+    <string name="anr_share">Share logs</string>
+    <string name="anr_launcher">Back to launcher</string>
     <string name="log_viewer_title">Logs</string>
     <string name="log_viewer_subtitle">Choose a log sorted by time</string>
     <string name="log_viewer_hint">Open, filter, and share generated log files.</string>

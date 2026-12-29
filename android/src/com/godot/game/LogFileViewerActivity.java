@@ -79,6 +79,16 @@ public class LogFileViewerActivity extends AppCompatActivity {
 	public static final String EXTRA_LAST_MODIFIED = "com.godot.game.extra.LOG_LAST_MODIFIED";
 	public static final String EXTRA_FILE_SIZE = "com.godot.game.extra.LOG_FILE_SIZE";
 
+	static Intent intent(Context context, File file, String displayPath, String source, long modified, long size) {
+		return new Intent(context, LogFileViewerActivity.class)
+			.putExtra(EXTRA_FILE_PATH, file.getAbsolutePath())
+			.putExtra(EXTRA_DISPLAY_NAME, file.getName())
+			.putExtra(EXTRA_DISPLAY_PATH, displayPath)
+			.putExtra(EXTRA_SOURCE_LABEL, source)
+			.putExtra(EXTRA_LAST_MODIFIED, modified)
+			.putExtra(EXTRA_FILE_SIZE, size);
+	}
+
 	private static final int REQUEST_EXPORT_FILE = 2101;
 	private static final int MENU_SEARCH = 1;
 	private static final int MENU_WRAP = 2;

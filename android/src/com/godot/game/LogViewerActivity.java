@@ -1,6 +1,5 @@
 package com.godot.game;
 
-import android.content.ClipData;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
@@ -27,7 +26,6 @@ import android.view.animation.PathInterpolator;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.core.content.FileProvider;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -42,14 +40,7 @@ import com.google.android.material.snackbar.Snackbar;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
 
-import java.io.BufferedInputStream;
-import java.io.BufferedOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
@@ -60,13 +51,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
 
 public class LogViewerActivity extends AppCompatActivity {
 	private static final int REQUEST_EXPORT_LOGS = 2001;
 	private static final String DATE_TIME_PATTERN = "yyyy-MM-dd HH:mm:ss";
-	private static final String ROOT_INTERNAL_ARCHIVE = "internal-files";
 	private static final String ROOT_EXTERNAL_ARCHIVE = "external-files";
 	private static final String SOURCE_ALL = "all";
 	private static final String SOURCE_RUNTIME = "runtime";
@@ -197,9 +185,8 @@ public class LogViewerActivity extends AppCompatActivity {
 		}
 		Uri outputUri = data.getData();
 		new Thread(() -> {
-			try (OutputStream rawStream = getContentResolver().openOutputStream(outputUri, "w");
-				 BufferedOutputStream bufferedOutputStream = new BufferedOutputStream(requireNonNull(rawStream))) {
-				writeLogsZip(bufferedOutputStream, exportEntries, false);
+			try {
+				LogArchive.export(this, outputUri, exportEntries, false);
 				runOnUiThread(() -> toast(getString(R.string.log_viewer_export_done)));
 			} catch (Exception exception) {
 				runOnUiThread(() -> showError(exception));
@@ -542,7 +529,7 @@ public class LogViewerActivity extends AppCompatActivity {
     private static List<LogEntry> selectLatest(List<LogEntry> entries, String report) {
         List<LogEntry> latest = RuntimeLogFiles.selectLatest(entries, entry -> entry.file);
         if (report != null) {
-            String path = ROOT_INTERNAL_ARCHIVE + "/" + report;
+            String path = LogArchive.INTERNAL + "/" + report;
             for (LogEntry entry : entries) {
                 if (path.equals(entry.archivePath) && entry.file.isFile()) {
                     latest.add(entry);
@@ -574,7 +561,7 @@ public class LogViewerActivity extends AppCompatActivity {
                 consumer,
                 new LogFileScanner.Root(
                         getFilesDir(),
-                        ROOT_INTERNAL_ARCHIVE,
+                        LogArchive.INTERNAL,
                         getString(R.string.log_viewer_root_internal), report),
                 new LogFileScanner.Root(
                         externalFilesDir,
@@ -637,14 +624,7 @@ public class LogViewerActivity extends AppCompatActivity {
 
 	private void openLogDetail(LogEntry entry) {
 		try {
-			Intent intent = new Intent(this, LogFileViewerActivity.class);
-			intent.putExtra(LogFileViewerActivity.EXTRA_FILE_PATH, entry.file.getAbsolutePath());
-			intent.putExtra(LogFileViewerActivity.EXTRA_DISPLAY_NAME, entry.file.getName());
-			intent.putExtra(LogFileViewerActivity.EXTRA_DISPLAY_PATH, entry.displayPath);
-			intent.putExtra(LogFileViewerActivity.EXTRA_SOURCE_LABEL, entry.sourceLabel);
-			intent.putExtra(LogFileViewerActivity.EXTRA_LAST_MODIFIED, entry.lastModified);
-			intent.putExtra(LogFileViewerActivity.EXTRA_FILE_SIZE, entry.size);
-			startActivity(intent);
+			startActivity(LogFileViewerActivity.intent(this, entry.file, entry.displayPath, entry.sourceLabel, entry.lastModified, entry.size));
 		} catch (Exception exception) {
 			showError(exception);
 		}
@@ -735,22 +715,11 @@ public class LogViewerActivity extends AppCompatActivity {
 		}
 		new Thread(() -> {
 			try {
-				File sharedDirectory = new File(getCacheDir(), "shared");
-				ensureDirectory(sharedDirectory);
-                File zipFile = File.createTempFile("sts2-logs-", ".zip", sharedDirectory);
-				try (OutputStream outputStream = new BufferedOutputStream(new FileOutputStream(zipFile))) {
-					writeLogsZip(outputStream, entries, attachLaunch);
-				}
-				Uri uri = FileProvider.getUriForFile(this, BuildConfig.APPLICATION_ID + ".fileprovider", zipFile);
+				Intent chooser = LogArchive.share(this, entries, attachLaunch);
 				runOnUiThread(() -> {
+					if (isFinishing() || isDestroyed()) return;
 					try {
-						Intent shareIntent = new Intent(Intent.ACTION_SEND);
-						shareIntent.setType("application/zip");
-						shareIntent.putExtra(Intent.EXTRA_STREAM, uri);
-						shareIntent.putExtra(Intent.EXTRA_SUBJECT, getString(R.string.log_viewer_title));
-						shareIntent.setClipData(ClipData.newRawUri(getString(R.string.log_viewer_title), uri));
-						shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-						startActivity(Intent.createChooser(shareIntent, getString(R.string.log_viewer_share_chooser)));
+						startActivity(chooser);
 					} catch (Exception exception) {
 						showError(exception);
 					}
@@ -770,7 +739,7 @@ public class LogViewerActivity extends AppCompatActivity {
 		try {
 			Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
 			intent.addCategory(Intent.CATEGORY_OPENABLE);
-			intent.setType("application/zip");
+			intent.setType(LogArchive.MIME);
 			intent.putExtra(Intent.EXTRA_TITLE, buildDefaultLogExportName());
 			startActivityForResult(intent, REQUEST_EXPORT_LOGS);
 		} catch (Exception exception) {
@@ -779,76 +748,6 @@ public class LogViewerActivity extends AppCompatActivity {
 		}
 	}
 
-
-	private void writeLogsZip(OutputStream outputStream, List<LogEntry> entries, boolean attachLaunch) throws Exception {
-		Set<String> usedNames = new HashSet<>();
-		try (ZipOutputStream zipOutputStream = new ZipOutputStream(outputStream)) {
-			for (LogEntry entry : entries) {
-				String entryName = makeUniqueZipEntryName(entry.archivePath, usedNames);
-				zipOutputStream.putNextEntry(new ZipEntry(entryName));
-				try (InputStream inputStream = new BufferedInputStream(new FileInputStream(entry.file))) {
-					copyStream(inputStream, zipOutputStream);
-				}
-				zipOutputStream.closeEntry();
-				if (attachLaunch && entry.archivePath.equals(ROOT_INTERNAL_ARCHIVE + "/" + ExitReports.DIRECTORY + "/" + entry.file.getName())) {
-					AndroidLaunchLog.Attachment launch = ExitReports.launchForReport(this, entry.file.getName());
-					if (launch != null) {
-						zipOutputStream.putNextEntry(new ZipEntry(ROOT_INTERNAL_ARCHIVE + "/" + launch.relativePath()));
-						zipOutputStream.write(launch.bytes());
-						zipOutputStream.closeEntry();
-					}
-				}
-			}
-		}
-	}
-
-	private String makeUniqueZipEntryName(String entryName, Set<String> usedNames) {
-		String normalizedName = entryName.replace('\\', '/');
-		if (usedNames.add(normalizedName)) {
-			return normalizedName;
-		}
-		String baseName = removeExtension(normalizedName);
-		String extension = "";
-		int extensionIndex = normalizedName.lastIndexOf('.');
-		if (extensionIndex >= 0) {
-			extension = normalizedName.substring(extensionIndex);
-		}
-		int suffix = 2;
-		String candidate;
-		do {
-			candidate = baseName + "-" + suffix + extension;
-			suffix++;
-		} while (!usedNames.add(candidate));
-		return candidate;
-	}
-
-
-	private void copyStream(InputStream inputStream, OutputStream outputStream) throws IOException {
-		byte[] buffer = new byte[8192];
-		int read;
-		while ((read = inputStream.read(buffer)) != -1) {
-			outputStream.write(buffer, 0, read);
-		}
-		outputStream.flush();
-	}
-
-	private void ensureDirectory(File directory) {
-		if (directory.isDirectory()) {
-			return;
-		}
-		if (!directory.mkdirs() && !directory.isDirectory()) {
-			throw new IllegalStateException("Unable to create directory: " + directory.getAbsolutePath());
-		}
-	}
-
-
-	private String removeExtension(String fileName) {
-		int extensionIndex = fileName.lastIndexOf('.');
-		if (extensionIndex <= 0) {
-			return fileName;
-		}
-		return fileName.substring(0, extensionIndex);
-	}
 
 	private String buildDefaultLogExportName() {
 		String timestamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
@@ -893,13 +792,6 @@ public class LogViewerActivity extends AppCompatActivity {
 		return left.get(Calendar.ERA) == right.get(Calendar.ERA)
 				&& left.get(Calendar.YEAR) == right.get(Calendar.YEAR)
 				&& left.get(Calendar.DAY_OF_YEAR) == right.get(Calendar.DAY_OF_YEAR);
-	}
-
-	private <T> T requireNonNull(T value) {
-		if (value == null) {
-			throw new IllegalStateException("Received null stream from content resolver.");
-		}
-		return value;
 	}
 
 	private void toast(String message) {
@@ -1073,10 +965,8 @@ public class LogViewerActivity extends AppCompatActivity {
 		}
 	}
 
-	private static final class LogEntry {
-		final File file;
+	private static final class LogEntry extends LogArchive.Entry {
 		final String displayPath;
-		final String archivePath;
 		final String sourceLabel;
 		final String sourceType;
 		final String storageLabel;
@@ -1084,9 +974,8 @@ public class LogViewerActivity extends AppCompatActivity {
 		final long size;
 
 		LogEntry(File file, String displayPath, String archivePath, String sourceLabel, String sourceType, String storageLabel, long lastModified, long size) {
-			this.file = file;
+			super(file, archivePath);
 			this.displayPath = displayPath;
-			this.archivePath = archivePath;
 			this.sourceLabel = sourceLabel;
 			this.sourceType = sourceType;
 			this.storageLabel = storageLabel;
