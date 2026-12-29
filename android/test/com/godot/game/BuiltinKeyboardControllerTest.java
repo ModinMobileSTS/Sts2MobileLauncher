@@ -38,7 +38,7 @@ public class BuiltinKeyboardControllerTest {
 			.put(ExtraSettingsRepository.KEY_BUILTIN_FULL_KEYBOARD, true)
 			.put(ExtraSettingsRepository.KEY_FLOATING_KEYBOARD_ENABLED, true));
 		controller = new BuiltinKeyboardController(activity);
-		controller.onResume();
+		controller.onResume(GameHostSettings.read(activity));
 	}
 
 	@After public void tearDown() {
@@ -84,11 +84,11 @@ public class BuiltinKeyboardControllerTest {
 
 	@Test public void floatingShortcutWorksIndependentlyAndFollowsTheSetting() throws Exception {
 		repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_BUILTIN_FULL_KEYBOARD, false));
-		controller.onResume();
+		controller.onResume(GameHostSettings.read(activity));
 		assertNull(find(BuiltinKeyboardView.class));
 		assertNotNull(find(FloatingKeyboardOverlayView.class));
 		repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_FLOATING_KEYBOARD_ENABLED, false));
-		controller.onResume();
+		controller.onResume(GameHostSettings.read(activity));
 		assertNull(find(FloatingKeyboardOverlayView.class));
 	}
 
@@ -100,7 +100,7 @@ public class BuiltinKeyboardControllerTest {
 		applyImeInsets(oldPanel, false);
 		assertNull(find(BuiltinKeyboardView.class));
 		assertNull(find(FloatingKeyboardOverlayView.class));
-		controller.onResume();
+		controller.onResume(GameHostSettings.read(activity));
 		assertEquals(View.GONE, find(BuiltinKeyboardView.class).getVisibility());
 		assertNotNull(find(FloatingKeyboardOverlayView.class));
 	}

@@ -148,6 +148,53 @@ public class CompatLaunchReadinessTest {
 		}
 	}
 
+	@Test public void finalGateRejectsChangedCapturePolicyButReadsLiveHostOptions() throws Exception {
+		var prep = new GameLaunchPreparationManager(context);
+		settings.saveLogLevel("info");
+		prep.prepareForLaunch();
+		var launch = prep.takePreparedLaunch(prep.preparedIntent(new Intent()));
+		settings.saveLogLevel("off");
+		assertThrows(IOException.class, () -> prep.verifyPreparedFiles(launch));
+
+		prep.prepareForLaunch();
+		var quiet = prep.takePreparedLaunch(prep.preparedIntent(new Intent()));
+		settings.saveSetting(json -> json.put(ExtraSettingsRepository.KEY_SCREEN_ROTATION_MODE, "portrait")
+			.put(ExtraSettingsRepository.KEY_DISPLAY_REFRESH_RATE_MODE, "60hz")
+			.put(ExtraSettingsRepository.KEY_FLOATING_MOUSE_ENABLED, true)
+			.put("audio_compatibility_mode", true));
+		GameHostSettings live = prep.verifyPreparedFiles(quiet);
+		assertFalse(live.loggingEnabled());
+		assertNull(quiet.log());
+		assertEquals("portrait", live.rotation());
+		assertEquals("60hz", live.refreshRate());
+		assertTrue(live.audioCompatibility());
+		assertTrue(live.floatingMouse());
+		assertEquals(profiles.getSelectedGameDir(), quiet.gameDir());
+		assertEquals(profiles.getSelectedLogsRootDir(), quiet.logsDir());
+		settings.saveSetting(json -> json.put(ExtraSettingsRepository.KEY_ANDROID_COMPAT_PACK_ENABLED, false));
+		assertThrows(IOException.class, () -> prep.verifyPreparedFiles(quiet));
+		assertTrue(stagedDll.isFile());
+		assertTrue(stagedOverlay.isFile());
+	}
+
+	@Test public void launchDiagnosticsAreBoundedToOneEnabledPreparation() throws Exception {
+		var prep = new GameLaunchPreparationManager(context);
+		settings.saveLogLevel("info");
+		long initial = diagnosticSummaries();
+		prep.prepareForLaunch();
+		var launch = prep.takePreparedLaunch(prep.preparedIntent(new Intent()));
+		prep.verifyPreparedFiles(launch);
+		assertEquals(initial + 1, diagnosticSummaries());
+		settings.saveLogLevel("off");
+		prep.prepareForLaunch();
+		assertEquals(initial + 1, diagnosticSummaries());
+	}
+
+	private static long diagnosticSummaries() {
+		return org.robolectric.shadows.ShadowLog.getLogsForTag("Sts2LaunchPrep").stream()
+			.filter(line -> line.msg.startsWith("DIAG publish_snapshot ")).count();
+	}
+
 	@Test public void runtimePreferenceChangeInvalidatesTicketForSameProfileAndPayload() throws Exception {
 		var preparation = new GameLaunchPreparationManager(context);
 		preparation.prepareForLaunch();

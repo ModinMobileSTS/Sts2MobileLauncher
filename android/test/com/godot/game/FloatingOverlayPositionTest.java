@@ -76,7 +76,7 @@ public class FloatingOverlayPositionTest {
 			.put(ExtraSettingsRepository.KEY_IN_GAME_OVERLAY_ENABLED, true));
 		InGameOverlayController controller = new InGameOverlayController(game);
 		try {
-			controller.attach();
+			controller.onResume(GameHostSettings.read(game));
 			ViewGroup content = game.findViewById(android.R.id.content);
 			FrameLayout root = (FrameLayout) content.getChildAt(content.getChildCount() - 1);
 			content.removeView(root);

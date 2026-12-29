@@ -15,8 +15,12 @@ FMOD_PLUGIN_AAR="$(sts2_config_path STS2_FMOD_PLUGIN_AAR runtime.fmod_plugin_aar
 fm_default="$(dirname "$FMOD_PLUGIN_AAR")/arm64"
 # Preparing the checked playback set opts dual builds in. A partial set
 # must fail verification rather than silently selecting another bridge.
-if [[ ${STS2_NATIVE_MODE:-template} == dual && -e "$ROOT/local-inputs/fmod-16k/playback/arm64" ]]; then
-  fm_default="$ROOT/local-inputs/fmod-16k/playback/arm64"
+if [[ ${STS2_NATIVE_MODE:-template} == dual ]]; then
+  if [[ -e "$ROOT/local-inputs/fmod-16k/playback-io/arm64" ]]; then
+    fm_default="$ROOT/local-inputs/fmod-16k/playback-io/arm64"
+  elif [[ -e "$ROOT/local-inputs/fmod-16k/playback/arm64" ]]; then
+    fm_default="$ROOT/local-inputs/fmod-16k/playback/arm64"
+  fi
 fi
 FMOD_ANDROID_LIBS_DIR="$(sts2_config_path STS2_FMOD_ANDROID_LIBS_DIR runtime.fmod_android_libs_dir "$fm_default")"
 FMOD_SHIM_SRC="$ROOT/tools/android/fmod-shim/org/fmod/FMOD.java"

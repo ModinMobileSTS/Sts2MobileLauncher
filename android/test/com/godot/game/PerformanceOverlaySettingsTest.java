@@ -38,7 +38,7 @@ public class PerformanceOverlaySettingsTest {
 			repository.saveSettingsJson(new JSONObject().put(LEGACY_KEY_PERFORMANCE_OVERLAY_ENABLED, enabled));
 
 			String expected = enabled ? "full" : "off";
-			assertEquals(expected, repository.getPerformanceOverlayModeForLaunch());
+			assertEquals(expected, GameHostSettings.read(context).performanceOverlay());
 			assertEquals(expected, preferences.getString(KEY_PERFORMANCE_OVERLAY_MODE, null));
 			JSONObject migrated = repository.loadSettingsJson();
 			assertEquals(expected, migrated.getString(KEY_PERFORMANCE_OVERLAY_MODE));
@@ -51,7 +51,7 @@ public class PerformanceOverlaySettingsTest {
 		preferences.edit().putBoolean(LEGACY_KEY_PERFORMANCE_OVERLAY_ENABLED, true).apply();
 		repository.saveSettingsJson(new JSONObject());
 
-		assertEquals("full", repository.getPerformanceOverlayModeForLaunch());
+		assertEquals("full", GameHostSettings.read(context).performanceOverlay());
 		assertFalse(preferences.contains(LEGACY_KEY_PERFORMANCE_OVERLAY_ENABLED));
 		assertEquals("full", preferences.getString(KEY_PERFORMANCE_OVERLAY_MODE, null));
 	}
@@ -63,10 +63,10 @@ public class PerformanceOverlaySettingsTest {
 			.put(KEY_PERFORMANCE_OVERLAY_MODE, "minimal")
 			.put(LEGACY_KEY_PERFORMANCE_OVERLAY_ENABLED, true));
 
-		assertEquals("minimal", repository.getPerformanceOverlayModeForLaunch());
+		assertEquals("minimal", GameHostSettings.read(context).performanceOverlay());
 		repository.savePerformanceOverlayMode("compact");
 		repository.saveSettingsJson(new JSONObject().put("fullscreen", true));
-		assertEquals("compact", repository.getPerformanceOverlayModeForLaunch());
+		assertEquals("compact", GameHostSettings.read(context).performanceOverlay());
 		assertEquals("compact", repository.loadSettingsJson().getString(KEY_PERFORMANCE_OVERLAY_MODE));
 	}
 
@@ -74,6 +74,6 @@ public class PerformanceOverlaySettingsTest {
 	public void defaultsAndUnknownModesStayOff() throws Exception {
 		assertEquals("off", repository.createDefaultSettingsJson().getString(KEY_PERFORMANCE_OVERLAY_MODE));
 		repository.saveSettingsJson(new JSONObject().put(KEY_PERFORMANCE_OVERLAY_MODE, "unknown"));
-		assertEquals("off", repository.getPerformanceOverlayModeForLaunch());
+		assertEquals("off", GameHostSettings.read(context).performanceOverlay());
 	}
 }

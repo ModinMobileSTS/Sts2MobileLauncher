@@ -42,7 +42,9 @@ On OpenGL ES, the matching local build prepares a shared particle program for tr
 
 On PowerVR GPUs, source-built Android engines [skip the OpenGL ES transform feedback cache](https://github.com/godotengine/godot/pull/111329) to avoid crashes when reloading particle shaders. Effects remain enabled. No need to clear game data or change the cache setting.
 
-Source-built Android APKs include [Godot’s fix for concurrent reference releases](https://github.com/godotengine/godot/pull/118678). It addresses an intermittent crash when audio files are closed during asynchronous loading. Update the APK, not just the compatibility pack; no audio settings need to change.
+Source-built Android APKs include [Godot’s concurrent release fix](https://github.com/godotengine/godot/pull/118678) and protect managed resource handoffs, [unreadable packs](https://github.com/godotengine/godot/pull/113150), display recreation and controllers connecting during startup. The [updated playback bridge](doc/build/building-and-packaging.md#fmod-16k) handles interrupted reads and [missing sound banks](https://github.com/utopia-rise/fmod-gdextension/commit/a3ca50585d8ce44752adb4f05ef9b53de9ed3fde). These fixes require an APK update, not just a compatibility pack. No audio setting changes are needed.
+
+With a matching compatibility pack, combat code preparation uses one worker or stops for the session if Android cannot start all requested threads. Gameplay still compiles code on demand. This does not rule out memory exhaustion elsewhere.
 
 With a matching local compatibility pack and source-built runtime, performance records can also distinguish managed allocations, collection pauses and deferred native cleanup. [Compare GC settings on the same device](doc/build/adb-automation-debugging.md#gc-trials) before changing the nursery size; larger values can make an individual pause longer.
 

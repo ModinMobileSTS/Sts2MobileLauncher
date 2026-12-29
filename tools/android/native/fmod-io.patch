@@ -1,0 +1,206 @@
+--- a/src/callback/file_callbacks.h
++++ b/src/callback/file_callbacks.h
+@@ -6,53 +6,11 @@
+ 
+ #include <classes/file_access.hpp>
+ #include <classes/ref.hpp>
+-#include <condition_variable>
+-#include <cstring>// This include is required for both Linux and MacOS targets as they don't include the necessary headers for 'memcpy' by default
+-#include <thread>
++#include "fmod-io.h"
+ 
+ namespace Callbacks {
+-    struct GodotFileHandle {
+-        godot::Ref<godot::FileAccess> file;
+-        bool bank;
+-        uint64_t cursor = UINT64_MAX;
+-    };
++    using GodotFileRunner = Sts2Audio::FileRunner<godot::Ref<godot::FileAccess>>;
+ 
+-    class GodotFileRunner {
+-    public:
+-        static GodotFileRunner* get_singleton();
+-
+-        enum ReadPriority {
+-            NORMAL,
+-            HIGH
+-        };
+-
+-        ~GodotFileRunner() = default;
+-
+-    private:
+-        std::thread fileThread;
+-
+-        std::condition_variable read_cv;
+-        std::mutex read_mut;
+-
+-        std::condition_variable cancel_cv;
+-        std::mutex cancel_mut;
+-
+-        bool stop = false;
+-        FMOD_ASYNCREADINFO* current_request = nullptr;
+-        godot::List<FMOD_ASYNCREADINFO*> requests = godot::List<FMOD_ASYNCREADINFO*>();
+-
+-        GodotFileRunner() = default;
+-        GodotFileRunner(const GodotFileRunner&) = delete;
+-        GodotFileRunner& operator=(const GodotFileRunner&) = delete;
+-
+-        void run();
+-
+-    public:
+-        void queueReadRequest(FMOD_ASYNCREADINFO* request, ReadPriority priority);
+-        FMOD_RESULT cancelReadRequest(FMOD_ASYNCREADINFO* request);
+-        void start();
+-        void finish();
+-    };
+     FMOD_RESULT F_CALL godotFileOpen(const char* name, unsigned int* filesize, void** handle, void* userdata);
+ 
+     FMOD_RESULT F_CALL godotFileClose(void* handle, void* userdata);
+--- a/src/callback/file_callbacks.cpp
++++ b/src/callback/file_callbacks.cpp
+@@ -1,139 +1,20 @@
+ #include "file_callbacks.h"
+-#include "fmod-audible.h"
+ 
+ namespace Callbacks {
+-
+-    GodotFileRunner* GodotFileRunner::get_singleton() {
+-        static GodotFileRunner singleton;
+-        return &singleton;
+-    }
+-
+-    void GodotFileRunner::queueReadRequest(FMOD_ASYNCREADINFO* request, ReadPriority priority) {
+-        // High-priority requests have to be processed first.
+-        if (priority == ReadPriority::HIGH) {
+-            // lock so we can't add and remove elements from the queue at the same time.
+-            std::lock_guard<std::mutex> lk(read_mut);
+-            requests.push_front(request);
+-        } else {
+-            // lock so we can't add and remove elements from the queue at the same time.
+-            std::lock_guard<std::mutex> lk(read_mut);
+-            requests.push_back(request);
+-        }
+-        read_cv.notify_one();
+-    }
+-
+-    FMOD_RESULT GodotFileRunner::cancelReadRequest(FMOD_ASYNCREADINFO* request) {
+-        // lock so we can't add and remove elements from the queue at the same time.
+-        {
+-            std::lock_guard<std::mutex> lk(read_mut);
+-            if (requests.erase(request)) {
+-                request->bytesread = 0;
+-                request->done(request, FMOD_RESULT::FMOD_ERR_FILE_DISKEJECTED);
+-                return FMOD_RESULT::FMOD_ERR_FILE_DISKEJECTED;
+-            }
+-        }
+-
+-        // We lock and check if the current request is the one being canceled.
+-        // In this case, we wait until it's done.
+-        {
+-            std::unique_lock<std::mutex> lk(cancel_mut);
+-            if (request == current_request) { cancel_cv.wait(lk); }
+-        }
+-
+-        return FMOD_RESULT::FMOD_OK;
+-    }
+-
+-    void GodotFileRunner::run() {
+-        while (!stop) {
+-            // waiting for the container to have one request
+-            {
+-                std::unique_lock<std::mutex> lk(read_mut);
+-                read_cv.wait(lk, [this] { return !requests.is_empty() || stop; });
+-            }
+-
+-            while (!requests.is_empty()) {
+-                // lock so we can't add and remove elements from the queue at the same time.
+-                // also store the current request so it cannot be canceled during processing.
+-                {
+-                    std::lock_guard<std::mutex> lk(read_mut);
+-                    current_request = requests.front()->get();
+-                    requests.pop_front();
+-                }
+-
+-                // We get the Godot File object from the handle
+-                GodotFileHandle* handle {reinterpret_cast<GodotFileHandle*>(current_request->handle)};
+-                godot::Ref<godot::FileAccess> file {handle->file};
+-
+-                FMOD_RESULT result;
+-                if (handle->bank && Sts2Audio::direct_reads.load(std::memory_order_relaxed)) {
+-                    result = Sts2Audio::read_bank(*file.ptr(), handle->cursor, *current_request);
+-                } else {
+-                    handle->cursor = UINT64_MAX;
+-                    file->seek(current_request->offset);
+-                    const godot::PackedByteArray buffer {file->get_buffer(current_request->sizebytes)};
+-                    const auto size = buffer.size();
+-                    if (size) memcpy(current_request->buffer, buffer.ptr(), size);
+-                    current_request->bytesread = size;
+-                    result = size < current_request->sizebytes ? FMOD_ERR_FILE_EOF : FMOD_OK;
+-                }
+-                current_request->done(current_request, result);
+-
+-                // Request no longer processed
+-                {
+-                    std::lock_guard<std::mutex> lk(cancel_mut);
+-                    current_request = nullptr;
+-                }
+-                cancel_cv.notify_one();
+-            }
+-        }
+-    }
+-
+-    void GodotFileRunner::start() {
+-        stop = false;
+-        fileThread = std::thread(&GodotFileRunner::run, this);
+-    }
+-
+-    void GodotFileRunner::finish() {
+-        stop = true;
+-        // we need to notify the loop one last time, otherwise it will stay stuck in the wait method.
+-        read_cv.notify_one();
+-        fileThread.join();
+-    }
+-
+     FMOD_RESULT F_CALL godotFileOpen(const char* name, unsigned int* filesize, void** handle, void* userdata) {
+-        godot::Ref<godot::FileAccess> access = godot::FileAccess::open(name, godot::FileAccess::ModeFlags::READ);
+-
+-        if (access->get_error() == godot::Error::OK) {
+-            *filesize = access->get_length();
+-            GodotFileHandle* fileHandle {new GodotFileHandle {access, Sts2Audio::bank_path(name)}};
+-            *handle = reinterpret_cast<void*>(fileHandle);
+-            return FMOD_RESULT::FMOD_OK;
+-        }
+-        return FMOD_RESULT::FMOD_ERR_FILE_NOTFOUND;
++        auto access = godot::FileAccess::open(name, godot::FileAccess::ModeFlags::READ);
++        return GodotFileRunner::open(name, filesize, handle, access, godot::Error::OK);
+     }
+ 
+     FMOD_RESULT F_CALL godotFileClose(void* handle, void* userdata) {
+-        godot::Ref<godot::FileAccess> file {reinterpret_cast<GodotFileHandle*>(handle)->file};
+-        delete reinterpret_cast<GodotFileHandle*>(handle);
+-        return FMOD_RESULT::FMOD_OK;
++        return GodotFileRunner::close(handle);
+     }
+ 
+     FMOD_RESULT F_CALL godotSyncRead(FMOD_ASYNCREADINFO* info, void* userdata) {
+-        GodotFileRunner* runner {GodotFileRunner::get_singleton()};
+-        int priority {info->priority};
+-
+-        GodotFileRunner::ReadPriority priorityRank;
+-        if (priority >= 50) {
+-            priorityRank = GodotFileRunner::ReadPriority::HIGH;
+-        } else {
+-            priorityRank = GodotFileRunner::ReadPriority::NORMAL;
+-        }
+-        runner->queueReadRequest(info, priorityRank);
+-        return FMOD_RESULT::FMOD_OK;
++        return GodotFileRunner::get_singleton()->enqueue(info);
+     }
+ 
+     FMOD_RESULT F_CALL godotSyncCancel(FMOD_ASYNCREADINFO* info, void* userdata) {
+-        GodotFileRunner* runner {GodotFileRunner::get_singleton()};
+-        return runner->cancelReadRequest(info);
++        return GodotFileRunner::get_singleton()->cancel(info);
+     }
+ }// namespace Callbacks
+\ No newline at end of file

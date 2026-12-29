@@ -446,7 +446,10 @@ public final class LaunchProfileManager {
 	}
 
 	public File getSelectedGameDir() {
-		LaunchProfile profile = getSelectedProfile();
+		return gameDir(getSelectedProfile());
+	}
+
+	File gameDir(LaunchProfile profile) {
 		if (profile != null) {
 			if (profile.payload != null) {
 				return profile.payload.gameDir;
@@ -472,14 +475,20 @@ public final class LaunchProfileManager {
 	}
 
 	public File getSelectedModsRootDir() {
-		LaunchProfile profile = getSelectedProfile();
+		return modsRootDir(getSelectedProfile());
+	}
+
+	File modsRootDir(LaunchProfile profile) {
 		if (profile != null && MODS_MODE_ISOLATED.equals(profile.modsMode)) {
 			return new File(profile.dir, "mods");
 		}
 		return getGlobalModsRootDir();
 	}
 	public File getSelectedLogsRootDir() {
-		LaunchProfile profile = getSelectedProfile();
+		return logsRootDir(getSelectedProfile());
+	}
+
+	File logsRootDir(LaunchProfile profile) {
 		if (profile != null) {
 			return new File(profile.dir, "logs");
 		}

@@ -120,7 +120,7 @@ public class DisplayRefreshRateSettingsTest {
 		repository.saveSettingsJson(new JSONObject().put("schema_version", 6).put("fullscreen", true));
 
 		assertEquals(ExtraSettingsRepository.DISPLAY_REFRESH_RATE_60HZ,
-			repository.getDisplayRefreshRateModeForLaunch());
+			GameHostSettings.read(context).refreshRate());
 		assertEquals(ExtraSettingsRepository.DISPLAY_REFRESH_RATE_60HZ,
 			readSettings(repository.getSettingsFile()).getString(
 				ExtraSettingsRepository.KEY_DISPLAY_REFRESH_RATE_MODE));
@@ -157,10 +157,10 @@ public class DisplayRefreshRateSettingsTest {
 
 		profiles.selectProfile(first.id);
 		assertEquals(ExtraSettingsRepository.DISPLAY_REFRESH_RATE_60HZ,
-			repository.getDisplayRefreshRateModeForLaunch());
+			GameHostSettings.read(context).refreshRate());
 		profiles.selectProfile(second.id);
 		assertEquals(ExtraSettingsRepository.DISPLAY_REFRESH_RATE_HIGH,
-			repository.getDisplayRefreshRateModeForLaunch());
+			GameHostSettings.read(context).refreshRate());
 		assertEquals(ExtraSettingsRepository.DISPLAY_REFRESH_RATE_60HZ,
 			readSettings(new File(first.dir, "default/1/settings.save")).getString(
 				ExtraSettingsRepository.KEY_DISPLAY_REFRESH_RATE_MODE));

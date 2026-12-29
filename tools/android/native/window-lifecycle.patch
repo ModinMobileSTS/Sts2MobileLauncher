@@ -1,0 +1,703 @@
+--- /dev/null
++++ b/platform/android/sts2_window_lifecycle.h
+@@ -0,0 +1,143 @@
++#pragma once
++
++#include "core/templates/safe_refcount.h"
++
++enum StartupStep {
++	STEP_RESTART_PENDING = -2,
++	STEP_TERMINATED = -1,
++	STEP_SETUP,
++	STEP_SHOW_LOGO,
++	STEP_STARTED
++};
++
++namespace Sts2Window {
++// Each fromSurface call owns a reference, even when Android reuses the pointer.
++template <typename Window, typename Release>
++void adopt(Window *&r_current, Window *p_owned, Release p_release) {
++	if (r_current) {
++		p_release(r_current);
++	}
++	r_current = p_owned;
++}
++
++// Android can immediately follow a lost EGL context with surfaceChanged and
++// draw callbacks, before the host processes its asynchronous restart request.
++template <typename OS, typename Acquire, typename Restart>
++void new_context(int p_phase, OS *p_os, Acquire p_acquire, Restart p_restart) {
++	if (p_phase < STEP_SETUP || !p_os) {
++		return;
++	}
++	if (p_phase == STEP_SETUP) {
++		p_os->set_native_window(p_acquire());
++	} else {
++		p_restart();
++	}
++}
++
++template <typename Display, typename OS, typename Size, typename Acquire, typename Release>
++void resize(SafeNumeric<int> &r_step, OS *p_os, const Size &p_size, Acquire p_acquire, Release p_release) {
++	const int phase = r_step.get();
++	if (phase < STEP_SETUP || !p_os) {
++		return;
++	}
++	if (phase == STEP_SETUP) {
++		// new_context owns the initial surface. Only publish its dimensions.
++		p_os->set_display_size(p_size);
++		return;
++	}
++
++	Display *display = Display::get_singleton();
++	auto *window = p_acquire();
++	if (display->reset_window(window, p_size) != OK) {
++		if (window) {
++			p_release(window);
++		}
++		// VkThread holds its lifecycle lock during surfaceChanged. Close
++		// admission now but run engine teardown outside the lock in step().
++		r_step.set(STEP_RESTART_PENDING);
++		return;
++	}
++	p_os->set_native_window(window);
++	p_os->set_display_size(p_size);
++	display->notify_surface_changed(p_size.width, p_size.height);
++}
++
++template <typename Restart>
++bool begin_frame(int p_phase, Restart p_restart) {
++	if (p_phase == STEP_RESTART_PENDING) {
++		p_restart();
++	}
++	return p_phase >= STEP_SETUP;
++}
++
++// Main::cleanup requires a completed setup2, not necessarily Main::start.
++// A restart requested by the game is already handled by Main::cleanup.
++template <typename OS, typename Cleanup>
++bool shutdown(int p_phase, OS *&r_os, Cleanup p_cleanup) {
++	bool restart_on_cleanup = false;
++	if (r_os) {
++		if (p_phase != STEP_SETUP) {
++			restart_on_cleanup = r_os->is_restart_on_exit_set();
++			if ((p_phase > STEP_STARTED || p_phase == STEP_RESTART_PENDING) && r_os->get_main_loop()) {
++				r_os->main_loop_end();
++			}
++			p_cleanup();
++		}
++		delete r_os;
++		r_os = nullptr;
++	}
++	return restart_on_cleanup;
++}
++
++// The display owns both objects. The device can outlive its swap chain, but
++// must never outlive the context it calls back into during finalization.
++template <typename Context, typename Device, typename Data, typename Size, typename VSync, typename Allocate>
++Error create_screen(Context &p_context, Device *&r_device, int p_id, const Data &p_data, const Size &p_size, VSync p_vsync, Allocate p_allocate) {
++	if (!p_data.window) {
++		return ERR_CANT_CREATE;
++	}
++	if (r_device) {
++		p_vsync = p_context.window_get_vsync_mode(p_id);
++		Error err = r_device->screen_free(p_id);
++		if (err != OK) {
++			return err;
++		}
++		p_context.window_destroy(p_id);
++	}
++
++	Error err = p_context.window_create(p_id, &p_data);
++	if (err != OK) {
++		return err;
++	}
++	p_context.window_set_size(p_id, p_size.width, p_size.height);
++	p_context.window_set_vsync_mode(p_id, p_vsync);
++	if (!r_device) {
++		r_device = p_allocate();
++		err = r_device->initialize(&p_context, p_id);
++		if (err != OK) {
++			// setup2 deletes the failed display: release device before surface.
++			return err;
++		}
++	}
++	err = r_device->screen_create(p_id);
++	if (err != OK) {
++		// No swap chain was registered. Roll back just the new surface.
++		p_context.window_destroy(p_id);
++	}
++	return err;
++}
++
++// RenderingServer::finish has joined any separate rendering thread. Retire
++// swap chains before their surface, and the Vulkan instance last.
++template <typename Context, typename Device, typename Delete>
++void destroy_screen(Context *p_context, Device *p_device, int p_id, Delete p_delete) {
++	if (p_device) {
++		p_device->make_current();
++		p_delete(p_device);
++	}
++	if (p_context->surface_get_from_window(p_id)) {
++		p_context->window_destroy(p_id);
++	}
++	p_delete(p_context);
++}
++} // namespace Sts2Window
+--- /dev/null
++++ b/servers/rendering/sts2_frame_resources.h
+@@ -0,0 +1,41 @@
++#pragma once
++
++namespace Sts2FrameResources {
++// screen_free flushes without present. Even older, non-presenting frames
++// can still have this chain queued when its native surface is replaced.
++template <typename Frames, typename Chain>
++void discard(Frames &r_frames, Chain p_retired) {
++	for (auto &pending : r_frames) {
++		pending.swap_chains_to_present.erase(p_retired);
++	}
++}
++
++// A failed initialize() can leave an allocated array of frames with a
++// partially built last frame and untouched slots beyond it. Only pass
++// acquired handles to the driver; Vulkan wraps fences and pools in pointers.
++template <typename Driver, typename Frame>
++void release(Driver &p_driver, const Frame &p_frame) {
++	if (p_frame.command_pool) {
++		p_driver.command_pool_free(p_frame.command_pool);
++	}
++	if (p_frame.timestamp_pool) {
++		p_driver.timestamp_query_pool_free(p_frame.timestamp_pool);
++	}
++	if (p_frame.semaphore) {
++		p_driver.semaphore_free(p_frame.semaphore);
++	}
++	if (p_frame.fence) {
++		p_driver.fence_free(p_frame.fence);
++	}
++	for (const auto &semaphore : p_frame.command_buffer_pool.semaphores) {
++		if (semaphore) {
++			p_driver.semaphore_free(semaphore);
++		}
++	}
++	for (const auto &semaphore : p_frame.transfer_worker_semaphores) {
++		if (semaphore) {
++			p_driver.semaphore_free(semaphore);
++		}
++	}
++}
++} // namespace Sts2FrameResources
+--- a/platform/android/java_godot_lib_jni.cpp
++++ b/platform/android/java_godot_lib_jni.cpp
+@@ -43,6 +43,7 @@
+ #include "os_android.h"
+ #include "sts2_startup.h"
+ #include "sts2_swap_work.h"
++#include "sts2_window_lifecycle.h"
+ #ifdef GLES3_ENABLED
+ #include "sts2_direct_window.h"
+ #endif
+@@ -78,13 +79,6 @@
+ static GodotJavaWrapper *godot_java = nullptr;
+ static GodotIOJavaWrapper *godot_io_java = nullptr;
+ 
+-enum StartupStep {
+-	STEP_TERMINATED = -1,
+-	STEP_SETUP,
+-	STEP_SHOW_LOGO,
+-	STEP_STARTED
+-};
+-
+ static SafeNumeric<int> step; // Shared between UI and render threads
+ static bool pace_after_swap = true;
+ 
+@@ -115,7 +109,8 @@
+ static Vector3 gyroscope;
+ 
+ static void _terminate(JNIEnv *env, bool p_restart = false) {
+-	if (step.get() == STEP_TERMINATED) {
++	const int phase = step.get();
++	if (phase == STEP_TERMINATED) {
+ 		return;
+ 	}
+ 
+@@ -128,20 +123,16 @@
+ 
+ 	if (java_class_wrapper) {
+ 		memdelete(java_class_wrapper);
++		java_class_wrapper = nullptr;
+ 	}
+ 	if (input_handler) {
+ 		delete input_handler;
++		input_handler = nullptr;
+ 	}
+-	// Whether restarting is handled by 'Main::cleanup()'
+-	bool restart_on_cleanup = false;
+-	if (os_android) {
+-		restart_on_cleanup = os_android->is_restart_on_exit_set();
+-		os_android->main_loop_end();
+-		Main::cleanup();
+-		delete os_android;
+-	}
++	const bool restart_on_cleanup = Sts2Window::shutdown(phase, os_android, [] { Main::cleanup(); });
+ 	if (godot_io_java) {
+ 		delete godot_io_java;
++		godot_io_java = nullptr;
+ 	}
+ 
+ 	TTS_Android::terminate();
+@@ -162,15 +153,15 @@
+ 			}
+ 		}
+ 		delete godot_java;
++		godot_java = nullptr;
+ 	}
+ }
+ 
+ extern "C" {
+ 
+ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_setVirtualKeyboardHeight(JNIEnv *env, jclass clazz, jint p_height) {
+-	if (godot_io_java) {
+-		godot_io_java->set_vk_height(p_height);
+-	}
++	// Insets animations run on the UI thread and can outlive the wrapper.
++	GodotIOJavaWrapper::set_vk_height(p_height);
+ }
+ 
+ JNIEXPORT jboolean JNICALL Java_org_godotengine_godot_GodotLib_initialize(JNIEnv *env, jclass clazz, jobject p_godot_instance, jobject p_asset_manager, jobject p_godot_io, jobject p_net_utils, jobject p_directory_access_handler, jobject p_file_access_handler, jboolean p_use_apk_expansion) {
+@@ -257,34 +248,15 @@
+ }
+ 
+ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_resize(JNIEnv *env, jclass clazz, jobject p_surface, jint p_width, jint p_height) {
+-	if (os_android) {
+-		os_android->set_display_size(Size2i(p_width, p_height));
+-
+-		// No need to reset the surface during startup
+-		if (step.get() > STEP_SETUP) {
+-			if (p_surface) {
+-				ANativeWindow *native_window = ANativeWindow_fromSurface(env, p_surface);
+-				os_android->set_native_window(native_window);
+-			}
+-			DisplayServerAndroid::get_singleton()->reset_window();
+-			DisplayServerAndroid::get_singleton()->notify_surface_changed(p_width, p_height);
+-		}
+-	}
++	Sts2Window::resize<DisplayServerAndroid>(step, os_android, Size2i(p_width, p_height), [&] {
++		return p_surface ? ANativeWindow_fromSurface(env, p_surface) : nullptr;
++	}, ANativeWindow_release);
+ }
+ 
+ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_newcontext(JNIEnv *env, jclass clazz, jobject p_surface) {
+-	if (os_android) {
+-		if (step.get() == STEP_SETUP) {
+-			// During startup
+-			if (p_surface) {
+-				ANativeWindow *native_window = ANativeWindow_fromSurface(env, p_surface);
+-				os_android->set_native_window(native_window);
+-			}
+-		} else {
+-			// Rendering context recreated because it was lost; restart app to let it reload everything
+-			_terminate(env, true);
+-		}
+-	}
++	Sts2Window::new_context(step.get(), os_android, [&] {
++		return p_surface ? ANativeWindow_fromSurface(env, p_surface) : nullptr;
++	}, [&] { _terminate(env, true); });
+ }
+ 
+ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_back(JNIEnv *env, jclass clazz) {
+@@ -302,13 +274,13 @@
+ }
+ 
+ JNIEXPORT jboolean JNICALL Java_org_godotengine_godot_GodotLib_step(JNIEnv *env, jclass clazz) {
++	if (!Sts2Window::begin_frame(step.get(), [&] { _terminate(env, true); })) {
++		return false;
++	}
+ 	// The recorder already measures the complete step. Don't disguise its
+ 	// uninstrumented remainder as a measured engine phase.
+ 	Sts2Trace step_trace("sts2.step", true, false);
+ 	Sts2SwapWork::cancel(); // No handoff on the previous step: leave the work to its owner.
+-	if (step.get() == STEP_TERMINATED) {
+-		return true;
+-	}
+ 
+ 	if (step.get() == STEP_SETUP) {
+ 		Sts2Startup::Stage setup2("godot_setup2");
+@@ -348,7 +320,8 @@
+ 
+ 	if (step.get() == STEP_STARTED) {
+ 		if (Main::start() != EXIT_SUCCESS) {
+-			return true; // should exit instead and print the error
++			_terminate(env, false);
++			return false;
+ 		}
+ 
+ 		godot_java->on_godot_setup_completed(env);
+@@ -368,6 +341,7 @@
+ 	bool should_swap_buffers = false;
+ 	if (os_android->main_loop_iterate(&should_swap_buffers)) {
+ 		_terminate(env, false);
++		return false;
+ 	}
+ 
+ 	return should_swap_buffers;
+@@ -632,6 +606,9 @@
+ }
+ 
+ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_requestPermissionResult(JNIEnv *env, jclass clazz, jstring p_permission, jboolean p_result) {
++	if (step.get() <= STEP_SETUP) {
++		return;
++	}
+ 	String permission = jstring_to_string(p_permission, env);
+ 	if (permission == "android.permission.RECORD_AUDIO" && p_result) {
+ 		AudioDriver::get_singleton()->input_start();
+--- a/platform/android/java_godot_io_wrapper.h
++++ b/platform/android/java_godot_io_wrapper.h
+@@ -86,7 +86,7 @@
+ 	void show_vk(const String &p_existing, int p_type, int p_max_input_length, int p_cursor_start, int p_cursor_end);
+ 	void hide_vk();
+ 	int get_vk_height();
+-	void set_vk_height(int p_height);
++	static void set_vk_height(int p_height);
+ 	void set_screen_orientation(int p_orient);
+ 	int get_screen_orientation();
+ 	String get_system_dir(int p_dir, bool p_shared_storage);
+--- a/platform/android/display_server_android.cpp
++++ b/platform/android/display_server_android.cpp
+@@ -33,6 +33,7 @@
+ #include "java_godot_io_wrapper.h"
+ #include "java_godot_wrapper.h"
+ #include "os_android.h"
++#include "sts2_window_lifecycle.h"
+ #include "tts_android.h"
+ 
+ #include "core/config/project_settings.h"
+@@ -40,6 +41,7 @@
+ #if defined(RD_ENABLED)
+ #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
+ #include "servers/rendering/rendering_device.h"
++#include "servers/rendering_server.h"
+ 
+ #if defined(VULKAN_ENABLED)
+ #include "rendering_context_driver_vulkan_android.h"
+@@ -619,11 +621,11 @@
+ }
+ 
+ bool DisplayServerAndroid::window_can_draw(DisplayServer::WindowID p_window) const {
+-	return true;
++	return window_ready;
+ }
+ 
+ bool DisplayServerAndroid::can_any_window_draw() const {
+-	return true;
++	return window_ready;
+ }
+ 
+ void DisplayServerAndroid::process_events() {
+@@ -664,45 +666,22 @@
+ 	register_create_function("android", create_func, get_rendering_drivers_func);
+ }
+ 
+-void DisplayServerAndroid::reset_window() {
+-#if defined(RD_ENABLED)
++Error DisplayServerAndroid::reset_window(ANativeWindow *p_window, const Size2i &p_size, VSyncMode p_initial_vsync) {
++#if defined(RD_ENABLED) && defined(VULKAN_ENABLED)
+ 	if (rendering_context) {
+ 		if (rendering_device) {
+-			rendering_device->screen_free(MAIN_WINDOW_ID);
++			// Drain queued draws while the old screen and Swappy window still agree.
++			RenderingServer::get_singleton()->sync();
+ 		}
+-
+-		VSyncMode last_vsync_mode = rendering_context->window_get_vsync_mode(MAIN_WINDOW_ID);
+-		rendering_context->window_destroy(MAIN_WINDOW_ID);
+-
+-		union {
+-#ifdef VULKAN_ENABLED
+-			RenderingContextDriverVulkanAndroid::WindowPlatformData vulkan;
+-#endif
+-		} wpd;
+-#ifdef VULKAN_ENABLED
+-		if (rendering_driver == "vulkan") {
+-			ANativeWindow *native_window = OS_Android::get_singleton()->get_native_window();
+-			ERR_FAIL_NULL(native_window);
+-			wpd.vulkan.window = native_window;
+-		}
+-#endif
+-
+-		if (rendering_context->window_create(MAIN_WINDOW_ID, &wpd) != OK) {
+-			ERR_PRINT(vformat("Failed to reset %s window.", rendering_driver));
+-			memdelete(rendering_context);
+-			rendering_context = nullptr;
+-			return;
+-		}
+-
+-		Size2i display_size = OS_Android::get_singleton()->get_display_size();
+-		rendering_context->window_set_size(MAIN_WINDOW_ID, display_size.width, display_size.height);
+-		rendering_context->window_set_vsync_mode(MAIN_WINDOW_ID, last_vsync_mode);
+-
+-		if (rendering_device) {
+-			rendering_device->screen_create(MAIN_WINDOW_ID);
+-		}
++		const RenderingContextDriverVulkanAndroid::WindowPlatformData data{ p_window };
++		Error err = Sts2Window::create_screen(*rendering_context, rendering_device, MAIN_WINDOW_ID, data, p_size, p_initial_vsync, [] {
++			return memnew(RenderingDevice);
++		});
++		window_ready = err == OK;
++		ERR_FAIL_COND_V_MSG(err != OK, err, vformat("Failed to create %s window or screen.", rendering_driver));
+ 	}
+ #endif
++	return OK;
+ }
+ 
+ void DisplayServerAndroid::notify_surface_changed(int p_width, int p_height) {
+@@ -750,41 +729,11 @@
+ 	}
+ 
+ 	if (rendering_context) {
+-		union {
+-#ifdef VULKAN_ENABLED
+-			RenderingContextDriverVulkanAndroid::WindowPlatformData vulkan;
+-#endif
+-		} wpd;
+-#ifdef VULKAN_ENABLED
+-		if (rendering_driver == "vulkan") {
+-			ANativeWindow *native_window = OS_Android::get_singleton()->get_native_window();
+-			ERR_FAIL_NULL(native_window);
+-			wpd.vulkan.window = native_window;
++		OS_Android *os = OS_Android::get_singleton();
++		r_error = reset_window(os->get_native_window(), os->get_display_size(), p_vsync_mode);
++		if (r_error != OK) {
++			return; // Main::setup2 deletes the failed display, including partial initialization.
+ 		}
+-#endif
+-
+-		if (rendering_context->window_create(MAIN_WINDOW_ID, &wpd) != OK) {
+-			ERR_PRINT(vformat("Failed to create %s window.", rendering_driver));
+-			memdelete(rendering_context);
+-			rendering_context = nullptr;
+-			r_error = ERR_UNAVAILABLE;
+-			return;
+-		}
+-
+-		Size2i display_size = OS_Android::get_singleton()->get_display_size();
+-		rendering_context->window_set_size(MAIN_WINDOW_ID, display_size.width, display_size.height);
+-		rendering_context->window_set_vsync_mode(MAIN_WINDOW_ID, p_vsync_mode);
+-
+-		rendering_device = memnew(RenderingDevice);
+-		if (rendering_device->initialize(rendering_context, MAIN_WINDOW_ID) != OK) {
+-			rendering_device = nullptr;
+-			memdelete(rendering_context);
+-			rendering_context = nullptr;
+-			r_error = ERR_UNAVAILABLE;
+-			return;
+-		}
+-		rendering_device->screen_create(MAIN_WINDOW_ID);
+-
+ 		RendererCompositorRD::make_current();
+ 	}
+ #endif
+@@ -807,11 +756,9 @@
+ 	}
+ 
+ #if defined(RD_ENABLED)
+-	if (rendering_device) {
+-		memdelete(rendering_device);
+-	}
+ 	if (rendering_context) {
+-		memdelete(rendering_context);
++		Sts2Window::destroy_screen(rendering_context, rendering_device, MAIN_WINDOW_ID, [](auto *p_object) { memdelete(p_object); });
++		OS_Android::get_singleton()->set_native_window(nullptr);
+ 	}
+ #endif
+ }
+--- a/platform/android/display_server_android.h
++++ b/platform/android/display_server_android.h
+@@ -32,6 +32,8 @@
+ 
+ #include "servers/display_server.h"
+ 
++struct ANativeWindow;
++
+ #if defined(RD_ENABLED)
+ class RenderingContextDriver;
+ class RenderingDevice;
+@@ -72,6 +74,7 @@
+ 
+ 	bool keep_screen_on;
+ 	bool swap_buffers_flag;
++	bool window_ready = true;
+ 
+ 	CursorShape cursor_shape = CursorShape::CURSOR_ARROW;
+ 
+@@ -243,7 +246,7 @@
+ 	static Vector<String> get_rendering_drivers_func();
+ 	static void register_android_driver();
+ 
+-	void reset_window();
++	Error reset_window(ANativeWindow *p_window, const Size2i &p_size, VSyncMode p_initial_vsync = VSYNC_ENABLED);
+ 	void notify_surface_changed(int p_width, int p_height);
+ 
+ 	virtual Point2i mouse_get_position() const override;
+--- a/platform/android/os_android.cpp
++++ b/platform/android/os_android.cpp
+@@ -37,6 +37,7 @@
+ #include "java_godot_io_wrapper.h"
+ #include "java_godot_wrapper.h"
+ #include "net_socket_android.h"
++#include "sts2_window_lifecycle.h"
+ 
+ #include "core/config/project_settings.h"
+ #include "core/extension/gdextension_manager.h"
+@@ -51,6 +52,7 @@
+ #include "scene/main/scene_tree.h"
+ #include "servers/rendering_server.h"
+ 
++#include <android/native_window.h>
+ #include <dlfcn.h>
+ #include <sys/system_properties.h>
+ 
+@@ -808,7 +810,11 @@
+ 
+ void OS_Android::set_native_window(ANativeWindow *p_native_window) {
+ #if defined(VULKAN_ENABLED)
+-	native_window = p_native_window;
++	Sts2Window::adopt(native_window, p_native_window, ANativeWindow_release);
++#else
++	if (p_native_window) {
++		ANativeWindow_release(p_native_window);
++	}
+ #endif
+ }
+ 
+@@ -976,4 +982,5 @@
+ }
+ 
+ OS_Android::~OS_Android() {
++	set_native_window(nullptr);
+ }
+--- a/servers/rendering/rendering_device.cpp
++++ b/servers/rendering/rendering_device.cpp
+@@ -33,6 +33,7 @@
+ 
+ #include "rendering_device_binds.h"
+ #include "shader_include_db.h"
++#include "sts2_frame_resources.h"
+ 
+ #include "core/config/project_settings.h"
+ #include "core/io/dir_access.h"
+@@ -4356,6 +4357,7 @@
+ 
+ 	const DisplayServer::WindowID screen = it->key;
+ 	const RDD::SwapChainID swap_chain = it->value;
++	Sts2FrameResources::discard(frames, swap_chain);
+ 	driver->swap_chain_free(swap_chain);
+ 	screen_framebuffers.erase(screen);
+ 	screen_swap_chains.erase(screen);
+@@ -6798,6 +6800,7 @@
+ 
+ 		// Create query pool.
+ 		frames[i].timestamp_pool = driver->timestamp_query_pool_create(max_timestamp_query_elements);
++		ERR_FAIL_COND_V(!frames[i].timestamp_pool, FAILED);
+ 		frames[i].timestamp_names.resize(max_timestamp_query_elements);
+ 		frames[i].timestamp_cpu_values.resize(max_timestamp_query_elements);
+ 		frames[i].timestamp_count = 0;
+@@ -6817,13 +6820,11 @@
+ 		}
+ 	}
+ 
+-	// Start from frame count, so everything else is immediately old.
+-	frames_drawn = frames.size();
++	// Start from frame count, so everything else is immediately old. Leave
++	// frames_drawn zero until the first frame is safe to flush on teardown.
++	driver->begin_segment(frame, frames.size());
++	ERR_FAIL_COND_V(!driver->command_buffer_begin(frames[0].command_buffer), FAILED);
+ 
+-	// Initialize recording on the first frame.
+-	driver->begin_segment(frame, frames_drawn++);
+-	driver->command_buffer_begin(frames[0].command_buffer);
+-
+ 	// Create draw graph and start it initialized as well.
+ 	draw_graph.initialize(driver, device, &_render_pass_create_from_graph, frames.size(), main_queue_family, SECONDARY_COMMAND_BUFFERS_PER_FRAME);
+ 	draw_graph.begin();
+@@ -6872,6 +6873,7 @@
+ 		ERR_FAIL_COND_V(err, FAILED);
+ 	}
+ 
++	frames_drawn = uint64_t(frames.size()) + 1;
+ 	draw_list = DrawList();
+ 	compute_list = ComputeList();
+ 
+@@ -7158,7 +7160,7 @@
+ void RenderingDevice::finalize() {
+ 	ERR_RENDER_THREAD_GUARD();
+ 
+-	if (!frames.is_empty()) {
++	if (frames_drawn && !frames.is_empty()) {
+ 		// Wait for all frames to have finished rendering.
+ 		_flush_and_stall_for_all_frames();
+ 	}
+@@ -7226,19 +7228,7 @@
+ 	for (uint32_t i = 0; i < frames.size(); i++) {
+ 		int f = (frame + i) % frames.size();
+ 		_free_pending_resources(f);
+-		driver->command_pool_free(frames[i].command_pool);
+-		driver->timestamp_query_pool_free(frames[i].timestamp_pool);
+-		driver->semaphore_free(frames[i].semaphore);
+-		driver->fence_free(frames[i].fence);
+-
+-		RDG::CommandBufferPool &buffer_pool = frames[i].command_buffer_pool;
+-		for (uint32_t j = 0; j < buffer_pool.buffers.size(); j++) {
+-			driver->semaphore_free(buffer_pool.semaphores[j]);
+-		}
+-
+-		for (uint32_t j = 0; j < frames[i].transfer_worker_semaphores.size(); j++) {
+-			driver->semaphore_free(frames[i].transfer_worker_semaphores[j]);
+-		}
++		Sts2FrameResources::release(*driver, frames[i]);
+ 	}
+ 
+ 	if (pipeline_cache_enabled) {
+--- a/drivers/vulkan/rendering_device_driver_vulkan.cpp
++++ b/drivers/vulkan/rendering_device_driver_vulkan.cpp
+@@ -1199,13 +1199,16 @@
+ 	create_info.ppEnabledExtensionNames = enabled_extension_names.ptr();
+ 	create_info.pEnabledFeatures = &requested_device_features;
+ 
++	// Do not publish an undefined output handle to the destructor on failure.
++	VkDevice created_device = VK_NULL_HANDLE;
+ 	if (VulkanHooks::get_singleton() != nullptr) {
+-		bool device_created = VulkanHooks::get_singleton()->create_vulkan_device(&create_info, &vk_device);
++		bool device_created = VulkanHooks::get_singleton()->create_vulkan_device(&create_info, &created_device);
+ 		ERR_FAIL_COND_V(!device_created, ERR_CANT_CREATE);
+ 	} else {
+-		VkResult err = vkCreateDevice(physical_device, &create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_DEVICE), &vk_device);
++		VkResult err = vkCreateDevice(physical_device, &create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_DEVICE), &created_device);
+ 		ERR_FAIL_COND_V(err != VK_SUCCESS, ERR_CANT_CREATE);
+ 	}
++	vk_device = created_device;
+ 
+ 	for (uint32_t i = 0; i < queue_families.size(); i++) {
+ 		for (uint32_t j = 0; j < queue_families[i].size(); j++) {
+@@ -5292,7 +5295,8 @@
+ 	query_pool_create_info.queryCount = p_query_count;
+ 
+ 	VkQueryPool vk_query_pool = VK_NULL_HANDLE;
+-	vkCreateQueryPool(vk_device, &query_pool_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_QUERY_POOL), &vk_query_pool);
++	VkResult err = vkCreateQueryPool(vk_device, &query_pool_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_QUERY_POOL), &vk_query_pool);
++	ERR_FAIL_COND_V(err != VK_SUCCESS, RDD::QueryPoolID());
+ 	return RDD::QueryPoolID(vk_query_pool);
+ }
+ 
+@@ -5968,7 +5972,9 @@
+ 
+ RenderingDeviceDriverVulkan::~RenderingDeviceDriverVulkan() {
+ #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+-	buffer_free(breadcrumb_buffer);
++	if (breadcrumb_buffer) {
++		buffer_free(breadcrumb_buffer);
++	}
+ #endif
+ 
+ 	while (small_allocs_pools.size()) {

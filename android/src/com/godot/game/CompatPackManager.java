@@ -144,15 +144,18 @@ public final class CompatPackManager {
 		}
 	}
 
-	CompatPack requireSelectedPackReady() throws IOException {
-		if (!isCompatPackEnabled()) {
+	// Validate both IDs from the same current profile, not three independent manifest reads.
+	CompatPack requireSelectedPackReady(LaunchProfileManager.LaunchProfile profile) throws IOException {
+		if (profile == null || TextUtils.isEmpty(profile.compatPackId)) {
 			return null;
 		}
-		String requestedPackId = getSelectedPackIdIgnoringEnabled();
-		if (TextUtils.isEmpty(requestedPackId)) {
-			return null;
+		String requestedPackId = profile.compatPackId;
+		CompatPack pack;
+		try {
+			pack = readSelectionPack(new File(getCompatPacksRootDir(), requestedPackId), profile.compatTargetId);
+		} catch (Exception failure) {
+			throw new IOException(context.getString(R.string.launch_profile_compat_missing_format, requestedPackId), failure);
 		}
-		CompatPack pack = getSelectedPackIgnoringEnabled();
 		if (pack == null || !pack.ready || !requestedPackId.equals(pack.packId)) {
 			throw new IOException(context.getString(R.string.launch_profile_compat_missing_format, requestedPackId));
 		}

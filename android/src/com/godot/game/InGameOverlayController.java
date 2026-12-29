@@ -168,25 +168,7 @@ public final class InGameOverlayController {
 		this.repository = new ExtraSettingsRepository(activity);
 	}
 
-	public void attach() {
-		if (root != null) {
-			return;
-		}
-		JSONObject settings;
-		try {
-			settings = repository.loadSettingsJson();
-		} catch (Exception exception) {
-			Log.w(TAG, "Unable to load in-game overlay settings.", exception);
-			return;
-		}
-		// The game keeps its launch mode even if the launcher selects a different one for next time.
-		if (optimizedAtLaunch == null) {
-			optimizedAtLaunch = settings.optBoolean(ExtraSettingsRepository.KEY_LOW_LEVEL_OPTIMIZATION_ENABLED, true);
-		}
-		if (!settings.optBoolean(ExtraSettingsRepository.KEY_IN_GAME_OVERLAY_ENABLED, false)) {
-			Log.i(TAG, "In-game overlay disabled by settings.");
-			return;
-		}
+	private void attach() {
 		ensureWorkers();
 		bubbleWidthPx = dp(84);
 		bubbleHeightPx = dp(52);
@@ -257,8 +239,10 @@ public final class InGameOverlayController {
 		panelOpen = false;
 	}
 
-	public void onResume() {
-		if (!repository.isInGameOverlayEnabled()) {
+	void onResume(GameHostSettings settings) {
+		// Keep the launch mode even if the launcher selects a different one for next time.
+		if (optimizedAtLaunch == null) optimizedAtLaunch = settings.optimization();
+		if (!settings.inGameOverlay()) {
 			// Settings can be changed while GameSettingsActivity is on top. Tear the overlay
 			// down here so a disabled setting never leaves an invisible touch interceptor.
 			sessionHidden = false;

@@ -39,14 +39,8 @@ final class FloatingMouseInputController {
 		mouseCoords[0].size = 1;
 	}
 
-	void onResume() {
-		try {
-			enabled = new ExtraSettingsRepository(activity).loadSettingsJson()
-				.optBoolean(ExtraSettingsRepository.KEY_FLOATING_MOUSE_ENABLED, false);
-		} catch (Exception exception) {
-			Log.w(TAG, "Unable to read floating mouse setting; disabling it.", exception);
-			enabled = false;
-		}
+	void onResume(boolean floatingMouse) {
+		enabled = floatingMouse;
 		if (!enabled) {
 			detach();
 			return;

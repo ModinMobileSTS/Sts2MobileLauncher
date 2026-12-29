@@ -64,7 +64,8 @@ public final class GameLaunchPreparationManager {
 	private static final int VERIFY_START = 96;
 	private static final String EXTRA_HANDOFF = "com.godot.game.PREPARED_LAUNCH";
 	private static final AtomicReference<PreparedLaunch> PENDING = new AtomicReference<>();
-	record PreparedLaunch(String id, File modsRoot, String profile, String steamId, AndroidLaunchLog log) {}
+	record PreparedLaunch(String id, File modsRoot, File gameDir, File logsDir, String profile,
+		String steamId, String logLevel, boolean compatEnabled, AndroidLaunchLog log) {}
 
 	private final Context context;
 	private final CompatPackManager.BundledAssets assets;
@@ -72,6 +73,7 @@ public final class GameLaunchPreparationManager {
 	private volatile PreparedLaunch prepared;
 	private IntConsumer progressListener;
 	private int lastProgress;
+	private boolean logDiagnostics;
 
 	public GameLaunchPreparationManager(Context context) {
 		this(context, new CompatPackManager.ApkAssets(context.getAssets()));
@@ -106,8 +108,9 @@ public final class GameLaunchPreparationManager {
 		File modsRoot = repository.prepareModsForLaunch();
 		reportProgress(16);
 		Log.i(TAG, "DIAG prepareForLaunch begin versionCode=" + BuildConfig.VERSION_CODE + " versionName=" + BuildConfig.VERSION_NAME + " flavor=" + BuildConfig.FLAVOR + " filesDir=" + context.getFilesDir().getAbsolutePath() + " thread=" + Thread.currentThread().getName());
-		Sts2LogcatCollector.startNewLaunchForSelectedProfile(context);
-		logLaunchStateSnapshot("after_logcat_start");
+		String logLevel = repository.getLogLevelForLaunch();
+		logDiagnostics = !ExtraSettingsRepository.LOG_LEVEL_OFF.equals(logLevel);
+		Sts2LogcatCollector.startNewLaunch(context, logLevel);
 		logStepBegin("normalize_saved_language");
 		normalizeSavedLanguageIfNeeded();
 		logStepEnd("normalize_saved_language");
@@ -115,12 +118,12 @@ public final class GameLaunchPreparationManager {
 		refreshBundledCompatPacksIfNeeded();
 		logStepEnd("refresh_bundled_compat_packs");
 		reportProgress(28);
-		logLaunchStateSnapshot("after_bundled_compat_refresh");
 		// Bundled-pack migration may legitimately change the selected target before staging.
-		String profile = profileBinding();
-		// The collector has already resolved and saved the profile's effective level.
-		AndroidLaunchLog launchLog = ExitReports.enabled(context)
-			? AndroidLaunchLog.begin(context.getFilesDir(), launchProfiles.getSelectedLogsRootDir()) : null;
+		var selected = launchProfiles.getSelectedProfile();
+		String profile = profileBinding(selected);
+		File logsDir = launchProfiles.logsRootDir(selected);
+		File gameDir = launchProfiles.gameDir(selected);
+		AndroidLaunchLog launchLog = logDiagnostics ? AndroidLaunchLog.begin(context.getFilesDir(), logsDir) : null;
 		ExitReports.preparing(context, launchProfiles, repository, launchLog);
 		String steamId = selectedSteamId();
 		if (steamId != null) {
@@ -128,9 +131,6 @@ public final class GameLaunchPreparationManager {
 			BionicSteamMode.requireAccount(context, steamId);
 			BionicSteamRuntime.verifiedDirectory(context);
 		}
-		logStepBegin("log_selected_compat_pack");
-		logSelectedCompatPackForLaunch();
-		logStepEnd("log_selected_compat_pack");
 		logStepBegin("patch_payload_if_needed");
 		patchPayloadIfNeeded();
 		logStepEnd("patch_payload_if_needed");
@@ -143,16 +143,19 @@ public final class GameLaunchPreparationManager {
 		prepareAssembliesAndOverlay();
 		logStepEnd("prepare_assemblies_and_overlay");
 		reportProgress(VERIFY_START);
-		logLaunchStateSnapshot("after_prepare_assemblies");
-		verifyPreparedFiles();
+		if (logDiagnostics) logLaunchStateSnapshot(selected, gameDir, modsRoot, logsDir);
+		GameHostSettings settings = verifyPreparedFiles();
+		if (!logLevel.equals(settings.logLevel())) throw new IOException("Log level changed during preparation");
 		if (steamId != null) BionicSteamRuntime.verifySteamworks(context);
 		if (!Objects.equals(steamId, selectedSteamId())) {
 			throw new BionicSteamMode.Failure(context, R.string.bionic_steam_changed);
 		}
-		if (!profile.equals(profileBinding()) || !modsRoot.equals(launchProfiles.getSelectedModsRootDir())) {
+		var current = launchProfiles.getSelectedProfile();
+		if (!profile.equals(profileBinding(current)) || !modsRoot.equals(launchProfiles.modsRootDir(current))) {
 			throw new IOException("Launch profile changed during preparation");
 		}
-		prepared = new PreparedLaunch(UUID.randomUUID().toString(), modsRoot, profile, steamId, launchLog);
+		prepared = new PreparedLaunch(UUID.randomUUID().toString(), modsRoot, gameDir, logsDir, profile,
+			steamId, logLevel, settings.compatEnabled(), launchLog);
 		Log.i(TAG, "DIAG prepareForLaunch end elapsed_ms=" + (System.currentTimeMillis() - startedAt));
 	}
 
@@ -160,8 +163,7 @@ public final class GameLaunchPreparationManager {
 		return ExtraSettingsPreferences.getBionicSteamId(context, launchProfiles.getSelectedProfileId());
 	}
 
-	private String profileBinding() {
-		LaunchProfileManager.LaunchProfile p = launchProfiles.getSelectedProfile();
+	private static String profileBinding(LaunchProfileManager.LaunchProfile p) {
 		return p == null ? "" : p.id + '\0' + p.payloadId + '\0' + p.compatPackId + '\0' + p.compatTargetId + '\0' + p.saveMode + '\0' + p.modsMode + '\0' + p.useMono;
 	}
 
@@ -178,30 +180,46 @@ public final class GameLaunchPreparationManager {
 	PreparedLaunch takePreparedLaunch(Intent intent) {
 		PreparedLaunch ticket = PENDING.get();
 		if (ticket == null || !ticket.id().equals(intent.getStringExtra(EXTRA_HANDOFF)) || !PENDING.compareAndSet(ticket, null)) return null;
+		var current = launchProfiles.getSelectedProfile();
 		return Objects.equals(ticket.steamId(), selectedSteamId())
-			&& ticket.profile().equals(profileBinding()) && ticket.modsRoot().equals(launchProfiles.getSelectedModsRootDir()) ? ticket : null;
+			&& ticket.profile().equals(profileBinding(current)) && ticket.modsRoot().equals(launchProfiles.modsRootDir(current)) ? ticket : null;
 	}
 
-	void verifyPreparedFiles() throws IOException {
-		CompatPackManager packs = new CompatPackManager(context);
-		if (selectedSteamId() != null) {
-			BionicSteamMode.requireSelectedCompat(context);
-		} else {
-			packs.requireSelectedPackReady();
+	GameHostSettings verifyPreparedFiles() throws IOException {
+		return verifyPreparedFiles(null);
+	}
+
+	// The native gate must still check live artifacts. Share its one fresh settings read with
+	// the host; a changed staging or logging policy needs a new worker session, not a UI restart.
+	GameHostSettings verifyPreparedFiles(PreparedLaunch launch) throws IOException {
+		GameHostSettings settings = GameHostSettings.read(context);
+		if (launch != null && (!launch.logLevel().equals(settings.logLevel()) || launch.compatEnabled() != settings.compatEnabled())) {
+			throw new IOException("Launch policy changed since preparation");
 		}
-		if (!BuildConfig.FLAVOR.equals("mono")) return;
+		var current = launchProfiles.getSelectedProfile();
+		String steamId = selectedSteamId();
+		if (launch != null && (!launch.profile().equals(profileBinding(current)) || !Objects.equals(steamId, launch.steamId()))) {
+			throw new IOException("Launch profile changed before verification");
+		}
+		if (steamId != null) {
+			BionicSteamMode.requireSelectedCompat(context);
+		} else if (settings.compatEnabled()) {
+			new CompatPackManager(context).requireSelectedPackReady(current);
+		}
+		if (!BuildConfig.FLAVOR.equals("mono")) return settings;
 		File publish = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
 		File entry = new File(publish, "STS2Mobile.dll");
 		File overlay = new File(context.getFilesDir(), "port_compat.pck");
-		if (!packs.isCompatPackEnabled()) {
+		if (!settings.compatEnabled()) {
 			deleteFileIfExists(entry);
 			deleteFileIfExists(overlay);
 		} else if (!entry.isFile() || !overlay.isFile()) {
 			throw new IOException("Prepared compatibility DLL or overlay is missing");
 		}
-		if (new File(launchProfiles.getSelectedGameDir(), PayloadManager.PCK_FILE_NAME).isFile() && !new File(publish, "sts2.dll").isFile()) {
+		if (new File(launchProfiles.gameDir(current), PayloadManager.PCK_FILE_NAME).isFile() && !new File(publish, "sts2.dll").isFile()) {
 			throw new IOException("Prepared game assembly is missing");
 		}
+		return settings;
 	}
 
 	private void normalizeSavedLanguageIfNeeded() {
@@ -316,38 +334,15 @@ public final class GameLaunchPreparationManager {
 		Log.i(TAG, "DIAG step_end " + step);
 	}
 
-	private void logLaunchStateSnapshot(String phase) {
+	private void logLaunchStateSnapshot(LaunchProfileManager.LaunchProfile profile, File gameDir, File modsRoot, File logsRoot) {
 		try {
-			LaunchProfileManager.LaunchProfile profile = launchProfiles.getSelectedProfile();
-			LaunchProfileManager.GamePayload payload = profile == null ? null : profile.payload;
-			CompatPackManager compatManager = new CompatPackManager(context);
-			boolean compatEnabled = compatManager.isCompatPackEnabled();
-			CompatPackManager.CompatPack selectedPack = null;
-			try {
-				selectedPack = compatManager.getSelectedPack();
-			} catch (Exception exception) {
-				Log.w(TAG, "DIAG snapshot selected_pack_lookup_failed phase=" + phase, exception);
-			}
-			File publishDir = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
-			Log.i(TAG,
-				"DIAG snapshot phase=" + phase
-					+ " selected_profile_id=" + launchProfiles.getSelectedProfileId()
-					+ " profile=" + describeProfile(profile)
-					+ " payload=" + describePayload(payload)
-					+ " compat_enabled=" + compatEnabled
-					+ " selected_compat_id=" + launchProfiles.getSelectedCompatPackId()
-					+ " selected_compat_target_id=" + launchProfiles.getSelectedCompatTargetId()
-					+ " selected_pack=" + describeCompatPack(selectedPack)
-					+ " game_dir=" + describeFile(launchProfiles.getSelectedGameDir())
-					+ " manifest=" + describeFile(launchProfiles.getSelectedManifestFile())
-					+ " account_root=" + describeFile(launchProfiles.getSelectedAccountRootDir())
-					+ " mods_root=" + describeFile(launchProfiles.getSelectedModsRootDir())
-					+ " logs_root=" + describeFile(launchProfiles.getSelectedLogsRootDir())
-					+ " overlay_stage=" + describeFile(new File(context.getFilesDir(), "port_compat.pck"))
-					+ " publish_dir=" + describeFile(publishDir));
-			logPublishDirectorySnapshot(publishDir, phase);
+			Log.i(TAG, "DIAG snapshot phase=after_prepare_assemblies profile=" + describeProfile(profile)
+				+ " payload=" + describePayload(profile == null ? null : profile.payload)
+				+ " game_dir=" + gameDir + " mods_root=" + modsRoot + " logs_root=" + logsRoot
+				+ " overlay_stage=" + describeFile(new File(context.getFilesDir(), "port_compat.pck")));
+			Log.i(TAG, LaunchDiagnostics.publishSnapshot(new File(context.getFilesDir(), ".godot/mono/publish/arm64")));
 		} catch (Exception exception) {
-			Log.w(TAG, "DIAG snapshot failed phase=" + phase, exception);
+			Log.w(TAG, "DIAG snapshot failed phase=after_prepare_assemblies", exception);
 		}
 	}
 
@@ -379,88 +374,21 @@ public final class GameLaunchPreparationManager {
 			+ ",game_dir=" + describeFile(payload.gameDir);
 	}
 
-	private String describeCompatPack(CompatPackManager.CompatPack pack) {
-		if (pack == null) {
-			return "null";
-		}
-		return "id=" + safe(pack.packId)
-			+ ",target_id=" + safe(pack.targetId)
-			+ ",kind=" + safe(pack.packKind)
-			+ ",match_mode=" + safe(pack.matchMode)
-			+ ",version=" + safe(pack.compatVersion)
-			+ ",channel=" + safe(pack.channel)
-			+ ",target=" + safe(pack.targetLabel())
-			+ ",ready=" + pack.ready
-			+ ",dir=" + describeFile(pack.dir)
-			+ ",dll=" + describeFile(pack.dllFile)
-			+ ",overlay=" + describeFile(pack.overlayPckFile);
-	}
-
-	private void logPublishDirectorySnapshot(File publishDir, String phase) {
-		try {
-			String[] importantNames = {
-				"STS2Mobile.dll",
-				"0Harmony.dll",
-				"MonoMod.Core.dll",
-				"MonoMod.Utils.dll",
-				"MonoMod.Iced.dll",
-				"GodotSharp.dll",
-				"sts2.dll",
-				"sts2.deps.json",
-				"sts2.runtimeconfig.json"
-			};
-			StringBuilder builder = new StringBuilder("DIAG publish_snapshot phase=").append(phase).append(" dir=").append(describeFile(publishDir));
-			for (String name : importantNames) {
-				builder.append("; ").append(name).append("=").append(describeFile(new File(publishDir, name)));
-			}
-			builder.append("; entries=").append(listDirectorySample(publishDir, 30));
-			Log.i(TAG, builder.toString());
-		} catch (Exception exception) {
-			Log.w(TAG, "DIAG publish_snapshot failed phase=" + phase, exception);
-		}
-	}
-
-	private String listDirectorySample(File dir, int limit) {
-		if (dir == null) {
-			return "null";
-		}
-		File[] files = dir.listFiles();
-		if (files == null) {
-			return "list_null";
-		}
-		List<String> names = new ArrayList<>();
-		for (File file : files) {
-			String suffix = file.isDirectory() ? "/" : "(" + file.length() + ")";
-			names.add(file.getName() + suffix);
-		}
-		names.sort(String.CASE_INSENSITIVE_ORDER);
-		if (names.size() > limit) {
-			return names.subList(0, limit).toString() + " ... total=" + names.size();
-		}
-		return names.toString();
-	}
-
 	private String describeFile(File file) {
+		if (!logDiagnostics) return String.valueOf(file);
 		if (file == null) {
 			return "null";
 		}
-		return file.getAbsolutePath()
-			+ "{exists=" + file.exists()
-			+ ",file=" + file.isFile()
-			+ ",dir=" + file.isDirectory()
-			+ ",bytes=" + (file.isFile() ? file.length() : -1L)
-			+ ",mtime=" + (file.exists() ? file.lastModified() : -1L)
-			+ "}";
+		if (!file.exists()) return file + "{missing}";
+		return file + "{bytes=" + (file.isFile() ? file.length() : -1L) + ",mtime=" + file.lastModified() + "}";
 	}
 
-	private void logSelectedCompatPackForLaunch() {
+	private void logSelectedCompatPackForLaunch(boolean enabled, CompatPackManager.CompatPack pack) {
 		try {
-			CompatPackManager manager = new CompatPackManager(context);
-			if (!manager.isCompatPackEnabled()) {
+			if (!enabled) {
 				Log.i(TAG, "Android compatibility pack disabled for this launch.");
 				return;
 			}
-			CompatPackManager.CompatPack pack = manager.getSelectedPack();
 			if (pack == null || !pack.ready) {
 				Log.w(TAG, "No ready Android compatibility pack is selected for this launch.");
 				return;
@@ -531,8 +459,8 @@ public final class GameLaunchPreparationManager {
 			return;
 		}
 		CompatPackManager manager = new CompatPackManager(context, assets);
-		CompatPackManager.CompatPack selected = manager.requireSelectedPackReady();
 		boolean enabled = manager.isCompatPackEnabled();
+		CompatPackManager.CompatPack selected = enabled ? manager.requireSelectedPackReady(launchProfiles.getSelectedProfile()) : null;
 		File destDir = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
 		File srcDir = findAssembliesDir();
 		Log.i(TAG, "DIAG assembly_dirs src=" + describeFile(srcDir) + " dest=" + describeFile(destDir));
@@ -568,6 +496,7 @@ public final class GameLaunchPreparationManager {
 					BionicSteamMode.requireCompatible(context, manager, selected, payload != null && payload.ready ? payload.manifest : null);
 				}
 			}
+			if (logDiagnostics) logSelectedCompatPackForLaunch(enabled, selected);
 			stageSelectedCompatOverlay(manager, enabled, selected == null ? null : selected.overlayPckFile);
 			reportProgress(45);
 			copyBclAssembliesIfNeeded(destDir, bcl, coreClr, dual, overrides, packed, preferences, manager, enabled, selected == null ? null : selected.dllFile);
@@ -589,7 +518,6 @@ public final class GameLaunchPreparationManager {
 			preferences.edit().putString(KEY_ASSEMBLY_SETUP_PAYLOAD_STAMP, payloadStamp).apply();
 			Log.i(TAG, "DIAG payload_stamp stored=" + payloadStamp);
 		}
-		logPublishDirectorySnapshot(destDir, "after_copy_game_assemblies");
 		Log.i(TAG, "DIAG prepareAssembliesAndOverlay end");
 	}
 
@@ -967,6 +895,7 @@ public final class GameLaunchPreparationManager {
 	}
 
 	private void logPreparedFile(String label, String sourceKind, File source, File dest) {
+		if (!logDiagnostics) return;
 		try {
 			StringBuilder builder = new StringBuilder();
 			builder.append("Prepared ").append(label)
@@ -1055,7 +984,7 @@ public final class GameLaunchPreparationManager {
 			copiedOrChecked++;
 			reportProgress(GAME_FILES_START + (VERIFY_START - GAME_FILES_START) * copiedOrChecked / sourceNames.size());
 		}
-		Log.i(TAG, "DIAG copyGameAssemblies end source_candidates=" + sourceNames.size() + " copied_or_checked=" + copiedOrChecked + " sts2_dll=" + describeFile(new File(destDir, "sts2.dll")) + " deps=" + describeFile(new File(destDir, "sts2.deps.json")) + " runtimeconfig=" + describeFile(new File(destDir, "sts2.runtimeconfig.json")));
+		Log.i(TAG, "DIAG copyGameAssemblies end source_candidates=" + sourceNames.size() + " copied_or_checked=" + copiedOrChecked);
 		return true;
 	}
 

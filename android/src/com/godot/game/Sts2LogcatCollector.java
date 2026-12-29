@@ -71,39 +71,27 @@ public final class Sts2LogcatCollector {
 		if (context == null) {
 			return;
 		}
-		start(context, false, false, false);
+		start(context, false, ExtraSettingsRepository.normalizeLogLevel(
+			ExtraSettingsPreferences.getLogLevel(context, ExtraSettingsRepository.LOG_LEVEL_INFO)));
 	}
 
-	public static void startForSelectedProfile(Context context) {
-		if (context == null) {
-			return;
-		}
-		start(context, false, true, false);
+	// The launch worker owns rotation and process startup. Never take LOCK from GodotApp.
+	static void startNewLaunch(Context context, String logLevel) {
+		start(context, true, logLevel);
 	}
 
-	public static void startNewLaunchForSelectedProfile(Context context) {
-		if (context == null) {
-			return;
-		}
-		start(context, true, true, true);
-	}
-
-	private static void start(Context context, boolean archivePreviousLog, boolean useLaunchLogLevel, boolean forceRestart) {
-		if (context == null) {
-			return;
-		}
+	private static void start(Context context, boolean archivePreviousLog, String logLevel) {
 		Context appContext = context.getApplicationContext() == null ? context : context.getApplicationContext();
 		if (!isMainProcess(appContext)) {
 			return;
 		}
 		File targetLogsDir = getGlobalLogsDir(appContext);
-		String logLevel = resolveLogLevel(appContext, useLaunchLogLevel);
 		synchronized (LOCK) {
 			if (ExtraSettingsRepository.LOG_LEVEL_OFF.equals(logLevel)) {
 				stopLocked();
 				return;
 			}
-			if (!forceRestart && isCollectorAliveLocked() && isSameDirectory(activeLogsDir, targetLogsDir) && logLevel.equals(activeLogLevel)) {
+			if (!archivePreviousLog && isCollectorAliveLocked() && isSameDirectory(activeLogsDir, targetLogsDir) && logLevel.equals(activeLogLevel)) {
 				return;
 			}
 			stopLocked();
@@ -465,16 +453,6 @@ public final class Sts2LogcatCollector {
 		} catch (IOException exception) {
 			return left.getAbsolutePath().equals(right.getAbsolutePath());
 		}
-	}
-
-	private static String resolveLogLevel(Context context, boolean useLaunchSettings) {
-		if (useLaunchSettings) {
-			try {
-				return new ExtraSettingsRepository(context).getLogLevelForLaunch();
-			} catch (Exception ignored) {
-			}
-		}
-		return ExtraSettingsRepository.normalizeLogLevel(ExtraSettingsPreferences.getLogLevel(context, ExtraSettingsRepository.LOG_LEVEL_INFO));
 	}
 
 	private static int minPriorityRank(String logLevel) {

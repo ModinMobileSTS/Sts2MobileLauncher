@@ -30,9 +30,11 @@
 
 使用自编引擎的 Android 版会在 PowerVR 设备上自动跳过有问题的 OpenGL ES 粒子程序缓存，避免第二次启动或再次进入战斗时读取旧程序导致闪退。粒子效果保留，无需清数据或手动关缓存。
 
-使用自编引擎的 Android 版已回移 [Godot 的并发释放修复](https://github.com/godotengine/godot/pull/118678)，解决异步读取音频时关闭文件可能引发的闪退。需要更新 APK，单独更新兼容包不生效，无需调整音频设置。
+使用自编引擎的 Android 版除 [Godot 并发释放修复](https://github.com/godotengine/godot/pull/118678) 外，也处理了托管资源交接、[资源包无法打开](https://github.com/godotengine/godot/pull/113150)、恢复游戏窗口和启动时手柄重连的问题。[新版播放桥](doc/build/building-and-packaging.md#fmod-16k) 处理音频读取中断和[音频库缺失](https://github.com/utopia-rise/fmod-gdextension/commit/a3ca50585d8ce44752adb4f05ef9b53de9ed3fde)。这些修复需要更新 APK，单独更新兼容包不生效，无需调整音频设置。
 
 配合新版兼容包，CoreCLR 和自编 Mono 的「战斗代码预热」都会优先准备首回合、当前牌组和新入手的牌，分别学习实战中漏掉的方法，供下次启动使用。启动及单人战斗黑屏可能略长，换取更少的首次出牌停顿；不模拟出牌。见[预热范围和等待上限](doc/runtime/compat-pack-loading-flow.md#performance-preloading)。
+
+若系统资源不足，无法启动全部预热线程，游戏会改用一个线程或停止本次预热，未预热的代码仍会按需编译。这不能排除游戏期间因其他原因耗尽内存的可能。
 
 「底层优化」也会利用奖励列表和转场提前准备卡面，单人卡组选牌按帧准备，保留原版确认、取消与重抽。仅在匹配的游戏版本和卡牌界面启用。
 

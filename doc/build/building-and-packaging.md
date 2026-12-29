@@ -396,7 +396,7 @@ Android ARM64 的 FMOD 2.03.06 三件套和原始插件 AAR 来自 Utopia-rise `
 <a id="fmod-16k"></a>
 #### 4.4.1 Android ARM64 16 KiB 构建
 
-新版播放桥在锁定版本的 Godot 扩展上应用 `fmod-audible.patch`，使用 `fmod-profile.json` 裁剪编译依赖。`dual` 构建优先选择已准备好的整套播放桥；显式指定目录始终优先。未准备时仍支持上游输入。
+新版播放桥在锁定版本的 Godot 扩展上依次应用 `fmod-audible.patch` 和 `fmod-io.patch`，使用 `fmod-profile.json` 裁剪编译依赖。曾准备旧版播放桥的工作区也须重跑下面的构建命令，才会包含异步取消、停机及文件打开失败修复。两个 FMOD 引擎库不变。
 
 Steam 本体和创意工坊的 `libworkshop_zstd.so` 静态链接 Prefab 1.5.2，不再打包 `libzstd.so`。**只改 zstd 不能消除系统兼容性告警**。默认保留上游 4 KiB 桥并提示；要构建 16 KiB 版本，先按 §4.4 准备原始输入，再单独重编一次桥。不改原始文件、引擎库、Java AAR 或游戏 Bank。
 
@@ -411,13 +411,13 @@ git clone --single-branch -b 2.03-UE5.5 --no-checkout \
 tools/android/native/build-fmod.sh .agent/reference-repos/fmod-gdextension-6.1.0 .agent/reference-repos/fmod-ue-203
 ```
 
-完成后 `dual` 构建自动选用 `local-inputs/fmod-16k/playback/arm64`（未配置覆盖目录时）。也可在 `.env` 或打包命令指定 `STS2_FMOD_ANDROID_LIBS_DIR=local-inputs/fmod-16k/playback/arm64`，或在 `local.properties` 设置 `runtime.fmod_android_libs_dir`。不修改 `STS2_FMOD_PLUGIN_AAR`。若需回滚，显式指向原来的 `local-inputs/fmod-16k/arm64` 或 AAR 旁的 `arm64/` 后完整打包。三种桥均由 `verify-libs.py` 核对输入和打包后摘要，不能传入自定义摘要。准备目录残缺时报错，不回落到其他桥。
+完成后 `dual` 优先选择 `local-inputs/fmod-16k/playback-io/arm64`。未准备新版时沿用已准备的 `playback/arm64`，否则使用 AAR 旁的 `arm64/`。显式 `STS2_FMOD_ANDROID_LIBS_DIR` 或 `runtime.fmod_android_libs_dir` 优先，不修改 `STS2_FMOD_PLUGIN_AAR`。旧输入不覆盖；如需回滚，显式选择旧目录后重新打包。所有版本均由 `verify-libs.py` 核对输入和 APK 内摘要，不能传入自定义摘要。准备目录残缺时报错，不回落到其他桥。
 
 ```bash
 tools/package/build_importer_apk.sh
 # 严格验收：指定新版播放桥，打包输入与 APK 内版本必须匹配。直装版替换最后一个路径。
 source tools/android/env-from-s2.sh
-python3 tools/android/native/verify-libs.py local-inputs/fmod-16k/playback/arm64 --apk dist/sts2-re-importer.apk
+python3 tools/android/native/verify-libs.py local-inputs/fmod-16k/playback-io/arm64 --apk dist/sts2-re-importer.apk
 ```
 
 导入版与直装版在覆盖稳定 APK 之前，检查 ARM64 各 `.so` 的 LOAD 对齐、RELRO 尾页、FMOD release 依赖和入口、JNI 入口、残留 zstd 共享库及依赖，并用 Build Tools 35 的 `zipalign -c -P 16 4` 检查 ZIP 布局。打包脚本仅为明确匹配上游原版的桥保留 4 KiB 例外。产物检查不等于设备兼容性：发布前在 4 KiB、16 KiB 设备分别验证冷启动、音频播放及后台恢复、Steam 本体和创意工坊 VZstd 下载。

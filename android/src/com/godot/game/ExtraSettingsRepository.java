@@ -346,14 +346,6 @@ public final class ExtraSettingsRepository {
 		return changed;
 	}
 
-	public boolean isInGameOverlayEnabled() {
-		try {
-			return loadSettingsJson().optBoolean(KEY_IN_GAME_OVERLAY_ENABLED, false);
-		} catch (Exception exception) {
-			return false;
-		}
-	}
-
 	/** Built-in full PC keyboard switch; off keeps the original system IME path. */
 	public boolean isBuiltinFullKeyboardEnabled() {
 		try {
@@ -495,14 +487,6 @@ public final class ExtraSettingsRepository {
 		return ExtraSettingsPreferences.getPerformanceOverlayMode(context);
 	}
 
-	public String getPerformanceOverlayModeForLaunch() {
-		try {
-			return getPerformanceOverlayMode(loadSettingsJson());
-		} catch (Exception ignored) {
-			return ExtraSettingsPreferences.getPerformanceOverlayMode(context);
-		}
-	}
-
 	public void savePerformanceOverlayMode(String value) throws Exception {
 		String mode = normalizePerformanceOverlayMode(value);
 		saveSetting(settings -> settings.put(KEY_PERFORMANCE_OVERLAY_MODE, mode));
@@ -547,17 +531,6 @@ public final class ExtraSettingsRepository {
 			}
 		}
 		return getStoredDisplayRefreshRateMode();
-	}
-
-	public String getDisplayRefreshRateModeForLaunch() {
-		String mode = getStoredDisplayRefreshRateMode();
-		try {
-			mode = getDisplayRefreshRateMode(loadSettingsJson());
-		} catch (Exception ignored) {
-		}
-		mode = normalizeDisplayRefreshRateMode(mode);
-		ExtraSettingsPreferences.setDisplayRefreshRateMode(context, mode);
-		return mode;
 	}
 
 	public void saveDisplayRefreshRateMode(String value) throws Exception {

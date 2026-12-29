@@ -55,12 +55,11 @@ final class BuiltinKeyboardController implements BuiltinKeyboardView.Listener {
 		return ExtraSettingsRepository.isBuiltinKeyboardEnabled(activity);
 	}
 
-	/** Re-reads the setting and synchronizes the panel with it. */
-	void onResume() {
+	void onResume(GameHostSettings settings) {
 		paused = false;
 		if (activity.hasWindowFocus()) dispatcher.resume();
-		syncFloatingButton();
-		if (!isEnabled(activity)) {
+		syncFloatingButton(settings.floatingKeyboard());
+		if (!settings.builtinKeyboard()) {
 			dismissAll();
 			detach();
 			return;
@@ -91,8 +90,7 @@ final class BuiltinKeyboardController implements BuiltinKeyboardView.Listener {
 	}
 
 	void onGodotMainLoopStarted() {
-		if (!isEnabled(activity)) return;
-		ensureView();
+		// Resume owns the panel. A deferred request already has a view and is cleared on pause.
 		pumpDeferredSystemIme();
 	}
 
@@ -120,14 +118,7 @@ final class BuiltinKeyboardController implements BuiltinKeyboardView.Listener {
 		view.attachTo(activity);
 	}
 
-	private void syncFloatingButton() {
-		boolean enabled = false;
-		try {
-			enabled = new ExtraSettingsRepository(activity).loadSettingsJson()
-				.optBoolean(ExtraSettingsRepository.KEY_FLOATING_KEYBOARD_ENABLED, false);
-		} catch (Exception exception) {
-			Log.w(TAG, "Unable to read floating keyboard setting; disabling it.", exception);
-		}
+	private void syncFloatingButton(boolean enabled) {
 		if (enabled) {
 			if (floatingButton == null) {
 				floatingButton = new FloatingKeyboardOverlayView(activity, activity::showSoftKeyboardForGame);

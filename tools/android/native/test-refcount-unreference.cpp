@@ -99,6 +99,8 @@ bool binding_veto() {
 }
 } // namespace
 
+void check_runtime_lifetimes();
+
 int main() {
 	if (!overlapping_releases()) {
 		std::fprintf(stderr, "Last release did not wait for the other thread's callbacks\n");
@@ -113,4 +115,5 @@ int main() {
 		return 1;
 	}
 	std::puts("PASS: overlapping unreference callbacks, binding veto and 4096 paired releases");
+	check_runtime_lifetimes();
 }

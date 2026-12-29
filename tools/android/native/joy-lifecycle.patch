@@ -1,0 +1,128 @@
+--- a/platform/android/java_godot_lib_jni.cpp
++++ b/platform/android/java_godot_lib_jni.cpp
+@@ -72,2 +72,4 @@
+ #include <android/native_window_jni.h>
++#include <map>
++#include <mutex>
+ #include <unistd.h>
+@@ -116,2 +118,58 @@
+ 
++// InputDeviceListener can run before setup2 creates Input. Android reuses the
++// lowest free Godot ID, so remember only currently attached pads and own their
++// names. Never retain a local JNI reference or inspect Input during setup2.
++static std::recursive_mutex sts2_input_mutex;
++static std::map<int, String> sts2_startup_joypads;
++static bool sts2_input_on_render_thread = false;
++
++template <typename ReadName, typename Deliver>
++static void sts2_joy_changed(int p_device, bool p_connected, ReadName p_read_name, Deliver p_deliver) {
++	std::lock_guard lock(sts2_input_mutex);
++	const int phase = step.get();
++	if (phase < STEP_SETUP) {
++		return;
++	}
++	if (phase == STEP_SETUP) {
++		if (p_connected) {
++			sts2_startup_joypads.insert_or_assign(p_device, p_read_name());
++		} else {
++			sts2_startup_joypads.erase(p_device);
++		}
++		return;
++	}
++	// Forward every live transition: disconnect clears held buttons and axes.
++	p_deliver(p_device, p_connected, p_connected ? p_read_name() : String());
++}
++
++template <typename Deliver>
++static void sts2_input_ready(bool p_on_render_thread, Deliver p_deliver) {
++	// setup2 and teardown run on the render thread. Publish the handler and
++	// step under the same lock as replay, so a UI removal cannot overtake it.
++	std::lock_guard lock(sts2_input_mutex);
++	for (const auto &pad : sts2_startup_joypads) {
++		p_deliver(pad.first, true, pad.second);
++	}
++	sts2_startup_joypads.clear();
++	// The game template sets agile flushing once in setup2. Publish this
++	// immutable decision with step so the UI query never waits on the engine.
++	sts2_input_on_render_thread = p_on_render_thread;
++	step.increment();
++}
++
++static bool sts2_dispatch_input_to_render_thread() {
++	return step.get() > STEP_SETUP && sts2_input_on_render_thread;
++}
++
++static void sts2_input_barrier() {
++	// With admission closed, wait for JNI calls already using Input or the
++	// Android handler. Never hold this lock across engine or Java teardown.
++	std::lock_guard lock(sts2_input_mutex);
++	sts2_startup_joypads.clear();
++}
++
++static void sts2_deliver_joy(int p_device, bool p_connected, const String &p_name) {
++	Input::get_singleton()->joy_connection_changed(p_device, p_connected, p_name);
++}
++
+ static void _terminate(JNIEnv *env, bool p_restart = false) {
+@@ -122,2 +180,3 @@
+ 	step.set(STEP_TERMINATED); // Ensure no further steps are attempted and no further events are sent
++	sts2_input_barrier();
+ 	Sts2SwapWork::cancel();
+@@ -320,2 +379,3 @@
+ 			step.set(STEP_TERMINATED);
++			sts2_input_barrier();
+ 			godot_java->force_quit(env);
+@@ -325,3 +385,3 @@
+ 		setup2.finish();
+-		step.increment();
++		sts2_input_ready(!Input::get_singleton()->is_agile_input_event_flushing(), sts2_deliver_joy);
+ 		return true;
+@@ -377,2 +437,3 @@
+ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_dispatchMouseEvent(JNIEnv *env, jclass clazz, jint p_event_type, jint p_button_mask, jfloat p_x, jfloat p_y, jfloat p_delta_x, jfloat p_delta_y, jboolean p_double_click, jboolean p_source_mouse_relative, jfloat p_pressure, jfloat p_tilt_x, jfloat p_tilt_y) {
++	std::lock_guard lock(sts2_input_mutex);
+ 	if (step.get() <= STEP_SETUP) {
+@@ -386,2 +447,3 @@
+ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_dispatchTouchEvent(JNIEnv *env, jclass clazz, jint ev, jint pointer, jint pointer_count, jfloatArray position, jboolean p_double_tap) {
++	std::lock_guard lock(sts2_input_mutex);
+ 	if (step.get() <= STEP_SETUP) {
+@@ -407,2 +469,3 @@
+ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_magnify(JNIEnv *env, jclass clazz, jfloat p_x, jfloat p_y, jfloat p_factor) {
++	std::lock_guard lock(sts2_input_mutex);
+ 	if (step.get() <= STEP_SETUP) {
+@@ -415,2 +478,3 @@
+ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_pan(JNIEnv *env, jclass clazz, jfloat p_x, jfloat p_y, jfloat p_delta_x, jfloat p_delta_y) {
++	std::lock_guard lock(sts2_input_mutex);
+ 	if (step.get() <= STEP_SETUP) {
+@@ -423,2 +487,3 @@
+ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_joybutton(JNIEnv *env, jclass clazz, jint p_device, jint p_button, jboolean p_pressed) {
++	std::lock_guard lock(sts2_input_mutex);
+ 	if (step.get() <= STEP_SETUP) {
+@@ -438,2 +503,3 @@
+ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_joyaxis(JNIEnv *env, jclass clazz, jint p_device, jint p_axis, jfloat p_value) {
++	std::lock_guard lock(sts2_input_mutex);
+ 	if (step.get() <= STEP_SETUP) {
+@@ -453,2 +519,3 @@
+ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_joyhat(JNIEnv *env, jclass clazz, jint p_device, jint p_hat_x, jint p_hat_y) {
++	std::lock_guard lock(sts2_input_mutex);
+ 	if (step.get() <= STEP_SETUP) {
+@@ -482,6 +549,3 @@
+ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_joyconnectionchanged(JNIEnv *env, jclass clazz, jint p_device, jboolean p_connected, jstring p_name) {
+-	if (os_android) {
+-		String name = jstring_to_string(p_name, env);
+-		Input::get_singleton()->joy_connection_changed(p_device, p_connected, name);
+-	}
++	sts2_joy_changed(p_device, p_connected, [=] { return jstring_to_string(p_name, env); }, sts2_deliver_joy);
+ }
+@@ -490,2 +554,3 @@
+ JNIEXPORT void JNICALL Java_org_godotengine_godot_GodotLib_key(JNIEnv *env, jclass clazz, jint p_physical_keycode, jint p_unicode, jint p_key_label, jboolean p_pressed, jboolean p_echo) {
++	std::lock_guard lock(sts2_input_mutex);
+ 	if (step.get() <= STEP_SETUP) {
+@@ -671,7 +736,3 @@
+ JNIEXPORT jboolean JNICALL Java_org_godotengine_godot_GodotLib_shouldDispatchInputToRenderThread(JNIEnv *env, jclass clazz) {
+-	Input *input = Input::get_singleton();
+-	if (input) {
+-		return !input->is_agile_input_event_flushing();
+-	}
+-	return false;
++	return sts2_dispatch_input_to_render_thread();
+ }

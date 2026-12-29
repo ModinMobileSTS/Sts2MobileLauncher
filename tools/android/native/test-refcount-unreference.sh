@@ -12,8 +12,10 @@ trap 'rm -rf "$tmp"' EXIT
 cd "$godot"
 shopt -s globstar
 "$cxx" -std=c++17 -O2 -fno-exceptions -ffunction-sections -fdata-sections -static-libstdc++ \
-    -DANDROID_ENABLED -DUNIX_ENABLED -DTHREADS_ENABLED -I. -Iplatform/android \
-    "$here/test-refcount-unreference.cpp" -o "$tmp/test" -Wl,--gc-sections -Wl,--icf=safe -s \
+    -DANDROID_ENABLED -DUNIX_ENABLED -DTHREADS_ENABLED -DGLES3_ENABLED -DRD_ENABLED -DVULKAN_ENABLED \
+    -I. -Iplatform/android -Ithirdparty/vulkan/include \
+    "$here/test-refcount-unreference.cpp" "$here/test-runtime-lifetime.cpp" \
+    -o "$tmp/test" -Wl,--gc-sections -Wl,--icf=safe -s \
     bin/obj/platform/android/**/*.os bin/obj/thirdparty/misc/ifaddrs-android.os \
     bin/obj/**/*.android.template_release.arm64.a thirdparty/swappy-frame-pacing/arm64-v8a/libswappy_static.a \
     -lOpenSLES -lEGL -landroid -llog -lz -ldl -lGLESv3 -lcamera2ndk -lmediandk

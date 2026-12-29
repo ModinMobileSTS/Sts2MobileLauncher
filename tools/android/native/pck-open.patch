@@ -1,0 +1,103 @@
+--- a/core/io/file_access_pack.cpp
++++ b/core/io/file_access_pack.cpp
+@@ -431,7 +431,11 @@
+ }
+ 
+ Ref<FileAccess> PackedSourcePCK::get_file(const String &p_path, PackedData::PackedFile *p_file) {
+-	return memnew(FileAccessPack(p_path, *p_file));
++	Ref<FileAccess> file = memnew(FileAccessPack(p_path, *p_file));
++	if (!file->is_open()) {
++		return Ref<FileAccess>();
++	}
++	return file;
+ }
+ 
+ //////////////////////////////////////////////////////////////////
+@@ -524,20 +528,19 @@
+ 		return 0;
+ 	}
+ 
+-	int64_t to_read = p_length;
+-	if (to_read + pos > pf.size) {
+-		eof = true;
+-		to_read = (int64_t)pf.size - (int64_t)pos;
++	// Never claim bytes from a truncated backing file or cross this entry.
++	const uint64_t length = MIN(p_length, pf.size - pos);
++	uint64_t read = 0;
++	while (read < length) {
++		const uint64_t count = f->get_buffer(p_dst + read, length - read);
++		if (count == 0 || count > length - read) {
++			break;
++		}
++		read += count;
+ 	}
+-
+-	pos += to_read;
+-
+-	if (to_read <= 0) {
+-		return 0;
+-	}
+-	f->get_buffer(p_dst, to_read);
+-
+-	return to_read;
++	pos += read;
++	eof = read != p_length;
++	return read;
+ }
+ 
+ #ifdef ANDROID_ENABLED
+@@ -558,8 +561,7 @@
+ 	if (!source) {
+ 		return ERR_UNAVAILABLE;
+ 	}
+-	// FileAccessPack::get_buffer reports the requested length even on a
+-	// physical short read. Check prior reads and consume the actual JNI count.
++	// Check the physical cursor before consuming the reserved block.
+ 	if (source->get_position() != entry->off + entry->pos ||
+ 			!Sts2Pck::read_exact(entry->pos, p_dst, p_length, [source](uint8_t *dst, uint32_t bytes) {
+ 				return source->get_buffer(dst, bytes);
+@@ -603,18 +605,16 @@
+ 
+ FileAccessPack::FileAccessPack(const String &p_path, const PackedData::PackedFile &p_file) {
+ 	pf = p_file;
+-	if (pf.bundle) {
+-		String simplified_path = p_path.simplify_path();
+-		f = FileAccess::open(simplified_path, FileAccess::READ | FileAccess::SKIP_PACK);
+-		off = 0; // For the sparse pack offset is always zero.
+-	} else {
+-		f = FileAccess::open(pf.pack, FileAccess::READ);
+-		f->seek(pf.offset);
+-		off = pf.offset;
++	pos = 0;
++	eof = false;
++	off = pf.bundle ? 0 : pf.offset;
++	// Publish f only after the backing stream and any encrypted view are ready.
++	Ref<FileAccess> source = pf.bundle ? FileAccess::open(p_path.simplify_path(), FileAccess::READ | FileAccess::SKIP_PACK) : FileAccess::open(pf.pack, FileAccess::READ);
++	ERR_FAIL_COND_MSG(source.is_null(), vformat("Can't open '%s' from pack '%s'.", p_path, pf.pack));
++	if (!pf.bundle) {
++		source->seek(off);
+ 	}
+ 
+-	ERR_FAIL_COND_MSG(f.is_null(), vformat("Can't open pack-referenced file '%s'.", String(pf.pack)));
+-
+ 	if (pf.encrypted) {
+ 		Ref<FileAccessEncrypted> fae;
+ 		fae.instantiate();
+@@ -626,13 +626,13 @@
+ 			key.write[i] = script_encryption_key[i];
+ 		}
+ 
+-		Error err = fae->open_and_parse(f, key, FileAccessEncrypted::MODE_READ, false);
+-		ERR_FAIL_COND_MSG(err, vformat("Can't open encrypted pack-referenced file '%s'.", String(pf.pack)));
++		Error err = fae->open_and_parse(source, key, FileAccessEncrypted::MODE_READ, false);
++		ERR_FAIL_COND_MSG(err, vformat("Can't open encrypted file '%s' from pack '%s'.", p_path, pf.pack));
+ 		f = fae;
+ 		off = 0;
++	} else {
++		f = std::move(source);
+ 	}
+-	pos = 0;
+-	eof = false;
+ }
+ 
+ //////////////////////////////////////////////////////////////////////////////////

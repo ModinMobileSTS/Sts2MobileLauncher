@@ -32,6 +32,7 @@ patches+=(opensl-idle.patch occlusion-budget.patch shader-variants-cpu.patch pck
           canvas-dispatch.patch tween-tail.patch gles-multitex-batch.patch power-shader-warmup.patch line-reuse.patch
           cpu-particle-display.patch richtext-idle.patch spine-slot-state.patch gles-multitex-runs.patch canvas-z-buckets.patch)
 patches+=(refcount-unreference.patch pck-directory.patch startup-timing.patch)
+patches+=(setup2-failure.patch pck-open.patch managed-binding.patch window-lifecycle.patch joy-lifecycle.patch)
 bash "$here/apply-series.sh" "${patches[@]/#/$here/}"
 archive="$root/godot-swappy.zip"
 if [[ ! -f $archive ]]; then

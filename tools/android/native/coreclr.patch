@@ -479,22 +479,3 @@ index 150f08e..f897282 100644
  
  	finalizing_scripts_domain = false;
  	runtime_initialized = false;
-diff --git a/platform/android/java_godot_lib_jni.cpp b/platform/android/java_godot_lib_jni.cpp
-index 5057f47..f0c2938 100644
---- a/platform/android/java_godot_lib_jni.cpp
-+++ b/platform/android/java_godot_lib_jni.cpp
-@@ -305,7 +305,13 @@ JNIEXPORT jboolean JNICALL Java_org_godotengine_godot_GodotLib_step(JNIEnv *env,
- 	if (step.get() == STEP_SETUP) {
- 		// Since Godot is initialized on the UI thread, main_thread_id was set to that thread's id,
- 		// but for Godot purposes, the main thread is the one running the game loop
--		Main::setup2(false); // The logo is shown in the next frame otherwise we run into rendering issues
-+		if (Main::setup2(false) != OK) {
-+			// Partial setup has no main loop to end. Block further frames and
-+			// let the Android host terminate this instance on the UI thread.
-+			step.set(STEP_TERMINATED);
-+			godot_java->force_quit(env);
-+			return false;
-+		}
- 		input_handler = new AndroidInputHandler();
- 		step.increment();
- 		return true;

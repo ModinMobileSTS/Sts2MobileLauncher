@@ -146,6 +146,7 @@ def stage(out, mode):
                     'power-shader-warmup.patch', 'line-reuse.patch', 'cpu-particle-display.patch', 'richtext-idle.patch',
                     'spine-slot-state.patch', 'gles-multitex-runs.patch', 'canvas-z-buckets.patch'])
     patches.extend(['refcount-unreference.patch', 'pck-directory.patch', 'startup-timing.patch'])
+    patches.extend(['setup2-failure.patch', 'pck-open.patch', 'managed-binding.patch', 'window-lifecycle.patch', 'joy-lifecycle.patch'])
     check_build(engine, {ENGINE}, [*patches, 'apply-series.sh', 'build-godot.sh', 'PatchGodotSwap.java'])
     root = out.parent
     notices = {
