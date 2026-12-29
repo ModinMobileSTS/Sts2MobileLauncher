@@ -20,6 +20,7 @@ public class Sts2Application extends Application {
 		AndroidRuntimeEnvironment.configure(this, "Sts2Application");
 		ExtraSettingsPreferences.migrateLegacySteamApproval(this);
 		Sts2LogcatCollector.start(this);
+		ExitReports.start(this);
 
 		CaocConfig.Builder.create()
 			.backgroundMode(CaocConfig.BACKGROUND_MODE_SHOW_CUSTOM)

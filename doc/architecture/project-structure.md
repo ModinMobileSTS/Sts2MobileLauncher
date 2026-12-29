@@ -50,6 +50,7 @@ s2_re/
 - `FileBrowserActivity` / `LogViewerActivity` / `LogFileViewerActivity`：启动器工具页使用独立 `Theme.Sts2Tools`，统一顶栏、Bottom Sheet、对话框和列表点击的深色 Material 3 样式；选择模式标题为白色。文件页固定在应用私有 `files` 根目录内，用面包屑、剪贴板横幅、名称/时间/大小排序、底部新增/导入抽屉和选择模式底栏承载复制、导入、导出、重命名、删除与文本编辑；关闭选择模式立即取消底栏动画并移除底栏。日志列表多选仅提供分享和导出，右下角“一键打包最新”独立选择修改时间最新的 live `godot.log` 和 `sts2.log`，不打包归档。详情页保留行号、等级筛选、菜单搜索和跳尾；未选择时底栏为复制全部、分享、导出、所在位置，选择时改为复制、分享片段和上下各扩展 20 行。换行约束实际内容宽度，关闭后允许横向滚动；双指连续调整字号为 10–30sp，并保留阅读锚点、筛选、搜索和行范围。创意工坊页面不随工具页改造变更。
 - 日志列表先在后台检查内、外部存储的全局和各启动配置的运行日志，再无排序迭代遍历其他目录中的 `.log`，以及 `logs/` / `sentry/reports/` 内的无扩展名文件。首批结果立即发布，后续 UI 最多每 150ms 合并刷新一次。未发现条目时居中显示加载动画和扫描文字，发现任意条目后改为顶栏下方的 4dp 进度条；即使筛选没有可见结果也保持进度条，扫描完成或失败时隐藏。页面销毁时取消扫描和待投递批次。
 - 扫描中即可搜索、筛选、打开或长按选择已发现的日志。“一键打包最新”在找到任一运行日志后即可使用，按点击时已发现的每类最新文件打包，不受筛选影响。点“全选”会继续选中新发现且符合当前筛选的日志；手动调整勾选后不再自动追加，修改筛选或退出多选则清空选择。分享和导出以点击时的选择为准。
+- Android 11+ 重启启动器后可在“崩溃报告”查看应用异常退出、信号、低内存或无响应记录。Android 12+ 可附系统保留的原生栈，取不到时仍显示退出原因；非零退出、信号和低内存不等同于代码崩溃。“一键打包最新”还附上本次游戏启动后最近 24 小时内最新的退出报告；已重新进游戏时请从列表单独选择旧报告。仅保留本机可读摘要，不转存原始内存、文件描述符或系统日志缓冲，关闭日志可停用收集。
 - `TextEditorActivity`：从文件浏览器点开不超过 4 MiB 的 UTF-8 文本。基于 [Sora Editor](https://github.com/Rosemoe/sora-editor/tree/0.23.7) 核心，按扩展名高亮 JSON/`.save`、YAML、INI 类配置、XML/HTML 与常用代码；未知格式按纯文本打开。点文件名查看详情，点语法名称切换模式，点行列号跳行。“更多”提供自动换行和只读模式。特别长或符号密集的行只高亮前段，超长行文件默认不换行，不截断正文。底部符号栏可横向滚动；查找替换在文件内进行，不发送文件内容。保存保留 UTF-8 BOM 与既有换行符；保存期间的新修改仍标为未保存。交给其他应用编辑前须先保存，返回后重新读取。二进制、无效 UTF-8 或超大文件不可在内置编辑器中改写。
 - `llm/`：通用 OpenAI-compatible Chat Completions 连接、加密配置、可取消 HTTP 与内存多轮工具会话，不依赖日志页面或 Steam 账号。
 - `loganalysis/`：独立 `LogAnalysisActivity` 与只读 `LogTools`，日志列表、详情都可打开。文件发现复用列表的 `LogFileScanner`，不使用打包分享的 latest-only 规则。
@@ -166,6 +167,7 @@ android/steam-content/                        # SteamPipe depot manifest/chunk �
 <files>/.godot/mono/publish/arm64/          # Mono publish 目录
 <files>/port_compat.pck                    # 启动前 staging 的 overlay
 <files>/logs/                              # legacy/global 日志 fallback 与统一应用内 logcat：sts2.log
+<files>/exit-reports/                      # 最近 7 天最多 5 份 Android 异常退出摘要（如有）
 ```
 
 Steam 认证状态另存于 Android 加密偏好 `sts2_steam_auth`，不作为普通文件协议暴露。已登录账号仍按既有策略加密保存 refresh token 和 Steam 返回的 reusable guard data；尚未完成的登录只短期加密保存 `pending_auth_transaction` handle，默认 4 分钟失效。handle 包含事务 generation、账号名、Steam client/request 路由 ID、轮询间隔、challenge/phase、创建/截止时间和可能已有的 reusable guard data，但不包含账号密码、加密密码或用户本次输入的 Guard 动态码。密码和 Guard code 只在 Activity 到 bound service 的进程内调用期间驻留内存，不得放进 service Intent、Bundle、通知、诊断文件或日志。

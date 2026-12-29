@@ -433,7 +433,7 @@
     <string name="log_level_info_option">普通（Info）</string>
     <string name="log_level_debug_option">Debug</string>
     <string name="log_level_very_debug_option">Very Debug</string>
-    <string name="log_level_info">关闭会完全禁用 godot.log 和 sts2.log。Debug 和 Very Debug 会产生大量日志，可能影响性能。所选等级会在下次启动游戏时生效。</string>
+    <string name="log_level_info">关闭后不再生成 godot.log、sts2.log 和 Android 退出报告。Debug 和 Very Debug 会产生大量日志，可能影响性能。所选等级会在下次启动游戏时生效。</string>
     <string name="view_logs">查看日志</string>
     <string name="section_files">文件</string>
     <string name="view_files">文件浏览器</string>
@@ -579,7 +579,7 @@
     <string name="log_viewer_filter_crash">崩溃报告 %1$d</string>
     <string name="log_viewer_filter_harmony">Harmony</string>
     <string name="log_viewer_filter_console">控制台</string>
-    <string name="log_viewer_crash_banner">上次启动发生崩溃：%1$s</string>
+    <string name="log_viewer_crash_banner">最近的崩溃或退出报告：%1$s</string>
     <string name="log_viewer_crash_banner_action">查看并分享</string>
     <string name="log_viewer_entry_icon">日志来源</string>
     <string name="log_viewer_action_select_all">全选</string>

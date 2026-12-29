@@ -1,5 +1,7 @@
 package com.godot.game;
 
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
 import android.app.Application;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -112,6 +114,30 @@ public class LogViewerActivityTest {
         assertEquals(newer, share(latest));
         finishScan();
         assertEquals(newer, share(latest));
+    }
+
+    @Test public void quickShareAddsOnlyTheRecentInternalExitEvenDuringScan() throws Exception {
+        advanceScan();
+        finishScan();
+        long timestamp = System.currentTimeMillis() - 1000;
+        String path = "exit-reports/exit-" + timestamp + "-1234-native.log";
+        log(activity.external, path, 80);
+        log(activity.internal, "exit-reports/exit-1700000005000-61-signal.log", 5);
+        shadowOf(activity.getSystemService(ActivityManager.class)).addApplicationExitInfo(
+                org.robolectric.shadows.ShadowActivityManager.ApplicationExitInfoBuilder.newBuilder()
+                        .setTimestamp(timestamp).setProcessName(activity.getPackageName())
+                        .setPid(1234).setReason(ApplicationExitInfo.REASON_CRASH_NATIVE).build());
+        activity.internal = new PausedRoot(activity.internal);
+        activity.external = new PausedRoot(activity.external);
+        assertTrue(toolbar.getMenu().performIdentifierAction(R.id.action_refresh_logs, 0));
+        awaitScan(activity.internal);
+        assertEquals(Set.of("internal-files/instances/a/logs/godot.log", "external-files/logs/sts2.log",
+                "internal-files/" + path), share(latest));
+        advanceScan();
+        finishScan();
+        assertEquals(Set.of("internal-files/other/godot.log", "external-files/logs/sts2.log",
+                "internal-files/" + path), share(latest));
+        assertEquals(View.VISIBLE, activity.findViewById(R.id.log_crash_banner).getVisibility());
     }
 
     @Test public void longPressKeepsTheSameFileThroughReorderingAndCompletion() throws Exception {

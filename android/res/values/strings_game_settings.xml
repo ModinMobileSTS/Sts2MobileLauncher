@@ -433,7 +433,7 @@
     <string name="log_level_info_option">Normal (Info)</string>
     <string name="log_level_debug_option">Debug</string>
     <string name="log_level_very_debug_option">Very Debug</string>
-    <string name="log_level_info">Off disables godot.log and sts2.log entirely. Debug and Very Debug output can be very large and may affect performance. The selected level is applied next time the game starts.</string>
+    <string name="log_level_info">Off disables godot.log, sts2.log and new Android exit reports. Debug and Very Debug output can be very large and may affect performance. The selected level is applied next time the game starts.</string>
     <string name="view_logs">View Logs</string>
     <string name="section_files">Files</string>
     <string name="view_files">Browse Files</string>
@@ -579,7 +579,7 @@
     <string name="log_viewer_filter_crash">Crash reports %1$d</string>
     <string name="log_viewer_filter_harmony">Harmony</string>
     <string name="log_viewer_filter_console">Console</string>
-    <string name="log_viewer_crash_banner">The last launch crashed: %1$s</string>
+    <string name="log_viewer_crash_banner">Latest crash or exit report: %1$s</string>
     <string name="log_viewer_crash_banner_action">View and share</string>
     <string name="log_viewer_entry_icon">Log source</string>
     <string name="log_viewer_action_select_all">Select all</string>

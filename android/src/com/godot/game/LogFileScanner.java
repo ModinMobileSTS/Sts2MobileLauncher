@@ -29,9 +29,15 @@ public final class LogFileScanner {
         final File directory;
         final String archiveRootName;
         final String displayRootName;
+        final String latestExit;
 
         Root(File directory, String archiveRootName, String displayRootName) {
+            this(directory, archiveRootName, displayRootName, null);
+        }
+
+        Root(File directory, String archiveRootName, String displayRootName, String latestExit) {
             this.directory = directory;
+            this.latestExit = latestExit;
             this.archiveRootName = archiveRootName;
             this.displayRootName = displayRootName;
         }
@@ -130,6 +136,9 @@ public final class LogFileScanner {
         }
 
         void collectLiveLogs(Root root, String canonicalRoot) throws InterruptedIOException {
+            if (root.latestExit != null) {
+                addFile(root, canonicalRoot, new File(root.directory, root.latestExit), root.latestExit);
+            }
             probeLiveLogs(root, canonicalRoot, "logs/");
             File instances = new File(root.directory, "instances");
             if (!new File(canonicalRoot, "instances").getPath().equals(canonicalPath(instances))) return;

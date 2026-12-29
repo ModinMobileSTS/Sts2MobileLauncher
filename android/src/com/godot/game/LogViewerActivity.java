@@ -350,8 +350,9 @@ public class LogViewerActivity extends AppCompatActivity {
         scanThread = new Thread(() -> {
             try {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
-                List<LogEntry> entries = scanLogEntries(generation);
-                List<LogEntry> latest = RuntimeLogFiles.selectLatest(entries, entry -> entry.file);
+                String report = ExitReports.latestForViewer(this);
+                List<LogEntry> entries = scanLogEntries(generation, report);
+                List<LogEntry> latest = selectLatest(entries, report);
                 runOnUiThread(() -> applyRefreshedLogs(generation, entries, latest));
             } catch (Exception exception) {
                 runOnUiThread(() -> failRefresh(generation, exception));
@@ -538,9 +539,23 @@ public class LogViewerActivity extends AppCompatActivity {
         crashBanner.setOnClickListener(v -> openLogDetail(finalCrashEntry));
 	}
 
-    private List<LogEntry> scanLogEntries(long generation) {
+    private static List<LogEntry> selectLatest(List<LogEntry> entries, String report) {
+        List<LogEntry> latest = RuntimeLogFiles.selectLatest(entries, entry -> entry.file);
+        if (report != null) {
+            String path = ROOT_INTERNAL_ARCHIVE + "/" + report;
+            for (LogEntry entry : entries) {
+                if (path.equals(entry.archivePath) && entry.file.isFile()) {
+                    latest.add(entry);
+                    break;
+                }
+            }
+        }
+        return latest;
+    }
+
+    private List<LogEntry> scanLogEntries(long generation, String report) {
         List<LogEntry> results = new ArrayList<>();
-        List<LogEntry> live = new ArrayList<>(2);
+        List<LogEntry> live = new ArrayList<>(3);
         LogFileScanner.BatchConsumer consumer = batch -> {
             int previousCount = live.size();
             List<LogEntry> converted = convertScannedEntries(batch, live);
@@ -548,7 +563,7 @@ public class LogViewerActivity extends AppCompatActivity {
             // Only compare new live files with the previous winners. The final pass rechecks all candidates.
             List<LogEntry> latest = null;
             if (live.size() != previousCount) {
-                latest = RuntimeLogFiles.selectLatest(live, entry -> entry.file);
+                latest = selectLatest(live, report);
                 live.clear();
                 live.addAll(latest);
             }
@@ -560,7 +575,7 @@ public class LogViewerActivity extends AppCompatActivity {
                 new LogFileScanner.Root(
                         getFilesDir(),
                         ROOT_INTERNAL_ARCHIVE,
-                        getString(R.string.log_viewer_root_internal)),
+                        getString(R.string.log_viewer_root_internal), report),
                 new LogFileScanner.Root(
                         externalFilesDir,
                         ROOT_EXTERNAL_ARCHIVE,
@@ -584,7 +599,7 @@ public class LogViewerActivity extends AppCompatActivity {
                     scanned.lastModified,
                     scanned.size);
             converted.add(entry);
-            if (RuntimeLogFiles.isLiveName(fileName)) live.add(entry);
+            if (RuntimeLogFiles.isLiveName(fileName) || ExitReportStore.isReport(scanned.relativePath)) live.add(entry);
         }
         return converted;
     }
@@ -608,7 +623,7 @@ public class LogViewerActivity extends AppCompatActivity {
     private String resolveSourceType(String relativePath, String fileName) {
         String normalizedPath = relativePath == null ? "" : relativePath.toLowerCase(Locale.ROOT);
         String lowerFileName = fileName == null ? "" : fileName.toLowerCase(Locale.ROOT);
-        if (normalizedPath.startsWith("sentry/reports/") || normalizedPath.contains("/sentry/reports/")) {
+        if (ExitReportStore.isReport(normalizedPath) || normalizedPath.startsWith("sentry/reports/") || normalizedPath.contains("/sentry/reports/")) {
             return SOURCE_CRASH;
         }
         if ("monomod-harmony.log".equals(lowerFileName) || lowerFileName.contains("harmony")) {

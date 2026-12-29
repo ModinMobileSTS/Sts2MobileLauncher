@@ -116,6 +116,7 @@ public final class GameLaunchPreparationManager {
 		logStepEnd("refresh_bundled_compat_packs");
 		reportProgress(28);
 		logLaunchStateSnapshot("after_bundled_compat_refresh");
+		ExitReports.preparing(context, launchProfiles, repository);
 		// Bundled-pack migration may legitimately change the selected target before staging.
 		String profile = profileBinding();
 		String steamId = selectedSteamId();
