@@ -1,15 +1,32 @@
 diff --git a/drivers/vulkan/rendering_device_driver_vulkan.h b/drivers/vulkan/rendering_device_driver_vulkan.h
 --- a/drivers/vulkan/rendering_device_driver_vulkan.h
 +++ b/drivers/vulkan/rendering_device_driver_vulkan.h
-@@ -460,7 +460,7 @@
+@@ -44,6 +44,7 @@
+ #include "thirdparty/vulkan/vk_mem_alloc.h"
+ 
+ #include "drivers/vulkan/godot_vulkan.h"
++#include "drivers/vulkan/sts2_descriptor_pool.h"
+ 
+ // Design principles:
+ // - Vulkan structs are zero-initialized and fields not requiring a non-zero value are omitted (except in cases where expresivity reasons apply).
+@@ -454,14 +455,14 @@
+ 		}
+ 	};
+ 
+-	using DescriptorSetPools = RBMap<DescriptorSetPoolKey, HashMap<VkDescriptorPool, uint32_t>>;
++	using DescriptorPools = HashMap<VkDescriptorPool, Sts2DescriptorPool>;
++	using DescriptorSetPools = RBMap<DescriptorSetPoolKey, DescriptorPools>;
+ 	DescriptorSetPools descriptor_set_pools;
+ 	uint32_t max_descriptor_sets_per_pool = 0;
  
  	HashMap<int, DescriptorSetPools> linear_descriptor_set_pools;
  	bool linear_descriptor_pools_enabled = true;
 -	VkDescriptorPool _descriptor_set_pool_find_or_create(const DescriptorSetPoolKey &p_key, DescriptorSetPools::Iterator *r_pool_sets_it, int p_linear_pool_index);
+-	void _descriptor_set_pool_unreference(DescriptorSetPools::Iterator p_pool_sets_it, VkDescriptorPool p_vk_descriptor_pool, int p_linear_pool_index);
 +	VkDescriptorPool _descriptor_set_pool_create(const DescriptorSetPoolKey &p_key, bool p_linear_pool);
- 	void _descriptor_set_pool_unreference(DescriptorSetPools::Iterator p_pool_sets_it, VkDescriptorPool p_vk_descriptor_pool, int p_linear_pool_index);
  
  	// Global flag to toggle usage of immutable sampler when creating pipeline layouts.
+ 	// It cannot change after creating the PSOs, since we need to skipping samplers when creating uniform sets.
 diff --git a/drivers/vulkan/rendering_device_driver_vulkan.cpp b/drivers/vulkan/rendering_device_driver_vulkan.cpp
 --- a/drivers/vulkan/rendering_device_driver_vulkan.cpp
 +++ b/drivers/vulkan/rendering_device_driver_vulkan.cpp
@@ -45,7 +62,7 @@ diff --git a/drivers/vulkan/rendering_device_driver_vulkan.cpp b/drivers/vulkan/
  		descriptor_set_pool_create_info.flags = 0;
  	} else {
  		descriptor_set_pool_create_info.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT; // Can't think how somebody may NOT need this flag.
-@@ -3904,18 +3890,6 @@
+@@ -3904,37 +3890,9 @@
  		ERR_FAIL_COND_V_MSG(res, VK_NULL_HANDLE, "vkCreateDescriptorPool failed with error " + itos(res) + ".");
  	}
  
@@ -64,7 +81,26 @@ diff --git a/drivers/vulkan/rendering_device_driver_vulkan.cpp b/drivers/vulkan/
  	return vk_pool;
  }
  
-@@ -3950,13 +3924,16 @@
+-void RenderingDeviceDriverVulkan::_descriptor_set_pool_unreference(DescriptorSetPools::Iterator p_pool_sets_it, VkDescriptorPool p_vk_descriptor_pool, int p_linear_pool_index) {
+-	HashMap<VkDescriptorPool, uint32_t>::Iterator pool_rcs_it = p_pool_sets_it->value.find(p_vk_descriptor_pool);
+-	pool_rcs_it->value--;
+-	if (pool_rcs_it->value == 0) {
+-		vkDestroyDescriptorPool(vk_device, p_vk_descriptor_pool, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_DESCRIPTOR_POOL));
+-		p_pool_sets_it->value.erase(p_vk_descriptor_pool);
+-		if (p_pool_sets_it->value.is_empty()) {
+-			if (linear_descriptor_pools_enabled && p_linear_pool_index >= 0) {
+-				linear_descriptor_set_pools[p_linear_pool_index].remove(p_pool_sets_it);
+-			} else {
+-				descriptor_set_pools.remove(p_pool_sets_it);
+-			}
+-		}
+-	}
+-}
+-
+ RDD::UniformSetID RenderingDeviceDriverVulkan::uniform_set_create(VectorView<BoundUniform> p_uniforms, ShaderID p_shader, uint32_t p_set_index, int p_linear_pool_index) {
+ 	if (!linear_descriptor_pools_enabled) {
+ 		p_linear_pool_index = -1;
+@@ -3950,13 +3908,16 @@
  		vk_writes[writes_amount].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
  
  		uint32_t num_descriptors = 1;
@@ -83,7 +119,7 @@ diff --git a/drivers/vulkan/rendering_device_driver_vulkan.cpp b/drivers/vulkan/
  				VkDescriptorImageInfo *vk_img_infos = ALLOCA_ARRAY(VkDescriptorImageInfo, num_descriptors);
  
  				for (uint32_t j = 0; j < num_descriptors; j++) {
-@@ -4106,34 +4083,60 @@
+@@ -4106,34 +4067,60 @@
  			}
  		}
  
@@ -129,22 +165,22 @@ diff --git a/drivers/vulkan/rendering_device_driver_vulkan.cpp b/drivers/vulkan/
 -	if (res) {
 -		_descriptor_set_pool_unreference(pool_sets_it, vk_pool, p_linear_pool_index);
 -		ERR_FAIL_V_MSG(UniformSetID(), "Cannot allocate descriptor sets, error " + itos(res) + ".");
-+	// A non-full pool can still be fragmented. Never change a pool's live
-+	// count on failure: its other sets remain valid and may later be freed.
++	// Skip a fragmented pool until its capacity changes, not just for this request.
 +	if (pool_sets_it) {
-+		for (KeyValue<VkDescriptorPool, uint32_t> &entry : pool_sets_it->value) {
-+			if (entry.value >= max_descriptor_sets_per_pool) {
++		for (auto &entry : pool_sets_it->value) {
++			if (!entry.value.can_allocate(max_descriptor_sets_per_pool)) {
 +				continue;
 +			}
 +			info.descriptorPool = entry.key;
 +			VkResult res = vkAllocateDescriptorSets(vk_device, &info, &vk_descriptor_set);
 +			if (res == VK_SUCCESS) {
 +				vk_pool = entry.key;
-+				entry.value++;
++				entry.value.live_sets++;
 +				break;
 +			}
-+			ERR_FAIL_COND_V_MSG(res != VK_ERROR_FRAGMENTED_POOL && res != VK_ERROR_OUT_OF_POOL_MEMORY,
-+					UniformSetID(), "Cannot allocate descriptor sets, error " + itos(res) + ".");
++			if (!entry.value.quarantine_if_exhausted(res)) {
++				ERR_FAIL_V_MSG(UniformSetID(), "Cannot allocate descriptor sets, error " + itos(res) + ".");
++			}
 +		}
 +	}
 +
@@ -159,23 +195,128 @@ diff --git a/drivers/vulkan/rendering_device_driver_vulkan.cpp b/drivers/vulkan/
 +			ERR_FAIL_V_MSG(UniformSetID(), "Cannot allocate descriptor sets, error " + itos(res) + ".");
 +		}
 +		if (!pool_sets_it) {
-+			pool_sets_it = pools.insert(pool_key, HashMap<VkDescriptorPool, uint32_t>());
++			pool_sets_it = pools.insert(pool_key, DescriptorPools());
 +		}
-+		pool_sets_it->value.insert(vk_pool, 1);
++		pool_sets_it->value.insert(vk_pool, Sts2DescriptorPool{ 1 });
  	}
  
  	for (uint32_t i = 0; i < writes_amount; i++) {
-@@ -4162,9 +4165,7 @@
- 		// Nothing to do. All sets are freed at once using vkResetDescriptorPool.
- 		//
- 		// We can NOT decrease the reference count (i.e. call _descriptor_set_pool_unreference())
+@@ -4158,16 +4145,21 @@
+ void RenderingDeviceDriverVulkan::uniform_set_free(UniformSetID p_uniform_set) {
+ 	UniformSetInfo *usi = (UniformSetInfo *)p_uniform_set.id;
+ 
+-	if (usi->vk_linear_descriptor_pool) {
+-		// Nothing to do. All sets are freed at once using vkResetDescriptorPool.
+-		//
+-		// We can NOT decrease the reference count (i.e. call _descriptor_set_pool_unreference())
 -		// because the pool is linear (i.e. the freed set can't be recycled) and further calls to
 -		// _descriptor_set_pool_find_or_create() need usi->pool_sets_it->value to stay so that we can
 -		// tell if the pool has ran out of space and we need to create a new pool.
-+		// because the pool is linear: capacity is recovered only on reset.
- 	} else {
- 		vkFreeDescriptorSets(vk_device, usi->vk_descriptor_pool, 1, &usi->vk_descriptor_set);
- 		_descriptor_set_pool_unreference(usi->pool_sets_it, usi->vk_descriptor_pool, -1);
+-	} else {
+-		vkFreeDescriptorSets(vk_device, usi->vk_descriptor_pool, 1, &usi->vk_descriptor_set);
+-		_descriptor_set_pool_unreference(usi->pool_sets_it, usi->vk_descriptor_pool, -1);
++	// Only a successful reset recovers capacity in a linear pool.
++	if (!usi->vk_linear_descriptor_pool) {
++		VkDescriptorPool pool = usi->vk_descriptor_pool;
++		DescriptorPools &pools = usi->pool_sets_it->value;
++		VkResult res = vkFreeDescriptorSets(vk_device, pool, 1, &usi->vk_descriptor_set);
++		if (pools.get(pool).release(res)) {
++			vkDestroyDescriptorPool(vk_device, pool, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_DESCRIPTOR_POOL));
++			pools.erase(pool);
++			if (pools.is_empty()) {
++				descriptor_set_pools.remove(usi->pool_sets_it);
++			}
++		}
++		if (res != VK_SUCCESS) {
++			ERR_PRINT("Cannot free descriptor set, error " + itos(res) + ".");
++		}
+ 	}
+ 
+ 	VersatileResource::free(resources_allocator, usi);
+@@ -4179,17 +4171,14 @@
+ 
+ void RenderingDeviceDriverVulkan::linear_uniform_set_pools_reset(int p_linear_pool_index) {
+ 	if (linear_descriptor_pools_enabled) {
+-		DescriptorSetPools &pools_to_reset = linear_descriptor_set_pools[p_linear_pool_index];
+-		DescriptorSetPools::Iterator curr_pool = pools_to_reset.begin();
+-
+-		while (curr_pool != pools_to_reset.end()) {
+-			HashMap<VkDescriptorPool, uint32_t>::Iterator curr_pair = curr_pool->value.begin();
+-			while (curr_pair != curr_pool->value.end()) {
+-				vkResetDescriptorPool(vk_device, curr_pair->key, 0);
+-				curr_pair->value = 0;
+-				++curr_pair;
++		for (auto &group : linear_descriptor_set_pools[p_linear_pool_index]) {
++			for (auto &entry : group.value) {
++				VkResult res = vkResetDescriptorPool(vk_device, entry.key, 0);
++				entry.value.reset(res);
++				if (res != VK_SUCCESS) {
++					ERR_PRINT("Cannot reset descriptor pool, error " + itos(res) + ".");
++				}
+ 			}
+-			++curr_pool;
+ 		}
+ 	}
+ }
+@@ -5991,8 +5980,8 @@
+ 
+ 	// Destroy linearly allocated descriptor pools.
+ 	for (KeyValue<int, DescriptorSetPools> &pool_map : linear_descriptor_set_pools) {
+-		for (KeyValue<DescriptorSetPoolKey, HashMap<VkDescriptorPool, uint32_t>> pools : pool_map.value) {
+-			for (KeyValue<VkDescriptorPool, uint32_t> descriptor_pool : pools.value) {
++		for (const auto &pools : pool_map.value) {
++			for (const auto &descriptor_pool : pools.value) {
+ 				vkDestroyDescriptorPool(vk_device, descriptor_pool.key, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_DESCRIPTOR_POOL));
+ 			}
+ 		}
+diff --git a/drivers/vulkan/sts2_descriptor_pool.h b/drivers/vulkan/sts2_descriptor_pool.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/vulkan/sts2_descriptor_pool.h
+@@ -0,0 +1,43 @@
++#pragma once
++
++#include "godot_vulkan.h"
++
++// Adapted from yang (@bigxinyuan222), Sts2MobileLauncher #188.
++// State lives with the pool, so a recycled Vulkan handle starts clean.
++struct Sts2DescriptorPool {
++	enum class State { READY, BLOCKED, DRAINING };
++	uint32_t live_sets = 0;
++	State state = State::READY;
++
++	bool can_allocate(uint32_t p_limit) const {
++		return state == State::READY && live_sets < p_limit;
++	}
++
++	bool quarantine_if_exhausted(VkResult p_error) {
++		if (p_error != VK_ERROR_FRAGMENTED_POOL && p_error != VK_ERROR_OUT_OF_POOL_MEMORY) {
++			return false;
++		}
++		state = State::BLOCKED;
++		return true;
++	}
++
++	// Count remaining owners even if the driver failed to free a set. In that
++	// case capacity is unknown: drain the pool and destroy it with its last owner.
++	bool release(VkResult p_result) {
++		if (p_result != VK_SUCCESS) {
++			state = State::DRAINING;
++		} else if (state == State::BLOCKED) {
++			state = State::READY;
++		}
++		return --live_sets == 0;
++	}
++
++	void reset(VkResult p_result) {
++		if (p_result == VK_SUCCESS) {
++			live_sets = 0;
++			state = State::READY;
++		} else {
++			state = State::BLOCKED;
++		}
++	}
++};
 diff --git a/servers/rendering/rendering_device.cpp b/servers/rendering/rendering_device.cpp
 --- a/servers/rendering/rendering_device.cpp
 +++ b/servers/rendering/rendering_device.cpp
