@@ -1527,7 +1527,6 @@ Last error: %4$s</string>
     <string name="steam_payload_branch_message">Enter the Steam branch to download. Use public unless you know the exact beta branch name.</string>
     <string name="steam_status_downloading_payload">Downloading STS2 payload from Steam…</string>
     <string name="steam_operation_progress_title">Steam operation in progress</string>
-    <string name="steam_operation_progress_hint">Please keep this screen open until the operation finishes.</string>
     <string name="steam_center_tab_download">Download</string>
     <string name="steam_center_tab_cloud">Cloud saves</string>
     <string name="steam_center_tab_account">Account</string>
@@ -1632,16 +1631,10 @@ Last error: %4$s</string>
     <string name="steam_cloud_force_push_confirm_title">Force local saves to Steam Cloud?</string>
     <string name="steam_cloud_force_push_confirm_message">This can overwrite newer Steam Cloud files. Remote deletions are not performed. Continue only if you are sure the local save root is the version you want.</string>
     <string name="steam_cloud_conflict_title">Steam Cloud conflict</string>
-    <string name="steam_cloud_conflict_message">%1$d file(s) changed both locally and in Steam Cloud since the last sync.\n\nConflicts: %2$s\n\nWhich copy do you want to keep?</string>
     <string name="steam_cloud_conflict_keep_local">Keep local (upload)</string>
     <string name="steam_cloud_conflict_keep_cloud">Keep cloud (download)</string>
     <string name="steam_cloud_auto_pull_busy">Pulling Steam Cloud saves before launch…</string>
     <string name="steam_cloud_auto_push_busy">Uploading Steam Cloud saves after clean exit…</string>
-    <string name="steam_cloud_launch_sync_failed_title">Steam Cloud sync failed</string>
-    <string name="steam_cloud_launch_sync_failed_message">Steam Cloud pull before launch failed:
-%1$s
-
-You can open the Steam center, cancel launch, or launch anyway using local saves.</string>
     <string name="steam_cloud_open_center">Steam center</string>
     <string name="cloud_operation_progress_title">Cloud operation in progress</string>
     <string name="webdav_cloud_title">WebDAV Cloud saves</string>
@@ -1687,13 +1680,10 @@ You can open the Steam center, cancel launch, or launch anyway using local saves
     <string name="webdav_cloud_force_push_confirm_title">Force local saves to WebDAV?</string>
     <string name="webdav_cloud_force_push_confirm_message">This can overwrite newer WebDAV files. Remote deletions are not performed. Continue only if you are sure the local save root is the version you want.</string>
     <string name="webdav_cloud_conflict_title">WebDAV conflict</string>
-    <string name="webdav_cloud_conflict_message">%1$d file(s) changed both locally and in WebDAV since the last sync.\n\nConflicts: %2$s\n\nWhich copy do you want to keep?</string>
     <string name="webdav_cloud_conflict_keep_local">Keep local (upload)</string>
     <string name="webdav_cloud_conflict_keep_cloud">Keep cloud (download)</string>
     <string name="webdav_cloud_auto_pull_busy">Pulling WebDAV saves before launch…</string>
     <string name="webdav_cloud_auto_push_busy">Uploading WebDAV saves after clean exit…</string>
-    <string name="webdav_cloud_launch_sync_failed_title">WebDAV sync failed</string>
-    <string name="webdav_cloud_launch_sync_failed_message">WebDAV pull before launch failed:\n%1$s\n\nYou can open the WebDAV center, cancel launch, or launch anyway using local saves.</string>
     <string name="webdav_cloud_safety_hint">Tip: use a dedicated app password or token where your WebDAV provider supports it. Unknown MODs may read local app files, so avoid storing high-value account credentials here.</string>
     <string name="compat_online_title">Official compatibility packs</string>
     <string name="compat_online_open">Online updates</string>

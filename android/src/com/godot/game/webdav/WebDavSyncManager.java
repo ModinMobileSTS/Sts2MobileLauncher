@@ -3,6 +3,7 @@ package com.godot.game.webdav;
 import android.content.Context;
 
 import com.godot.game.CloudSaveSession;
+import com.godot.game.R;
 import com.godot.game.SavePreview;
 
 import org.json.JSONArray;
@@ -76,7 +77,7 @@ public final class WebDavSyncManager {
 
 	public String testConnection(ProgressListener listener) throws Exception {
 		requireConfigured();
-		report(listener, 10, "Connecting to WebDAV…");
+		report(listener, 10, context.getString(R.string.cloud_connecting));
 		try {
 			WebDavClient client = new WebDavClient(config);
 			report(listener, 45, "Preparing remote save slot…");
@@ -92,18 +93,19 @@ public final class WebDavSyncManager {
 
 	public String refreshManifest(ProgressListener listener) throws Exception {
 		requireConfigured();
-		report(listener, 5, "Connecting to WebDAV…");
+		report(listener, 5, context.getString(R.string.cloud_connecting));
 		try {
 			WebDavClient client = new WebDavClient(config);
-			report(listener, 25, "Listing remote save files…");
+			report(listener, 25, context.getString(R.string.cloud_list));
 			client.ensureDirectory(getRemoteSlotDir());
 			List<RemoteEntry> remoteEntries = ensureRemoteHashes(client, listSupportedRemoteEntries(client), listener, 35, 45);
 			writeManifest(remoteEntries);
 			writeRemoteManifest(client, remoteEntries);
 			writeDiagnostics("webdav-list.tsv", buildRemoteListTsv(remoteEntries));
 			WebDavSettings.recordManifestSuccess(context);
-			report(listener, 100, "Remote manifest refreshed.");
-			return "WebDAV manifest: " + remoteEntries.size() + " file(s).";
+			String summary = context.getString(R.string.cloud_listed, "WebDAV", remoteEntries.size());
+			report(listener, 100, summary);
+			return summary;
 		} catch (Exception exception) {
 			WebDavSettings.recordFailure(context, exception.getMessage() == null ? exception.toString() : exception.getMessage());
 			throw exception;
@@ -122,7 +124,7 @@ public final class WebDavSyncManager {
 
 	public String pullAll(boolean force, ProgressListener listener) throws Exception {
 		requireConfigured();
-		report(listener, 3, "Connecting to WebDAV…");
+		report(listener, 3, context.getString(R.string.cloud_connecting));
 		try {
 			WebDavClient client = new WebDavClient(config);
 			client.ensureDirectory(getRemoteSlotDir());
@@ -131,7 +133,7 @@ public final class WebDavSyncManager {
 				if (force) session.checkApproval(collectLocalEntries(), remoteEntries);
 				writeManifest(remoteEntries);
 				writeRemoteManifest(client, remoteEntries);
-				return "WebDAV has no supported STS2 save files.";
+				return context.getString(R.string.cloud_empty_remote, "WebDAV");
 			}
 			List<LocalEntry> localEntriesBeforePull = collectLocalEntries();
 			Map<String, JSONObject> baseline = baselineByLocal(readJsonQuietly(getBaselineFile()));
@@ -149,7 +151,7 @@ public final class WebDavSyncManager {
 				writeRemoteManifest(client, remoteEntries);
 				writeBaseline(localEntriesBeforePull, remoteEntries);
 				WebDavSettings.recordPullSuccess(context);
-				String summary = "WebDAV pull skipped: no remote changes to apply; local changes preserved.";
+				String summary = context.getString(R.string.cloud_no_download, "WebDAV");
 				writeDiagnostics("pull-summary.txt", summary + "\n");
 				report(listener, 100, summary);
 				return summary;
@@ -160,7 +162,7 @@ public final class WebDavSyncManager {
 				int total = downloadEntries.size(), completed = 0;
 				for (var downloads = downloadEntries.iterator(); downloads.hasNext();) {
 					RemoteEntry entry = downloads.next();
-					report(listener, 10 + (int)(completed * 70L / total), "Downloading " + (++completed) + "/" + total + ": " + entry.localRelativePath);
+					report(listener, 10 + (int)(completed * 70L / total), context.getString(R.string.cloud_downloading, ++completed, total));
 					File out = mapper.resolveLocalFile(staging, entry.localRelativePath);
 					ensureDirectory(out.getParentFile());
 					download(client, entry, out, false);
@@ -168,7 +170,7 @@ public final class WebDavSyncManager {
 				}
 				if (session.needsRecheck()) session.checkApproval(collectLocalEntries(), remoteEntries);
 				session.beginWrite();
-				report(listener, 85, "Installing WebDAV files locally…");
+				report(listener, 85, context.getString(R.string.cloud_installing));
 				for (RemoteEntry entry : downloadEntries) {
 					File source = mapper.resolveLocalFile(staging, entry.localRelativePath);
 					File target = mapper.resolveLocalFile(getAccountRootDir(), entry.localRelativePath);
@@ -181,8 +183,8 @@ public final class WebDavSyncManager {
 				writeRemoteManifest(client, remoteEntries);
 				writeBaseline(localAfterPull, remoteEntries);
 				WebDavSettings.recordPullSuccess(context);
-				String summary = session.pullSummary("Pulled " + downloadEntries.size() + " changed/missing WebDAV file(s); preserved " + (remoteEntries.size() - total) + " unchanged or locally modified. Backup: " + backup.getName(), total - downloadEntries.size());
-				writeDiagnostics("pull-summary.txt", summary + "\n");
+				String summary = session.pullSummary(context.getString(R.string.cloud_downloaded, "WebDAV", downloadEntries.size()), total - downloadEntries.size());
+				writeDiagnostics("pull-summary.txt", summary + "\nBackup: " + backup.getName() + "\n");
 				report(listener, 100, summary);
 				return summary;
 			} finally {
@@ -203,7 +205,7 @@ public final class WebDavSyncManager {
 
 	public String pushLocalChanges(boolean force, ProgressListener listener) throws Exception {
 		requireConfigured();
-		report(listener, 3, "Connecting to WebDAV…");
+		report(listener, 3, context.getString(R.string.cloud_connecting));
 		try {
 			List<LocalEntry> localEntries = collectLocalEntries();
 			session.rememberUpload(localEntries);
@@ -224,23 +226,23 @@ public final class WebDavSyncManager {
 				writeManifest(remoteEntries);
 				writeRemoteManifest(client, remoteEntries);
 				writeBaseline(localEntries, remoteEntries);
-				return "No local WebDAV changes to upload.";
+				return context.getString(R.string.cloud_no_upload, "WebDAV");
 			}
 			for (LocalEntry entry : uploadEntries) session.checkSave(entry.localRelativePath, entry.file);
 			if (session.needsRecheck()) session.rememberUpload(collectLocalEntries());
 			session.beginWrite();
 			for (int i = 0; i < uploadEntries.size(); i++) {
 				LocalEntry entry = uploadEntries.get(i);
-				report(listener, 15 + (int)((i * 70L) / Math.max(1, uploadEntries.size())), "Uploading " + (i + 1) + "/" + uploadEntries.size() + ": " + entry.localRelativePath);
+				report(listener, 15 + (int)((i * 70L) / Math.max(1, uploadEntries.size())), context.getString(R.string.cloud_uploading, i + 1, uploadEntries.size()));
 				client.uploadFile(entry.remotePath, entry.file);
 			}
-			report(listener, 90, "Refreshing WebDAV manifest…");
+			report(listener, 90, context.getString(R.string.cloud_list));
 			List<RemoteEntry> refreshedRemote = mergeUploadedLocalHashes(listSupportedRemoteEntries(client), uploadEntries);
 			writeManifest(refreshedRemote);
 			writeRemoteManifest(client, refreshedRemote);
 			writeBaseline(collectLocalEntries(), refreshedRemote);
 			WebDavSettings.recordPushSuccess(context);
-			String summary = "Uploaded " + uploadEntries.size() + " WebDAV file(s).";
+			String summary = context.getString(R.string.cloud_uploaded, "WebDAV", uploadEntries.size());
 			writeDiagnostics("push-summary.txt", summary + "\n");
 			report(listener, 100, summary);
 			return summary;
@@ -276,7 +278,7 @@ public final class WebDavSyncManager {
 					hashed.add(entry);
 					continue;
 				}
-				report(listener, startPercent + (int)((i * (long) spanPercent) / Math.max(1, remoteEntries.size())), "Hashing remote " + (i + 1) + "/" + remoteEntries.size() + ": " + entry.localRelativePath);
+				report(listener, startPercent + (int)((i * (long) spanPercent) / Math.max(1, remoteEntries.size())), context.getString(R.string.cloud_verifying));
 				File out = mapper.resolveLocalFile(staging, entry.localRelativePath);
 				ensureDirectory(out.getParentFile());
 				download(client, entry, out, false);
@@ -896,20 +898,8 @@ public final class WebDavSyncManager {
 			this.conflicts = new ArrayList<>(conflicts == null ? new ArrayList<>() : conflicts);
 		}
 
-		public int getConflictCount() {
-			return conflicts.size();
-		}
-
-		public String getConflictSummary(int limit) {
-			if (conflicts.isEmpty()) {
-				return "";
-			}
-			int count = Math.max(1, Math.min(limit, conflicts.size()));
-			String summary = String.join(", ", conflicts.subList(0, count));
-			if (conflicts.size() > count) {
-				summary += ", … +" + (conflicts.size() - count);
-			}
-			return summary;
+		public List<String> getConflicts() {
+			return new ArrayList<>(conflicts);
 		}
 
 		private static String summarizeConflicts(List<String> conflicts) {

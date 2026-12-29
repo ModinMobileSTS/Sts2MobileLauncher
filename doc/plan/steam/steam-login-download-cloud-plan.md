@@ -972,6 +972,8 @@ refresh remote manifest
 
 当前 `Sts2SteamCloudSyncManager` 使用 `beginUploadBatch()`，必须把本次实际上传的远端文件名传入 `CCloud_BeginAppUploadBatch_Request.files_to_upload`；逐文件的 `ClientBeginFileUpload` 和 `ClientCommitFileUpload` 仍使用同一批次及文件名。不能将非空上传计划声明为空批次，也不能仅因 `DuplicateRequest` 就推断云端已有正确内容。上传完成后的基线仍只推进本地/远端内容相同的文件；未同步项保留已有共同祖先。
 
+Steam 清单中，根目录的 `profile.save` 没有目录索引，与显式指定第一个目录的文件不同。遇到重复上传时，有分块则继续传输；没有分块则先核对云端文件名、大小与内容摘要。一旦无法核实，就保留待处理状态。批次结束后再次确认全部目标文件，不把未确认的上传显示为成功。
+
 ### 11.4 强制覆盖操作
 
 提供两个明确高风险按钮：

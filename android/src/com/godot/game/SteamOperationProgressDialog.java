@@ -76,12 +76,6 @@ final class SteamOperationProgressDialog {
 		progressFill.setBackground(fill);
 		progressTrack.addView(progressFill, new FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT));
 
-		TextView hintView = ExtraSettingsUi.caption(context, context.getString(R.string.steam_operation_progress_hint));
-		hintView.setGravity(Gravity.CENTER);
-		LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-		hintParams.topMargin = ExtraSettingsUi.dp(context, 14);
-		content.addView(hintView, hintParams);
-
 		dialog = ExtraSettingsUi.scrollableDialog(context, content).create();
 		dialog.setCancelable(false);
 		dialog.setCanceledOnTouchOutside(false);

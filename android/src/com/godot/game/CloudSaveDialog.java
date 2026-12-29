@@ -1,6 +1,7 @@
 package com.godot.game;
 
 import android.content.Context;
+import android.graphics.Typeface;
 import android.text.format.DateFormat;
 import android.view.View;
 import android.widget.LinearLayout;
@@ -19,6 +20,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.util.Date;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
@@ -130,7 +132,7 @@ final class CloudSaveDialog {
 			String operation = host.getString(action.label);
 			add(ExtraSettingsUi.body(host, host.getString(R.string.cloud_pending, operation, host.getString(pending.label))));
 			if (action == Action.PUSH && queue.automatic()) add(ExtraSettingsUi.caption(host, host.getString(R.string.cloud_auto_retry)));
-			MaterialButton retry = actionButton(R.string.cloud_retry, R.drawable.ic_sync_24);
+			MaterialButton retry = actionButton(host, R.string.cloud_retry, R.drawable.ic_sync_24);
 			retry.setOnClickListener(v -> new MaterialAlertDialogBuilder(host)
 				.setTitle(provider.label + " · " + operation).setMessage(R.string.cloud_retry_hint)
 				.setNegativeButton(android.R.string.cancel, null)
@@ -149,16 +151,18 @@ final class CloudSaveDialog {
 				: host.getString(R.string.cloud_differences, shown.localOnly, shown.remoteOnly, shown.different, shown.unverified);
 			add(ExtraSettingsUi.body(host, summary));
 		}
-		MaterialButton compare = actionButton(R.string.cloud_compare, R.drawable.ic_compare_arrows_24);
+		MaterialButton compare = actionButton(host, R.string.cloud_compare, R.drawable.ic_compare_arrows_24);
 		compare.setText(host.getString(R.string.cloud_compare, provider.label));
 		compare.setOnClickListener(v -> compare(session));
 		add(compare);
 	}
 
-	private MaterialButton actionButton(int label, int icon) {
+	private static MaterialButton actionButton(Context host, int label, int icon) {
 		MaterialButton button = ExtraSettingsUi.outlineButton(host, label, icon);
 		button.setSingleLine(false);
 		button.setAllCaps(false);
+		button.setMinHeight(ExtraSettingsUi.dp(host, 48));
+		button.setIconGravity(MaterialButton.ICON_GRAVITY_TEXT_START);
 		return button;
 	}
 
@@ -208,6 +212,24 @@ final class CloudSaveDialog {
 		}).run(action, false, session.queueKey, null);
 	}
 
+	static void launchFailure(AppCompatActivity host, Result result, Runnable openCenter, Runnable launchLocal) {
+		LinearLayout body = ExtraSettingsUi.vertical(host);
+		int inset = ExtraSettingsUi.dp(host, 12);
+		body.setPadding(inset, 0, inset, 0);
+		body.addView(ExtraSettingsUi.body(host, result.message));
+		AlertDialog dialog = ExtraSettingsUi.scrollableDialog(host, body)
+			.setTitle(result.action == Action.PUSH ? R.string.cloud_upload_failed : R.string.cloud_download_failed)
+			.setNegativeButton(android.R.string.cancel, null).create();
+		int center = result.session.provider == Provider.STEAM ? R.string.steam_cloud_open_center : R.string.webdav_open_center;
+		MaterialButton manage = actionButton(host, center, R.drawable.ic_cloud_sync_24);
+		manage.setOnClickListener(v -> { dialog.dismiss(); openCenter.run(); });
+		ExtraSettingsUi.addCardSpacing(body, manage);
+		MaterialButton local = actionButton(host, R.string.cloud_launch_local, R.drawable.ic_arrow_forward_24);
+		local.setOnClickListener(v -> { dialog.dismiss(); launchLocal.run(); });
+		ExtraSettingsUi.addSmallSpacing(body, local);
+		dialog.show();
+	}
+
 	/** One consent flow shared by the two centers, launch-time sync and the queue. */
 	static final class Operation {
 		private final AppCompatActivity host;
@@ -245,38 +267,46 @@ final class CloudSaveDialog {
 
 		private void conflict(Result result) {
 			Review preview = result.session.conflict;
-			String message;
-			if (result.error instanceof Sts2SteamCloudSyncManager.CloudConflictException conflict) {
-				message = host.getString(R.string.steam_cloud_conflict_message, conflict.getConflictCount(), conflict.getConflictSummary(8));
-			} else {
-				WebDavSyncManager.CloudConflictException conflict = (WebDavSyncManager.CloudConflictException) result.error;
-				message = host.getString(R.string.webdav_cloud_conflict_message, conflict.getConflictCount(), conflict.getConflictSummary(8));
-			}
+			List<String> paths = result.error instanceof Sts2SteamCloudSyncManager.CloudConflictException conflict
+				? conflict.getConflicts() : ((WebDavSyncManager.CloudConflictException) result.error).getConflicts();
 			LinearLayout body = ExtraSettingsUi.vertical(host);
-			if (preview.previewFailure != null) body.addView(ExtraSettingsUi.body(host, R.string.cloud_no_preview));
-			body.addView(ExtraSettingsUi.body(host, host.getString(R.string.cloud_differences, preview.localOnly, preview.remoteOnly, preview.different, preview.unverified)));
-			body.addView(SavePreview.comparison(host, new String[] {host.getString(R.string.cloud_local), provider.label}, preview.local, preview.remote));
-			ExtraSettingsUi.addSmallSpacing(body, ExtraSettingsUi.body(host, R.string.cloud_whole_scope));
+			if ((preview.local != null && preview.local.hasDamage()) || (preview.remote != null && preview.remote.hasDamage())) {
+				body.addView(ExtraSettingsUi.text(host, R.string.cloud_damage_warning, 14, ExtraSettingsUi.COLOR_ERROR, Typeface.BOLD));
+			} else if (preview.previewFailure != null || preview.unverified > 0) {
+				body.addView(ExtraSettingsUi.text(host, R.string.cloud_no_preview, 14, ExtraSettingsUi.COLOR_WARNING, Typeface.NORMAL));
+			}
+			ExtraSettingsUi.addSmallSpacing(body, SavePreview.conflictSummary(host, paths, preview.local, preview.remote, provider.label));
 			boolean steam = provider == Provider.STEAM;
-			AlertDialog prompt = ExtraSettingsUi.scrollableDialog(host, message, body)
+			String details = host.getString(R.string.cloud_conflict_details, paths.size());
+			AlertDialog prompt = ExtraSettingsUi.scrollableDialog(host, body)
 				.setTitle(steam ? R.string.steam_cloud_conflict_title : R.string.webdav_cloud_conflict_title)
 				.setNegativeButton(android.R.string.cancel, null).create();
 			choice(body, prompt, steam ? R.string.steam_cloud_conflict_keep_local : R.string.webdav_cloud_conflict_keep_local, Action.PUSH, preview);
 			choice(body, prompt, steam ? R.string.steam_cloud_conflict_keep_cloud : R.string.webdav_cloud_conflict_keep_cloud, Action.PULL, preview);
+			MaterialButton expand = ExtraSettingsUi.textButton(host, details, R.drawable.ic_compare_arrows_24);
+			expand.setMinHeight(ExtraSettingsUi.dp(host, 48));
+			expand.setSingleLine(false);
+			expand.setOnClickListener(v -> {
+				LinearLayout full = ExtraSettingsUi.vertical(host);
+				full.addView(ExtraSettingsUi.body(host, host.getString(R.string.cloud_differences,
+					preview.localOnly, preview.remoteOnly, preview.different, preview.unverified)));
+				ExtraSettingsUi.addSmallSpacing(full, ExtraSettingsUi.caption(host, String.join("\n", paths)));
+				ExtraSettingsUi.addCardSpacing(full, SavePreview.comparison(host,
+					new String[] {host.getString(R.string.cloud_local), provider.label}, preview.local, preview.remote));
+				ExtraSettingsUi.scrollableDialog(host, full).setTitle(details).setPositiveButton(android.R.string.ok, null).show();
+			});
+			body.addView(expand);
 			prompt.show();
 		}
 
 		private void choice(LinearLayout body, AlertDialog prompt, int label, Action action, Review preview) {
-			MaterialButton button = ExtraSettingsUi.outlineButton(host, label, 0);
-			button.setSingleLine(false);
+			boolean upload = action == Action.PUSH;
+			MaterialButton button = actionButton(host, label, upload ? R.drawable.ic_upload_file_24 : R.drawable.ic_download_24);
 			button.setOnClickListener(v -> {
-				boolean steam = provider == Provider.STEAM;
-				int message = action == Action.PUSH
-					? (steam ? R.string.steam_cloud_force_push_confirm_message : R.string.webdav_cloud_force_push_confirm_message)
-					: (steam ? R.string.steam_cloud_pull_confirm_message : R.string.webdav_cloud_pull_confirm_message);
-				new MaterialAlertDialogBuilder(host).setTitle(label).setMessage(message)
+				new MaterialAlertDialogBuilder(host).setTitle(label)
+					.setMessage(upload ? R.string.cloud_confirm_upload : R.string.cloud_confirm_download)
 					.setNegativeButton(android.R.string.cancel, null)
-					.setPositiveButton(android.R.string.ok, (d, which) -> {
+					.setPositiveButton(action.label, (d, which) -> {
 						prompt.dismiss();
 						run(action, true, preview.key, preview);
 					}).show();

@@ -13,9 +13,15 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.List;
 
+import in.dragonbra.javasteam.protobufs.steamclient.Enums.ECloudStoragePersistState;
+import in.dragonbra.javasteam.protobufs.steamclient.SteammessagesCloudSteamclient.CCloud_AppFileInfo;
+import in.dragonbra.javasteam.protobufs.steamclient.SteammessagesCloudSteamclient.CCloud_GetAppFileChangelist_Response;
+
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 35, shadows = com.godot.game.AndroidLinuxTestShadow.class)
@@ -27,6 +33,27 @@ public class SteamCloudPathMapperTest {
         context = RuntimeEnvironment.getApplication();
         SteamSettings.setSyncSettingsSave(context, false);
         mapper = new Sts2SteamCloudPathMapper(context);
+    }
+
+    @Test public void rootProfileDoesNotInheritPrefixZeroOrDisappearBehindDeletedRecords() throws Exception {
+        var manifest = CCloud_GetAppFileChangelist_Response.newBuilder().addPathPrefixes("modded/");
+        var profile = CCloud_AppFileInfo.newBuilder().setFileName("profile.save").setRawFileSize(32);
+        manifest.addFiles(profile).addFiles(profile.setPathPrefixIndex(0).setRawFileSize(64));
+        manifest.addFiles(profile.clearPathPrefixIndex().setPersistState(ECloudStoragePersistState.k_ECloudStoragePersistStateDeleted));
+        manifest.addFiles(profile.setPersistState(ECloudStoragePersistState.k_ECloudStoragePersistStateForgotten));
+        var files = Sts2SteamCloudClient.decodeManifest(manifest);
+        assertEquals(2, files.size());
+        assertEquals("modded/profile.save", files.get(0).getRemotePath());
+        assertEquals(64, files.get(0).getRawFileSize());
+        assertEquals("profile.save", files.get(1).getRemotePath());
+        assertEquals(32, files.get(1).getRawFileSize());
+    }
+
+    @Test public void partialOrUnresolvableManifestCannotBeUsedAsACompleteSaveList() {
+        var manifest = CCloud_GetAppFileChangelist_Response.newBuilder().setIsOnlyDelta(true);
+        assertThrows(IOException.class, () -> Sts2SteamCloudClient.decodeManifest(manifest));
+        manifest.setIsOnlyDelta(false).addFiles(CCloud_AppFileInfo.newBuilder().setFileName("profile.save").setPathPrefixIndex(1));
+        assertThrows(IOException.class, () -> Sts2SteamCloudClient.decodeManifest(manifest));
     }
 
     @Test public void sdkPathsKeepVanillaAndModdedSavesSeparate() {

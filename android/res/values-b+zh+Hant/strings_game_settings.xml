@@ -1524,7 +1524,6 @@
     <string name="steam_payload_branch_message">請輸入要下載的 Steam 分支。除非知道準確 beta 分支名，否則使用 public。</string>
     <string name="steam_status_downloading_payload">正在從 Steam 下載 STS2 本體…</string>
     <string name="steam_operation_progress_title">Steam 操作進行中</string>
-    <string name="steam_operation_progress_hint">操作完成前請保持此頁面開啟。</string>
     <string name="steam_center_tab_download">遊戲下載</string>
     <string name="steam_center_tab_cloud">雲端存檔</string>
     <string name="steam_center_tab_account">帳號安全</string>
@@ -1629,13 +1628,10 @@
     <string name="steam_cloud_force_push_confirm_title">強制把本機存檔上傳到 Steam Cloud？</string>
     <string name="steam_cloud_force_push_confirm_message">這可能覆蓋較新的 Steam Cloud 檔案；不會執行遠端刪除。請確認本機存檔根就是你想保留的版本。</string>
     <string name="steam_cloud_conflict_title">Steam Cloud 衝突</string>
-    <string name="steam_cloud_conflict_message">有 %1$d 個檔案自上次同步後在本機和 Steam Cloud 都發生了變化。\n\n衝突：%2$s\n\n你想保留哪一份？</string>
     <string name="steam_cloud_conflict_keep_local">保留本機（上傳）</string>
     <string name="steam_cloud_conflict_keep_cloud">保留雲端（下載）</string>
     <string name="steam_cloud_auto_pull_busy">啟動前正在下載 Steam Cloud 存檔…</string>
     <string name="steam_cloud_auto_push_busy">正常結束遊戲後正在上傳 Steam Cloud 存檔…</string>
-    <string name="steam_cloud_launch_sync_failed_title">Steam Cloud 同步失敗</string>
-    <string name="steam_cloud_launch_sync_failed_message">啟動前下載 Steam Cloud 失敗：\n%1$s\n\n可以開啟 Steam 中心處理、取消啟動，或使用本機存檔繼續啟動。</string>
     <string name="steam_cloud_open_center">Steam 中心</string>
     <string name="cloud_operation_progress_title">雲端存檔操作進行中</string>
     <string name="webdav_cloud_title">WebDAV 雲端存檔</string>
@@ -1681,13 +1677,10 @@
     <string name="webdav_cloud_force_push_confirm_title">強制把本機存檔上傳到 WebDAV？</string>
     <string name="webdav_cloud_force_push_confirm_message">這可能覆蓋較新的 WebDAV 檔案；不會執行遠端刪除。請確認本機存檔根就是你想保留的版本。</string>
     <string name="webdav_cloud_conflict_title">WebDAV 衝突</string>
-    <string name="webdav_cloud_conflict_message">有 %1$d 個檔案自上次同步後在本機和 WebDAV 都發生了變化。\n\n衝突：%2$s\n\n你想保留哪一份？</string>
     <string name="webdav_cloud_conflict_keep_local">保留本機（上傳）</string>
     <string name="webdav_cloud_conflict_keep_cloud">保留雲端（下載）</string>
     <string name="webdav_cloud_auto_pull_busy">啟動前正在下載 WebDAV 存檔…</string>
     <string name="webdav_cloud_auto_push_busy">正常結束遊戲後正在上傳 WebDAV 存檔…</string>
-    <string name="webdav_cloud_launch_sync_failed_title">WebDAV 同步失敗</string>
-    <string name="webdav_cloud_launch_sync_failed_message">啟動前下載 WebDAV 失敗：\n%1$s\n\n可以開啟 WebDAV 中心處理、取消啟動，或使用本機存檔繼續啟動。</string>
     <string name="webdav_cloud_safety_hint">提示：如果你的 WebDAV 服務支援，請優先使用專用應用程式密碼或權杖。未知 MOD 可能讀取本機應用程式檔案，請避免在此儲存高價值帳號憑證。</string>
     <string name="compat_online_title">官方相容套件</string>
     <string name="compat_online_open">線上更新</string>

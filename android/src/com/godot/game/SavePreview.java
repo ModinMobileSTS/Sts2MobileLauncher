@@ -118,6 +118,57 @@ public final class SavePreview {
 		return false;
 	}
 
+	/** Only affected slots on the decision screen. The full comparison stays available on demand. */
+	static View conflictSummary(Context context, List<String> paths, SavePreview local, SavePreview remote, String provider) {
+		LinearLayout content = ExtraSettingsUi.vertical(context);
+		DateFormat dates = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT,
+			context.getResources().getConfiguration().getLocales().get(0));
+		Map<String, List<String>> groups = new LinkedHashMap<>();
+		for (String path : paths) {
+			String lower = path.toLowerCase(Locale.ROOT);
+			int slotEnd = lower.indexOf("/saves/");
+			String slot = slotEnd < 0 ? lower : lower.substring(0, slotEnd);
+			groups.computeIfAbsent(slot, ignored -> new ArrayList<>()).add(lower);
+		}
+		for (Map.Entry<String, List<String>> entry : groups.entrySet()) {
+			String slot = entry.getKey();
+			String title = context.getString(slot.startsWith("modded/") ? R.string.save_preview_modded : R.string.save_preview_standard);
+			if (slot.equals("settings.save")) title = context.getString(R.string.save_preview_settings);
+			else if (!slot.endsWith("profile.save")) title = context.getString(R.string.save_preview_slot, title, slot.charAt(slot.length() - 1) - '0');
+			LinearLayout card = group(content, title);
+			compactSource(card, context.getString(R.string.cloud_local), local, entry.getValue(), dates);
+			compactSource(card, provider, remote, entry.getValue(), dates);
+		}
+		return content;
+	}
+
+	private static void compactSource(LinearLayout card, String label, SavePreview source, List<String> paths, DateFormat dates) {
+		Context context = card.getContext();
+		List<String> details = new ArrayList<>();
+		String playtime = null;
+		long modified = 0;
+		if (source != null) {
+			for (String path : paths) {
+				SavePreviewFile file = source.files.get(key(path));
+				if (file == null || !file.path.equals(path)) continue;
+				modified = Math.max(modified, file.modified);
+				if (file.issue != 0) continue;
+				if (file.playtime >= 0) playtime = context.getString(R.string.save_preview_time, file.playtime / 3600, file.playtime / 60 % 60);
+				if (file.wins >= 0 && (paths.size() == 1 || file.playtime < 0)) details.add(context.getString(R.string.save_preview_wins, file.wins));
+				if (file.build != null) details.add(file.build);
+				if (file.lastProfile > 0) details.add(context.getString(R.string.cloud_selected_slot, file.lastProfile));
+				if (file.modsEnabled != null) details.add(context.getString(file.modsEnabled ? R.string.save_preview_mods_on : R.string.save_preview_mods_off));
+				if (file.path.endsWith("current_run_mp.save")) details.add(context.getString(R.string.save_preview_multiplayer));
+				if (file.path.endsWith("current_run.save") || file.path.endsWith("current_run_mp.save")) run(context, file, details, true);
+			}
+		}
+		String heading = modified > 0 ? label + " · " + dates.format(new Date(modified)) : label;
+		ExtraSettingsUi.addSmallSpacing(card, ExtraSettingsUi.text(context, heading, 14, ExtraSettingsUi.COLOR_PRIMARY, Typeface.BOLD));
+		if (!details.isEmpty()) card.addView(ExtraSettingsUi.body(context, TextUtils.join(" · ", details)));
+		if (playtime != null) card.addView(ExtraSettingsUi.body(context, playtime));
+		else if (details.isEmpty() && modified == 0) card.addView(ExtraSettingsUi.body(context, R.string.save_preview_unavailable));
+	}
+
 	/** One vertical group per slot; the host dialog owns the only scroll view. */
 	public static View comparison(Context context, String[] labels, SavePreview... sources) {
 		if (labels.length != sources.length) throw new IllegalArgumentException("A label is required for each source");
@@ -228,7 +279,7 @@ public final class SavePreview {
 				ExtraSettingsUi.addSmallSpacing(group, ExtraSettingsUi.label(context, title));
 				List<String> details = new ArrayList<>();
 				if (progress) progress(context, file, details);
-				else run(context, file, details);
+				else run(context, file, details, false);
 				group.addView(ExtraSettingsUi.body(context, details.isEmpty() ? context.getString(R.string.save_preview_unknown)
 					: TextUtils.join(" · ", details)));
 			}
@@ -252,7 +303,7 @@ public final class SavePreview {
 		if (file.unlocks >= 0) details.add(context.getString(R.string.save_preview_unlocks, file.unlocks));
 	}
 
-	private static void run(Context context, SavePreviewFile file, List<String> details) {
+	private static void run(Context context, SavePreviewFile file, List<String> details, boolean compact) {
 		for (String id : file.names) {
 			switch (id) {
 				case "CHARACTER.IRONCLAD": details.add(context.getString(R.string.save_preview_ironclad)); break;
@@ -264,7 +315,7 @@ public final class SavePreview {
 			}
 		}
 		if (file.moreNames) details.add("…");
-		if (file.act > 0) details.add(context.getString(R.string.save_preview_act, file.act));
+		if (file.act > 0 && (!compact || file.floor < 0)) details.add(context.getString(R.string.save_preview_act, file.act));
 		if (file.floor >= 0) details.add(context.getString(R.string.save_preview_floor, file.floor));
 		if (file.ascension >= 0) details.add(context.getString(R.string.save_preview_ascension, file.ascension));
 	}

@@ -31,13 +31,15 @@ import java.util.function.Supplier;
 import java.security.MessageDigest;
 
 import in.dragonbra.javasteam.enums.EResult;
+import in.dragonbra.javasteam.protobufs.steamclient.Enums.ECloudStoragePersistState;
 import in.dragonbra.javasteam.protobufs.steamclient.SteammessagesCloudSteamclient;
+import in.dragonbra.javasteam.protobufs.steamclient.SteammessagesCloudSteamclient.CCloud_AppFileInfo;
+import in.dragonbra.javasteam.protobufs.steamclient.SteammessagesCloudSteamclient.CCloud_GetAppFileChangelist_Request;
+import in.dragonbra.javasteam.protobufs.steamclient.SteammessagesCloudSteamclient.CCloud_GetAppFileChangelist_Response;
 import in.dragonbra.javasteam.networking.steam3.ProtocolTypes;
 import in.dragonbra.javasteam.rpc.service.Cloud;
 import in.dragonbra.javasteam.steam.discovery.FileServerListProvider;
 import in.dragonbra.javasteam.steam.discovery.ServerRecord;
-import in.dragonbra.javasteam.steam.handlers.steamcloud.AppFileChangeList;
-import in.dragonbra.javasteam.steam.handlers.steamcloud.AppFileInfo;
 import in.dragonbra.javasteam.steam.handlers.steamcloud.FileDownloadInfo;
 import in.dragonbra.javasteam.steam.handlers.steamcloud.FileUploadBlockDetails;
 import in.dragonbra.javasteam.steam.handlers.steamcloud.FileUploadInfo;
@@ -70,8 +72,6 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
     private static final int CLOUD_ALL_PLATFORMS = 0xFFFF_FFFF;
     private static final int BEGIN_FILE_UPLOAD_MAX_ATTEMPTS = 5;
     private static final long[] BEGIN_FILE_UPLOAD_RETRY_DELAYS_MS = new long[] { 2_000L, 5_000L, 10_000L };
-    private static final long[] BEGIN_FILE_UPLOAD_DUPLICATE_RETRY_DELAYS_MS =
-        new long[] { 2_000L, 5_000L, 10_000L, 20_000L };
     private static final long[] BEGIN_FILE_UPLOAD_PENDING_RETRY_DELAYS_MS =
         new long[] { 10_000L, 20_000L, 30_000L, 60_000L };
     private static final int TRANSIENT_RPC_MAX_ATTEMPTS = 4;
@@ -194,42 +194,42 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
     public List<RemoteFileRecord> listFiles(int appId) throws Exception {
         try {
             Log.i(TAG, "Requesting Steam Cloud manifest for AppID " + appId + '.');
-            AppFileChangeList changeList = waitForStage(
-                steamCloud.getAppFileListChange(appId),
-                RPC_TIMEOUT_MS,
-                "GetAppFileChangelist"
-            );
-
-            List<RemoteFileRecord> entries = new ArrayList<>();
-            for (AppFileInfo file : changeList.getFiles()) {
-                String pathPrefix = "";
-                if (file.getPathPrefixIndex() >= 0 && file.getPathPrefixIndex() < changeList.getPathPrefixes().size()) {
-                    pathPrefix = changeList.getPathPrefixes().get(file.getPathPrefixIndex());
-                }
-
-                String machineName = "";
-                if (file.getMachineNameIndex() >= 0 && file.getMachineNameIndex() < changeList.getMachineNames().size()) {
-                    machineName = changeList.getMachineNames().get(file.getMachineNameIndex());
-                }
-
-                String remotePath = joinRemotePath(pathPrefix, file.getFilename());
-                entries.add(new RemoteFileRecord(
-                    remotePath,
-                    file.getRawFileSize(),
-                    file.getTimestamp().toInstant().toEpochMilli(),
-                    machineName,
-                    file.getPersistState().name(),
-                    bytesToHex(file.getShaFile())
-                ));
-            }
-
-            entries.sort(Comparator.comparing(entry -> entry.remotePath.toLowerCase(Locale.ROOT)));
+            CCloud_GetAppFileChangelist_Request request = CCloud_GetAppFileChangelist_Request.newBuilder()
+                .setAppid(appId).setSyncedChangeNumber(0L).build();
+            ServiceMethodResponse<CCloud_GetAppFileChangelist_Response.Builder> response = waitForServiceJobWithRetries(
+                () -> cloudService.getAppFileChangelist(request), RPC_TIMEOUT_MS, "GetAppFileChangelist");
+            ensureServiceResult(response, "GetAppFileChangelist");
+            List<RemoteFileRecord> entries = decodeManifest(response.getBody());
             Log.i(TAG, "Steam Cloud manifest request completed. files=" + entries.size());
             return entries;
         } catch (Exception error) {
             Log.e(TAG, "Steam Cloud manifest request failed during " + currentStage + '.', error);
             throw error;
         }
+    }
+
+    // JavaSteam 1.6 AppFileInfo loses hasPathPrefixIndex(): root files then inherit directory zero.
+    static List<RemoteFileRecord> decodeManifest(CCloud_GetAppFileChangelist_Response.Builder manifest) throws IOException {
+        if (manifest.getIsOnlyDelta()) throw new IOException("Steam returned a partial save list.");
+        List<RemoteFileRecord> entries = new ArrayList<>(manifest.getFilesCount());
+        for (CCloud_AppFileInfo file : manifest.getFilesList()) {
+            if (file.getPersistState() != ECloudStoragePersistState.k_ECloudStoragePersistStatePersisted) continue;
+            String path = file.getFileName();
+            if (file.hasPathPrefixIndex()) {
+                int index = file.getPathPrefixIndex();
+                if (index < 0 || index >= manifest.getPathPrefixesCount()) {
+                    throw new IOException("Steam returned an invalid save directory index.");
+                }
+                path = joinRemotePath(manifest.getPathPrefixes(index), path);
+            }
+            int machine = file.hasMachineNameIndex() ? file.getMachineNameIndex() : -1;
+            entries.add(new RemoteFileRecord(path, file.hasRawFileSize() ? file.getRawFileSize() : -1L,
+                file.getTimeStamp() * 1000L,
+                machine >= 0 && machine < manifest.getMachineNamesCount() ? manifest.getMachineNames(machine) : "",
+                file.getPersistState().name(), bytesToHex(file.getShaFile().toByteArray())));
+        }
+        entries.sort(Comparator.comparing(entry -> entry.remotePath, String.CASE_INSENSITIVE_ORDER));
+        return entries;
     }
 
     public DownloadResult downloadFile(int appId, String remotePath, File outputFile) throws Exception {
@@ -335,7 +335,9 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
         }
     }
 
-    public UploadedFile uploadFile(int appId, String remotePath, File sourceFile, long uploadBatchId) throws Exception {
+    enum UploadResult { COMMITTED, VERIFY_DUPLICATE }
+
+    UploadResult uploadFile(int appId, String remotePath, File sourceFile, long uploadBatchId) throws Exception {
         if (!sourceFile.isFile()) {
             throw new IOException("Steam Cloud upload source file is missing: " + sourceFile.getAbsolutePath());
         }
@@ -386,6 +388,9 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
                     .build();
             ServiceMethodResponse<SteammessagesCloudSteamclient.CCloud_ClientBeginFileUpload_Response.Builder> beginResponse =
                 clientBeginFileUploadWithRetries(request, remotePath);
+            if (beginResponse.getResult() == EResult.DuplicateRequest && beginResponse.getBody().getBlockRequestsCount() == 0) {
+                return UploadResult.VERIFY_DUPLICATE;
+            }
             FileUploadInfo uploadInfo = new FileUploadInfo(beginResponse.getBody());
             List<FileUploadBlockDetails> blocks = uploadInfo.getBlockRequests();
             if (uploadInfo.getEncryptFile()) {
@@ -410,7 +415,7 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
             }
             Log.i(TAG, "Steam Cloud upload committed: " + remotePath);
             recordDiagnosticEvent("client_commit_file_upload committed remotePath=" + remotePath);
-            return new UploadedFile(remotePath, fileSizeLong, sha1Hex);
+            return UploadResult.COMMITTED;
         } catch (Exception error) {
             recordDiagnosticEvent(
                 "upload_file failed remotePath="
@@ -746,17 +751,18 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
     }
 
     private ServiceMethodResponse<SteammessagesCloudSteamclient.CCloud_ClientBeginFileUpload_Response.Builder>
+    requestUpload(SteammessagesCloudSteamclient.CCloud_ClientBeginFileUpload_Request request) throws Exception {
+        return waitForServiceJob(cloudService.clientBeginFileUpload(request), RPC_TIMEOUT_MS, "ClientBeginFileUpload");
+    }
+
+    private ServiceMethodResponse<SteammessagesCloudSteamclient.CCloud_ClientBeginFileUpload_Response.Builder>
     clientBeginFileUploadWithRetries(
         SteammessagesCloudSteamclient.CCloud_ClientBeginFileUpload_Request request,
         String remotePath
     ) throws Exception {
         ServiceMethodResponse<SteammessagesCloudSteamclient.CCloud_ClientBeginFileUpload_Response.Builder> response = null;
         for (int attempt = 1; attempt <= BEGIN_FILE_UPLOAD_MAX_ATTEMPTS; attempt++) {
-            response = waitForServiceJob(
-                cloudService.clientBeginFileUpload(request),
-                RPC_TIMEOUT_MS,
-                "ClientBeginFileUpload"
-            );
+            response = requestUpload(request);
             EResult result = response.getResult();
             SteammessagesCloudSteamclient.CCloud_ClientBeginFileUpload_Response.Builder body = response.getBody();
             int blockRequestCount = body == null ? 0 : body.getBlockRequestsCount();
@@ -772,10 +778,7 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
                     + " blockRequests="
                     + blockRequestCount
             );
-            if (result == EResult.OK) {
-                return response;
-            }
-            if (result == EResult.DuplicateRequest && blockRequestCount > 0) return response;
+            if (result == EResult.OK || result == EResult.DuplicateRequest) return response;
             if (!isRetryableBeginFileUploadResult(result) || attempt >= BEGIN_FILE_UPLOAD_MAX_ATTEMPTS) {
                 ensureServiceResult(response, "ClientBeginFileUpload");
             }
@@ -889,17 +892,13 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
     }
 
     private static boolean isRetryableBeginFileUploadResult(EResult result) {
-        return isRetryableSteamCloudResult(result)
-            || result == EResult.TooManyPending
-            || result == EResult.DuplicateRequest;
+        return isRetryableSteamCloudResult(result) || result == EResult.TooManyPending;
     }
 
     private static long beginFileUploadRetryDelayMs(EResult result, int attempt) {
         long[] delays;
         if (result == EResult.TooManyPending) {
             delays = BEGIN_FILE_UPLOAD_PENDING_RETRY_DELAYS_MS;
-        } else if (result == EResult.DuplicateRequest) {
-            delays = BEGIN_FILE_UPLOAD_DUPLICATE_RETRY_DELAYS_MS;
         } else {
             delays = BEGIN_FILE_UPLOAD_RETRY_DELAYS_MS;
         }
@@ -909,9 +908,6 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
     private static String beginFileUploadRetryHint(EResult result) {
         if (result == EResult.TooManyPending) {
             return " Steam may still be clearing an earlier unfinished upload batch.";
-        }
-        if (result == EResult.DuplicateRequest) {
-            return " Steam reports a duplicate upload request.";
         }
         return "";
     }
@@ -1169,30 +1165,6 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
 
         public long getAppChangeNumber() {
             return appChangeNumber;
-        }
-    }
-
-    public static final class UploadedFile {
-        private final String remotePath;
-        private final long fileSize;
-        private final String sha1Hex;
-
-        private UploadedFile(String remotePath, long fileSize, String sha1Hex) {
-            this.remotePath = remotePath;
-            this.fileSize = fileSize;
-            this.sha1Hex = sha1Hex;
-        }
-
-        public String getRemotePath() {
-            return remotePath;
-        }
-
-        public long getFileSize() {
-            return fileSize;
-        }
-
-        public String getSha1Hex() {
-            return sha1Hex;
         }
     }
 

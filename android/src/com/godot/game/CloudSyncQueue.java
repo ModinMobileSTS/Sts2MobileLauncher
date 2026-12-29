@@ -30,7 +30,8 @@ final class CloudSyncQueue {
 
 	enum Failure {
 		NETWORK(R.string.cloud_network_error), TIMEOUT(R.string.cloud_timeout), AUTH(R.string.cloud_credentials),
-		CONFLICT(R.string.cloud_conflicts), CHANGED(R.string.cloud_changed), OTHER(R.string.cloud_failed);
+		CONFLICT(R.string.cloud_conflicts), CHANGED(R.string.cloud_changed), UNVERIFIED(R.string.cloud_upload_unverified),
+		OTHER(R.string.cloud_failed);
 		final int label;
 		Failure(int label) { this.label = label; }
 		boolean transientNetwork() { return this == NETWORK || this == TIMEOUT; }
@@ -39,6 +40,7 @@ final class CloudSyncQueue {
 			for (int depth = 0; error != null && depth < 12; depth++, error = error.getCause()) {
 				if (error instanceof Sts2SteamCloudSyncManager.CloudConflictException || error instanceof WebDavSyncManager.CloudConflictException) return CONFLICT;
 				if (error instanceof CloudSaveSession.Changed) return CHANGED;
+				if (error instanceof Sts2SteamCloudSyncManager.UnverifiedUpload) return UNVERIFIED;
 				if (error instanceof SteamAuthenticationException auth) {
 					if (SteamAuthStore.isTokenRejection(auth.getResultCode())) return AUTH;
 					return switch (auth.getResultCode()) {
@@ -78,11 +80,13 @@ final class CloudSyncQueue {
 
 	static final class Result {
 		final CloudSaveSession session;
+		final Action action;
 		final String message;
 		final Exception error;
 
-		Result(CloudSaveSession session, String message, Exception error) {
+		Result(CloudSaveSession session, Action action, String message, Exception error) {
 			this.session = session;
+			this.action = action;
 			this.message = message;
 			this.error = error;
 		}
@@ -161,7 +165,7 @@ final class CloudSyncQueue {
 			CloudSaveSession.Review approval, String requiredKey, Progress progress) {
 		CloudSaveSession session = new CloudSaveSession(context, provider);
 		if (requiredKey != null && !requiredKey.equals(session.queueKey)) {
-			return new Result(session, context.getString(R.string.cloud_changed), session.changed());
+			return new Result(session, action, context.getString(R.string.cloud_changed), session.changed());
 		}
 		session.approval = approval;
 		session.interactive = true;
@@ -172,7 +176,7 @@ final class CloudSyncQueue {
 		Context context = session.context;
 		if (!session.configured) {
 			String message = session.provider == Provider.STEAM ? session.steam.statusDetail(context) : context.getString(R.string.webdav_not_configured);
-			return new Result(session, message, new IllegalStateException(message));
+			return new Result(session, action, message, new IllegalStateException(message));
 		}
 		try {
 			String result;
@@ -195,13 +199,13 @@ final class CloudSyncQueue {
 				};
 			}
 			record(action, null, false);
-			return new Result(session, result, null);
+			return new Result(session, action, result, null);
 		} catch (Exception failure) {
 			Failure kind = Failure.classify(failure);
 			record(action, kind, cleanExit);
 			String reason = context.getString(kind.label);
-			if (kind == Failure.OTHER && failure.getMessage() != null) reason += ": " + failure.getMessage();
-			return new Result(session, session.provider.label + " · " + reason, failure);
+			if (kind == Failure.OTHER && failure.getMessage() != null) reason = failure.getMessage();
+			return new Result(session, action, session.provider.label + " · " + reason, failure);
 		}
 	}
 

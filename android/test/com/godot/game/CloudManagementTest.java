@@ -3,6 +3,7 @@ package com.godot.game;
 import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.graphics.Rect;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -32,6 +33,7 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.LooperMode;
@@ -53,6 +55,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 import top.apricityx.workshop.steam.protocol.SteamAuthenticationException;
@@ -536,14 +539,29 @@ public class CloudManagementTest {
 			host.setup();
 			find(host.get().getWindow().getDecorView(), context.getString(R.string.webdav_cloud_pull)).performClick();
 			((AlertDialog) ShadowDialog.getLatestDialog()).getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+			// AlertDialog posts the click to the paused main looper. Dispatch it before waiting for I/O.
+			shadowOf(Looper.getMainLooper()).idle();
 			String keep = context.getString(R.string.webdav_cloud_conflict_keep_cloud);
 			await(() -> find(ShadowDialog.getLatestDialog().getWindow().getDecorView(), keep) != null);
 			View comparison = ShadowDialog.getLatestDialog().getWindow().getDecorView();
 			assertNotNull(find(comparison, context.getString(R.string.save_preview_slot, context.getString(R.string.save_preview_modded), 2)));
-			assertNotNull(find(comparison, context.getString(R.string.cloud_differences, 0, 0, 1, 0)));
+			String stats = context.getString(R.string.cloud_differences, 0, 0, 1, 0);
+			assertNull(find(comparison, stats));
+			assertNull(find(comparison, context.getString(R.string.save_preview_explanation)));
+			assertNull(find(comparison, PATH));
+			AlertDialog decision = (AlertDialog) ShadowDialog.getLatestDialog();
+			find(comparison, context.getString(R.string.cloud_conflict_details, 1)).performClick();
+			AlertDialog details = (AlertDialog) ShadowDialog.getLatestDialog();
+			View full = details.getWindow().getDecorView();
+			assertNotNull(find(full, stats));
+			assertNotNull(find(full, PATH));
+			assertNotNull(find(full, context.getString(R.string.save_preview_explanation)));
+			details.dismiss();
+			assertTrue(decision.isShowing());
 			find(comparison, keep).performClick();
 			assertEquals(LOCAL, readLocal());
 			((AlertDialog) ShadowDialog.getLatestDialog()).getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+			shadowOf(Looper.getMainLooper()).idle();
 			await(() -> queue(Provider.WEBDAV).lastSuccess(Action.PULL) != 0);
 			assertEquals(CLOUD, readLocal());
 			File backups = new File(new WebDavSyncManager(context).getStatus().cloudRoot, "backups");
@@ -551,6 +569,50 @@ public class CloudManagementTest {
 				assertEquals(LOCAL, new String(zip.getInputStream(zip.getEntry(PATH)).readAllBytes(), StandardCharsets.UTF_8));
 			}
 			shadowOf(Looper.getMainLooper()).idle();
+		}
+	}
+
+	@Test @GraphicsMode(GraphicsMode.Mode.NATIVE) @Config(qualifiers = "zh-rCN-w320dp-h568dp-mdpi")
+	public void smallScreenShowsBothCopiesAndFailedLocalChoiceIsAnUpload() throws Exception {
+		files.put(PATH, CLOUD);
+		denyWrite = 403;
+		try (var host = Robolectric.buildActivity(WebDavCloudActivity.class)) {
+			host.get().setTheme(R.style.Theme_Sts2ExtraSettings);
+			host.setup();
+			AtomicReference<Result> finished = new AtomicReference<>();
+			new CloudSaveDialog.Operation(host.get(), Provider.WEBDAV, busy -> {}, finished::set).run(Action.PULL, false);
+			String keep = context.getString(R.string.webdav_cloud_conflict_keep_local);
+			await(() -> find(ShadowDialog.getLatestDialog().getWindow().getDecorView(), keep) != null);
+			shadowOf(Looper.getMainLooper()).idle();
+			View root = ShadowDialog.getLatestDialog().getWindow().getDecorView();
+			root.measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(568, View.MeasureSpec.EXACTLY));
+			root.layout(0, 0, 320, 568);
+			for (String text : List.of(keep, context.getString(R.string.webdav_cloud_conflict_keep_cloud),
+					context.getString(R.string.save_preview_time, 0, 10), context.getString(R.string.save_preview_time, 0, 5))) {
+				View item = find(root, text);
+				assertNotNull(text, item);
+				Rect visible = new Rect();
+				assertTrue(text, item.getGlobalVisibleRect(visible));
+				assertEquals(text, item.getHeight(), visible.height());
+			}
+			find(root, keep).performClick();
+			AlertDialog confirmation = (AlertDialog) ShadowDialog.getLatestDialog();
+			assertNotNull(find(confirmation.getWindow().getDecorView(), context.getString(R.string.cloud_confirm_upload)));
+			assertFalse(requests.stream().anyMatch(request -> request.startsWith("PUT")));
+			confirmation.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+			shadowOf(Looper.getMainLooper()).idle();
+			await(() -> finished.get() != null);
+			assertEquals(Action.PUSH, finished.get().action);
+			assertEquals(Failure.AUTH, Failure.classify(finished.get().error));
+			AtomicInteger launches = new AtomicInteger();
+			CloudSaveDialog.launchFailure(host.get(), finished.get(), () -> fail("wrong destination"), launches::incrementAndGet);
+			View failure = ShadowDialog.getLatestDialog().getWindow().getDecorView();
+			assertNotNull(find(failure, context.getString(R.string.cloud_upload_failed)));
+			assertNull(find(failure, context.getString(R.string.cloud_download_failed)));
+			find(failure, context.getString(R.string.cloud_launch_local)).performClick();
+			assertEquals(1, launches.get());
+			assertEquals(LOCAL, readLocal());
+			assertEquals(CLOUD, files.get(PATH));
 		}
 	}
 
@@ -622,8 +684,8 @@ public class CloudManagementTest {
 	private static void await(BooleanSupplier condition) throws InterruptedException {
 		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
 		while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
-			shadowOf(Looper.getMainLooper()).idle();
 			Thread.sleep(5);
+			shadowOf(Looper.getMainLooper()).idle();
 		}
 		assertTrue(condition.getAsBoolean());
 	}

@@ -3,6 +3,7 @@ package com.godot.game.steam.cloud;
 import android.content.Context;
 
 import com.godot.game.CloudSaveSession;
+import com.godot.game.R;
 import com.godot.game.steam.auth.SteamAuthStore;
 import com.godot.game.steam.auth.SteamLoginCoordinator;
 
@@ -22,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -74,15 +76,16 @@ public final class Sts2SteamCloudSyncManager {
 	}
 
 	public String refreshManifest(ProgressListener listener) throws Exception {
-		report(listener, 5, "Connecting to Steam Cloud…");
+		report(listener, 5, context.getString(R.string.cloud_connecting));
 		try (Sts2SteamCloudClient cloud = connect()) {
-			report(listener, 35, "Listing remote files…");
+			report(listener, 35, context.getString(R.string.cloud_list));
 			List<RemoteEntry> remoteEntries = listSupportedRemoteEntries(cloud);
 			writeManifest(remoteEntries);
 			writeDiagnostics("cloud-list.tsv", buildCloudListTsv(remoteEntries));
 			SteamAuthStore.recordManifestSuccess(context, session.steam);
-			report(listener, 100, "Remote manifest refreshed.");
-			return "Steam Cloud manifest: " + remoteEntries.size() + " file(s).";
+			String summary = context.getString(R.string.cloud_listed, "Steam Cloud", remoteEntries.size());
+			report(listener, 100, summary);
+			return summary;
 		}
 	}
 
@@ -97,13 +100,13 @@ public final class Sts2SteamCloudSyncManager {
 	}
 
 	public String pullAll(boolean force, ProgressListener listener) throws Exception {
-		report(listener, 3, "Connecting to Steam Cloud…");
+		report(listener, 3, context.getString(R.string.cloud_connecting));
 		try (Sts2SteamCloudClient cloud = connect()) {
 			List<RemoteEntry> remoteEntries = listSupportedRemoteEntries(cloud);
 			if (remoteEntries.isEmpty()) {
 				if (force) session.checkApproval(collectLocalEntries(), remoteEntries);
 				writeManifest(remoteEntries);
-				return "Steam Cloud has no supported STS2 save files.";
+				return context.getString(R.string.cloud_empty_remote, "Steam Cloud");
 			}
 			List<LocalEntry> localEntriesBeforePull = collectLocalEntries();
 			Map<String, JSONObject> baseline = baselineByLocal(readJsonQuietly(getBaselineFile()));
@@ -120,7 +123,7 @@ public final class Sts2SteamCloudSyncManager {
 				writeManifest(remoteEntries);
 				writeBaseline(localEntriesBeforePull, remoteEntries);
 				SteamAuthStore.recordPullSuccess(context, session.steam);
-				String summary = "Steam Cloud pull skipped: no remote changes to apply; local changes preserved.";
+				String summary = context.getString(R.string.cloud_no_download, "Steam Cloud");
 				writeDiagnostics("pull-summary.txt", summary + "\n");
 				report(listener, 100, summary);
 				return summary;
@@ -131,7 +134,7 @@ public final class Sts2SteamCloudSyncManager {
 				int total = downloadEntries.size(), completed = 0;
 				for (var downloads = downloadEntries.iterator(); downloads.hasNext();) {
 					RemoteEntry entry = downloads.next();
-					report(listener, 10 + (int)(completed * 70L / total), "Downloading " + (++completed) + "/" + total + ": " + entry.localRelativePath);
+					report(listener, 10 + (int)(completed * 70L / total), context.getString(R.string.cloud_downloading, ++completed, total));
 					File out = mapper.resolveLocalFile(staging, entry.localRelativePath);
 					ensureDirectory(out.getParentFile());
 					cloud.downloadFile(STS2_APP_ID, entry.remotePath, out, entry.size, entry.sha1);
@@ -139,7 +142,7 @@ public final class Sts2SteamCloudSyncManager {
 				}
 				if (session.needsRecheck()) session.checkApproval(collectLocalEntries(), remoteEntries);
 				session.beginWrite();
-				report(listener, 85, "Installing cloud files locally…");
+				report(listener, 85, context.getString(R.string.cloud_installing));
 				for (RemoteEntry entry : downloadEntries) {
 					File source = mapper.resolveLocalFile(staging, entry.localRelativePath);
 					File target = mapper.resolveLocalFile(getAccountRootDir(), entry.localRelativePath);
@@ -150,8 +153,8 @@ public final class Sts2SteamCloudSyncManager {
 				writeManifest(remoteEntries);
 				writeBaseline(collectLocalEntries(), remoteEntries);
 				SteamAuthStore.recordPullSuccess(context, session.steam);
-				String summary = session.pullSummary("Pulled " + downloadEntries.size() + " changed/missing Steam Cloud file(s); preserved " + (remoteEntries.size() - total) + " unchanged or locally modified. Backup: " + backup.getName(), total - downloadEntries.size());
-				writeDiagnostics("pull-summary.txt", summary + "\n");
+				String summary = session.pullSummary(context.getString(R.string.cloud_downloaded, "Steam Cloud", downloadEntries.size()), total - downloadEntries.size());
+				writeDiagnostics("pull-summary.txt", summary + "\nBackup: " + backup.getName() + "\n");
 				report(listener, 100, summary);
 				return summary;
 			} finally {
@@ -161,7 +164,7 @@ public final class Sts2SteamCloudSyncManager {
 	}
 
 	public String pushLocalChanges(boolean force, ProgressListener listener) throws Exception {
-		report(listener, 3, "Connecting to Steam Cloud…");
+		report(listener, 3, context.getString(R.string.cloud_connecting));
 		List<LocalEntry> localEntries = collectLocalEntries();
 		session.rememberUpload(localEntries);
 		try (Sts2SteamCloudClient cloud = connect()) {
@@ -180,7 +183,7 @@ public final class Sts2SteamCloudSyncManager {
 			if (uploadEntries.isEmpty()) {
 				writeManifest(remoteEntries);
 				writeBaseline(localEntries, remoteEntries);
-				return "No local Steam Cloud changes to upload.";
+				return context.getString(R.string.cloud_no_upload, "Steam Cloud");
 			}
 			List<String> remotePaths = new ArrayList<>();
 			for (LocalEntry entry : uploadEntries) {
@@ -189,30 +192,60 @@ public final class Sts2SteamCloudSyncManager {
 			}
 			if (session.needsRecheck()) session.rememberUpload(collectLocalEntries());
 			session.beginWrite();
-			report(listener, 20, "Starting upload batch…");
-			Sts2SteamCloudClient.UploadBatch batch = cloud.beginUploadBatch(STS2_APP_ID, remotePaths);
-			boolean completeOk = false;
+			report(listener, 20, context.getString(R.string.cloud_push));
+			long batchId = cloud.beginUploadBatch(STS2_APP_ID, remotePaths).getBatchId();
+			int total = uploadEntries.size();
 			try {
-				for (int i = 0; i < uploadEntries.size(); i++) {
+				for (int i = 0; i < total; i++) {
 					LocalEntry entry = uploadEntries.get(i);
-					report(listener, 25 + (int)((i * 60L) / Math.max(1, uploadEntries.size())), "Uploading " + (i + 1) + "/" + uploadEntries.size() + ": " + entry.localRelativePath);
-					cloud.uploadFile(STS2_APP_ID, entry.remotePath, entry.file, batch.getBatchId());
-					report(listener, 25 + (int)(((i + 1) * 60L) / Math.max(1, uploadEntries.size())), "Uploaded " + (i + 1) + "/" + uploadEntries.size() + ": " + entry.localRelativePath);
+					int percent = 25 + (int)(i * 60L / total);
+					report(listener, percent, context.getString(R.string.cloud_uploading, i + 1, total));
+					if (cloud.uploadFile(STS2_APP_ID, entry.remotePath, entry.file, batchId)
+							== Sts2SteamCloudClient.UploadResult.VERIFY_DUPLICATE) {
+						report(listener, percent, context.getString(R.string.cloud_verifying));
+						verifyUploads(Collections.singletonList(entry), listSupportedRemoteEntries(cloud));
+					}
 				}
-				completeOk = true;
-			} finally {
-				cloud.completeUploadBatch(STS2_APP_ID, batch.getBatchId(), completeOk ? EResult.OK : EResult.Fail);
+			} catch (Exception failure) {
+				try {
+					cloud.completeUploadBatch(STS2_APP_ID, batchId, EResult.Fail);
+				} catch (Exception cleanup) {
+					failure.addSuppressed(cleanup);
+				}
+				throw failure;
 			}
-			report(listener, 90, "Refreshing manifest…");
+			cloud.completeUploadBatch(STS2_APP_ID, batchId, EResult.OK);
+			report(listener, 90, context.getString(R.string.cloud_verifying));
 			List<RemoteEntry> refreshedRemote = listSupportedRemoteEntries(cloud);
+			verifyUploads(uploadEntries, refreshedRemote);
+			List<LocalEntry> current = collectLocalEntries();
+			session.rememberUpload(current);
+			session.requireCurrent();
 			writeManifest(refreshedRemote);
-			writeBaseline(collectLocalEntries(), refreshedRemote);
+			writeBaseline(current, refreshedRemote);
 			SteamAuthStore.recordPushSuccess(context, session.steam);
-			String summary = "Uploaded " + uploadEntries.size() + " Steam Cloud file(s).";
+			String summary = context.getString(R.string.cloud_uploaded, "Steam Cloud", total);
 			writeDiagnostics("push-summary.txt", summary + "\n");
 			report(listener, 100, summary);
 			return summary;
 		}
+	}
+
+	public static final class UnverifiedUpload extends IOException {
+		UnverifiedUpload(String path) { super("Steam Cloud did not confirm upload: " + path); }
+	}
+
+	// Both lists retain account-relative path order. A missing size or a different SDK path is not proof.
+	private static void verifyUploads(List<LocalEntry> uploads, List<RemoteEntry> remote) throws UnverifiedUpload {
+		int checked = 0;
+		for (RemoteEntry actual : remote) {
+			LocalEntry expected = uploads.get(checked);
+			if (!expected.localRelativePath.equalsIgnoreCase(actual.localRelativePath)) continue;
+			if (expected.size != actual.size || !CloudSaveSession.same(expected, actual)
+					|| !normalizeRemotePathKey(expected.remotePath).equals(normalizeRemotePathKey(actual.remotePath))) break;
+			if (++checked == uploads.size()) return;
+		}
+		throw new UnverifiedUpload(uploads.get(checked).remotePath);
 	}
 
 	private Sts2SteamCloudClient connect() throws Exception {
@@ -358,11 +391,7 @@ public final class Sts2SteamCloudSyncManager {
 				continue;
 			}
 			LocalEntry upload = localForRemotePath(local, remote);
-			if (force) {
-				if (remote == null || !local.sha1.equalsIgnoreCase(remote.sha1)) {
-					uploads.add(upload);
-				}
-			} else if (localChanged || remote == null) {
+			if (force || localChanged || remote == null) {
 				uploads.add(upload);
 			}
 		}
@@ -724,22 +753,6 @@ public final class Sts2SteamCloudSyncManager {
 
 		public List<String> getConflicts() {
 			return new ArrayList<>(conflicts);
-		}
-
-		public int getConflictCount() {
-			return conflicts.size();
-		}
-
-		public String getConflictSummary(int limit) {
-			if (conflicts.isEmpty()) {
-				return "";
-			}
-			int count = Math.max(1, Math.min(limit, conflicts.size()));
-			String summary = String.join(", ", conflicts.subList(0, count));
-			if (conflicts.size() > count) {
-				summary += ", … +" + (conflicts.size() - count);
-			}
-			return summary;
 		}
 
 		private static String summarizeConflicts(List<String> conflicts) {

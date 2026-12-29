@@ -2479,17 +2479,8 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 				next.run();
 				return;
 			}
-			boolean steam = provider == Provider.STEAM;
-			new MaterialAlertDialogBuilder(this)
-				.setTitle(steam ? R.string.steam_cloud_launch_sync_failed_title : R.string.webdav_cloud_launch_sync_failed_title)
-				.setMessage(getString(steam ? R.string.steam_cloud_launch_sync_failed_message : R.string.webdav_cloud_launch_sync_failed_message, result.message))
-				.setNegativeButton(android.R.string.cancel, null)
-				.setNeutralButton(steam ? R.string.steam_cloud_open_center : R.string.webdav_open_center, (dialog, which) -> {
-					if (steam) openSteamAccount();
-					else openWebDavCloud();
-				})
-				.setPositiveButton(R.string.launch_anyway, (dialog, which) -> prepareAndStartGame())
-				.show();
+			CloudSaveDialog.launchFailure(this, result, provider == Provider.STEAM ? this::openSteamAccount : this::openWebDavCloud,
+				this::prepareAndStartGame);
 		});
 		operation.before = this::createPreLaunchLocalSaveSnapshotIfNeeded;
 		operation.run(CloudSyncQueue.Action.PULL, false);
