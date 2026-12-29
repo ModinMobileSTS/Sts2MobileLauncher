@@ -4,7 +4,10 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import java.io.File;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 import static com.godot.game.ExtraSettingsRepository.KEY_PERFORMANCE_OVERLAY_MODE;
 import static com.godot.game.ExtraSettingsRepository.LEGACY_KEY_PERFORMANCE_OVERLAY_ENABLED;
@@ -22,6 +25,7 @@ public final class ExtraSettingsPreferences {
 	private static final String BIONIC_STEAM_PROFILE = "bionic_steam_profile.";
 	private static final String KEY_LOG_LEVEL = "log_level";
 	private static final String KEY_PERFORMANCE_RECORDING = "android_performance_recording_enabled";
+	private static final String KEY_SWAPPED_GAMEPADS = "android_swapped_gamepad_descriptors";
 	private static final String KEY_DISPLAY_REFRESH_RATE_MODE = "android_display_refresh_rate_mode";
 	private static final String LEGACY_KEY_HIGH_REFRESH_RATE_ENABLED = "android_high_refresh_rate_enabled";
 
@@ -108,6 +112,18 @@ public final class ExtraSettingsPreferences {
 
 	static void setPerformanceRecordingEnabled(Context context, boolean enabled) {
 		getPreferences(context).edit().putBoolean(KEY_PERFORMANCE_RECORDING, enabled).apply();
+	}
+
+	// Android can reuse input IDs after a disconnect. Only descriptors persist across launches.
+	static Set<String> swappedGamepads(Context context) {
+		return getPreferences(context).getStringSet(KEY_SWAPPED_GAMEPADS, Collections.emptySet());
+	}
+
+	static void setGamepadSwap(Context context, String descriptor, boolean enabled) {
+		Set<String> swapped = new HashSet<>(swappedGamepads(context));
+		if (enabled) swapped.add(descriptor);
+		else swapped.remove(descriptor);
+		getPreferences(context).edit().putStringSet(KEY_SWAPPED_GAMEPADS, swapped).apply();
 	}
 
 	public static String getPerformanceOverlayMode(Context context) {

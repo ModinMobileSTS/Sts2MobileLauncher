@@ -1,21 +1,36 @@
 package org.godotengine.godot.input;
 
 import android.content.Context;
+import android.hardware.input.InputManager;
 import android.util.SparseArray;
+import android.util.SparseBooleanArray;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 
+import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 
 import org.godotengine.godot.Godot;
 
 /** Preserves Godot's input queue and pool while adapting Android event sources. */
 public class GodotInputHandler extends GodotInputHandlerBase {
     private static final int LEFT_TRIGGER = 4, RIGHT_TRIGGER = 5;
+    private static volatile Set<String> launchSwaps = Collections.emptySet();
+    private final Set<String> swappedGamepads = launchSwaps;
+    private final SparseBooleanArray swappedDeviceIds = new SparseBooleanArray(0);
     private final SparseArray<TriggerAxes> triggerAxes = new SparseArray<>();
+    private final InputManager inputs;
+
+    /** The launcher supplies its read-only preference snapshot before creating Godot. */
+    public static void setSwappedGamepadsForLaunch(Set<String> descriptors) {
+        launchSwaps = descriptors;
+    }
+
     public GodotInputHandler(Context context, Godot godot) {
         super(context, godot);
+        inputs = context.getSystemService(InputManager.class);
     }
 
     // Godot numbers the device's sorted MotionRanges, excluding hats. The two
@@ -44,10 +59,16 @@ public class GodotInputHandler extends GodotInputHandlerBase {
     @Override public void onInputDeviceAdded(int deviceId) {
         super.onInputDeviceAdded(deviceId);
         Joystick joystick = mJoysticksDevices.get(deviceId);
-        if (joystick != null) triggerAxes.put(mJoystickIds.get(deviceId), new TriggerAxes(joystick.axes));
+        if (joystick == null) return;
+        triggerAxes.put(mJoystickIds.get(deviceId), new TriggerAxes(joystick.axes));
+        if (!swappedGamepads.isEmpty()) {
+            InputDevice device = inputs.getInputDevice(deviceId);
+            if (device != null && swappedGamepads.contains(device.getDescriptor())) swappedDeviceIds.put(deviceId, true);
+        }
     }
 
     @Override public void onInputDeviceRemoved(int deviceId) {
+        swappedDeviceIds.delete(deviceId);
         triggerAxes.remove(mJoystickIds.get(deviceId, -1));
         super.onInputDeviceRemoved(deviceId);
     }
@@ -100,11 +121,23 @@ public class GodotInputHandler extends GodotInputHandlerBase {
         }
     }
 
+    // Godot uses the method argument for joystick buttons and the original event for keyboard input.
+    private int gamepadKey(int code, KeyEvent event) {
+        if (swappedDeviceIds.size() == 0 || !swappedDeviceIds.get(event.getDeviceId())) return code;
+        return switch (code) {
+            case KeyEvent.KEYCODE_BUTTON_A -> KeyEvent.KEYCODE_BUTTON_B;
+            case KeyEvent.KEYCODE_BUTTON_B -> KeyEvent.KEYCODE_BUTTON_A;
+            case KeyEvent.KEYCODE_BUTTON_X -> KeyEvent.KEYCODE_BUTTON_Y;
+            case KeyEvent.KEYCODE_BUTTON_Y -> KeyEvent.KEYCODE_BUTTON_X;
+            default -> code;
+        };
+    }
+
     @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (triggerKey(keyCode, event, true)) return true;
         int previous = GodotInputSourceBridge.pushSource(GodotInputSourceBridge.keySource(keyCode, event));
         try {
-            return super.onKeyDown(keyCode, event);
+            return super.onKeyDown(gamepadKey(keyCode, event), event);
         } finally {
             GodotInputSourceBridge.popSource(previous);
         }
@@ -114,7 +147,7 @@ public class GodotInputHandler extends GodotInputHandlerBase {
         if (triggerKey(keyCode, event, false)) return true;
         int previous = GodotInputSourceBridge.pushSource(GodotInputSourceBridge.keySource(keyCode, event));
         try {
-            return super.onKeyUp(keyCode, event);
+            return super.onKeyUp(gamepadKey(keyCode, event), event);
         } finally {
             GodotInputSourceBridge.popSource(previous);
         }

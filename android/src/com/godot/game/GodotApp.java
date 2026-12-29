@@ -33,6 +33,7 @@ package com.godot.game;
 import org.godotengine.godot.Godot;
 import org.godotengine.godot.GodotActivity;
 import org.godotengine.godot.GodotFragment;
+import org.godotengine.godot.input.GodotInputHandler;
 import org.godotengine.godot.plugin.GodotPlugin;
 
 import org.fmod.FMOD;
@@ -204,6 +205,7 @@ public class GodotApp extends GodotActivity {
 			bionicSteam.start(steamId);
 		}
 		Sts2LogcatCollector.startForSelectedProfile(this);
+		GodotInputHandler.setSwappedGamepadsForLaunch(ExtraSettingsPreferences.swappedGamepads(this));
 		gameDir = new LaunchProfileManager(this).getSelectedGameDir();
 		logGodotAppLaunchSnapshot("onCreate_after_logcat_start");
 		GlesShaderCache.Mode cacheMode = RendererPreference.getShaderCacheMode(this);

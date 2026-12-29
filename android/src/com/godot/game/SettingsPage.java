@@ -7,9 +7,11 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.input.InputManager;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
@@ -44,8 +46,10 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 public final class SettingsPage {
 	private static final List<ResolutionOption> RESOLUTION_OPTIONS = Arrays.asList(
@@ -565,7 +569,56 @@ public final class SettingsPage {
 			R.string.peripheral_input_section_title, R.string.peripheral_input_section_subtitle, null));
 		addSwitchRow(content, R.drawable.ic_gamepad_24, R.string.peripheral_input_switch,
 			R.string.peripheral_input_hint, peripheral, onChange);
+		ExtraSettingsUi.addSmallSpacing(content, new GamepadSwitches());
 		return card;
+	}
+
+	private final class GamepadSwitches extends LinearLayout implements InputManager.InputDeviceListener {
+		private final InputManager inputs = getContext().getSystemService(InputManager.class);
+
+		GamepadSwitches() {
+			super(SettingsPage.this.context);
+			setOrientation(VERTICAL);
+		}
+
+		@Override protected void onAttachedToWindow() {
+			super.onAttachedToWindow();
+			inputs.registerInputDeviceListener(this, null);
+			refresh();
+		}
+
+		@Override protected void onDetachedFromWindow() {
+			inputs.unregisterInputDeviceListener(this);
+			super.onDetachedFromWindow();
+		}
+
+		@Override public void onInputDeviceAdded(int id) { refresh(); }
+		@Override public void onInputDeviceRemoved(int id) { refresh(); }
+		@Override public void onInputDeviceChanged(int id) { refresh(); }
+
+		private void refresh() {
+			removeAllViews();
+			Set<String> swapped = ExtraSettingsPreferences.swappedGamepads(context);
+			Set<String> shown = new HashSet<>();
+			for (int id : inputs.getInputDeviceIds()) {
+				InputDevice device = inputs.getInputDevice(id);
+				if (device == null || !(device.supportsSource(InputDevice.SOURCE_GAMEPAD)
+						|| device.supportsSource(InputDevice.SOURCE_JOYSTICK))) continue;
+				String descriptor = device.getDescriptor();
+				if (TextUtils.isEmpty(descriptor) || !shown.add(descriptor)) continue;
+				String name = device.getName();
+				if (device.getControllerNumber() > 0) name += " #" + device.getControllerNumber();
+				MaterialSwitch toggle = addSwitchRow(this, R.drawable.ic_gamepad_24, R.string.gamepad_swap_switch,
+					context.getString(R.string.gamepad_swap_hint, name), swapped.contains(descriptor),
+					ExtraSettingsUi.clickableCard(context), null);
+				toggle.setContentDescription(toggle.getContentDescription() + " · " + name);
+				bindSwitch(toggle, checked -> ExtraSettingsPreferences.setGamepadSwap(context, descriptor, checked));
+			}
+			if (shown.isEmpty()) {
+				addSwitchRow(this, R.drawable.ic_gamepad_24, R.string.gamepad_swap_switch,
+					R.string.gamepad_swap_connect, false).setEnabled(false);
+			}
+		}
 	}
 
 	private static void setTouchOptionsEnabled(View group, boolean enabled) {
@@ -1110,6 +1163,11 @@ public final class SettingsPage {
 
 	private MaterialSwitch addSwitchRow(LinearLayout parent, int iconRes, int titleRes, int hintRes, boolean checked,
 			MaterialCardView rowCard, MaterialButton details) {
+		return addSwitchRow(parent, iconRes, titleRes, hintRes == 0 ? null : context.getString(hintRes), checked, rowCard, details);
+	}
+
+	private MaterialSwitch addSwitchRow(LinearLayout parent, int iconRes, int titleRes, String hint, boolean checked,
+			MaterialCardView rowCard, MaterialButton details) {
 		rowCard.setCardBackgroundColor(ExtraSettingsUi.COLOR_SURFACE_VARIANT);
 		rowCard.setStrokeWidth(0);
 		rowCard.setRadius(ExtraSettingsUi.dp(context, 16));
@@ -1120,8 +1178,8 @@ public final class SettingsPage {
 		LinearLayout textColumn = ExtraSettingsUi.vertical(context);
 		row.addView(textColumn, labelParams());
 		textColumn.addView(ExtraSettingsUi.label(context, titleRes));
-		if (hintRes != 0) {
-			textColumn.addView(ExtraSettingsUi.caption(context, context.getString(hintRes)));
+		if (hint != null) {
+			textColumn.addView(ExtraSettingsUi.caption(context, hint));
 		}
 		MaterialSwitch switchView = new MaterialSwitch(context);
 		switchView.setContentDescription(context.getString(titleRes));

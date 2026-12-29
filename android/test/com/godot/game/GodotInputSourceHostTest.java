@@ -83,6 +83,7 @@ public class GodotInputSourceHostTest {
 	}
 
 	@After public void tearDown() throws Exception {
+		GodotInputHandler.setSwappedGamepadsForLaunch(java.util.Collections.emptySet());
 		GodotInputSourceBridge.unbind(godot);
 		drain();
 		renderer.shutdownNow();
@@ -140,7 +141,11 @@ public class GodotInputSourceHostTest {
 	}
 
 	private void connectPad(int id, int... axes) {
-		InputDeviceBuilder builder = InputDeviceBuilder.newBuilder().setId(id).setName("Test gamepad")
+		connectPad(id, "pad-" + id, axes);
+	}
+
+	private void connectPad(int id, String descriptor, int... axes) {
+		InputDeviceBuilder builder = InputDeviceBuilder.newBuilder().setId(id).setName("Test gamepad").setDescriptor(descriptor)
 			.setSources(InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_JOYSTICK);
 		for (int axis : axes) builder.addMotionRange(axis, InputDevice.SOURCE_JOYSTICK, 0, 1, 0, 0, 0);
 		pads.put(id, builder.build());
@@ -156,6 +161,58 @@ public class GodotInputSourceHostTest {
 			new MotionEvent.PointerProperties[] {pointer}, new MotionEvent.PointerCoords[] {coords},
 			0, 0, 1, 1, id, 0, InputDevice.SOURCE_JOYSTICK, 0);
 		try { assertTrue(input.onGenericMotionEvent(event)); } finally { event.recycle(); }
+	}
+
+	private void launchWithSavedGamepads() {
+		Application context = RuntimeEnvironment.getApplication();
+		context.getSystemService(InputManager.class).unregisterInputDeviceListener(input);
+		GodotInputHandler.setSwappedGamepadsForLaunch(ExtraSettingsPreferences.swappedGamepads(context));
+		input = new GodotInputHandler(context, godot);
+	}
+
+	@Test public void swappedFaceButtonsPreserveReleasesRepeatsAndOtherControls() throws Exception {
+		ExtraSettingsPreferences.setGamepadSwap(activity, "internal", true);
+		launchWithSavedGamepads();
+		connectPad(12, "internal");
+		connectPad(13, "external");
+		KeyEvent down = new KeyEvent(10, 10, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BUTTON_A, 0, 0, 12, 0, 0, InputDevice.SOURCE_GAMEPAD);
+		input.onKeyDown(down.getKeyCode(), down);
+		input.onKeyDown(down.getKeyCode(), KeyEvent.changeTimeRepeat(down, 20, 1));
+		keyPair(KeyEvent.KEYCODE_BUTTON_A, 13, 0, InputDevice.SOURCE_GAMEPAD);
+		input.onKeyUp(down.getKeyCode(), KeyEvent.changeAction(down, KeyEvent.ACTION_UP));
+		keyPair(KeyEvent.KEYCODE_BUTTON_B, 12, 0, InputDevice.SOURCE_GAMEPAD);
+		keyPair(KeyEvent.KEYCODE_BUTTON_X, 12, 0, InputDevice.SOURCE_JOYSTICK);
+		keyPair(KeyEvent.KEYCODE_BUTTON_Y, 12, 0, InputDevice.SOURCE_GAMEPAD);
+		keyPair(KeyEvent.KEYCODE_DPAD_LEFT, 12, 0, InputDevice.SOURCE_DPAD);
+		keyPair(KeyEvent.KEYCODE_BUTTON_R1, 12, 0, InputDevice.SOURCE_GAMEPAD);
+		keyPair(KeyEvent.KEYCODE_BUTTON_L2, 12, 0, InputDevice.SOURCE_GAMEPAD);
+		assertEquals(List.of("button/0/1/true", "button/1/0/true", "button/1/0/false", "button/0/1/false",
+			"button/0/0/true", "button/0/0/false", "button/0/3/true", "button/0/3/false", "button/0/2/true", "button/0/2/false",
+			"button/0/13/true", "button/0/13/false", "button/0/10/true", "button/0/10/false", "axis/0/4/1.0", "axis/0/4/0.0"), buffered);
+		assertTrue(boundaries.isEmpty());
+		buffered.clear();
+		keyPair(KeyEvent.KEYCODE_A, 7, 0, InputDevice.SOURCE_KEYBOARD);
+		pointerPair(false);
+		drain();
+		assertEquals(List.of("3:key/29/true", "3:key/29/false", "1:touch/0", "1:touch/1"), delivered);
+	}
+
+	@Test public void swapsFollowDescriptorsNotRecycledIdsAndOnlyChangeAtLaunch() {
+		ExtraSettingsPreferences.setGamepadSwap(activity, "internal", true);
+		launchWithSavedGamepads();
+		connectPad(12, "internal");
+		ExtraSettingsPreferences.setGamepadSwap(activity, "internal", false);
+		input.onInputDeviceRemoved(12);
+		connectPad(12, "external");
+		connectPad(22, "internal");
+		keyPair(KeyEvent.KEYCODE_BUTTON_X, 12, 0, InputDevice.SOURCE_GAMEPAD);
+		keyPair(KeyEvent.KEYCODE_BUTTON_X, 22, 0, InputDevice.SOURCE_GAMEPAD);
+		assertEquals(List.of("button/0/2/true", "button/0/2/false", "button/1/3/true", "button/1/3/false"), buffered);
+		launchWithSavedGamepads();
+		connectPad(22, "internal");
+		keyPair(KeyEvent.KEYCODE_BUTTON_A, 22, 0, InputDevice.SOURCE_GAMEPAD);
+		keyPair(KeyEvent.KEYCODE_BUTTON_X, 22, 0, InputDevice.SOURCE_GAMEPAD);
+		assertEquals(List.of("button/0/0/true", "button/0/0/false", "button/0/2/true", "button/0/2/false"), buffered);
 	}
 
 	@Test public void analogTriggersKeepPressureAndIgnoreCompanionButtonsAndPedalAliases() {

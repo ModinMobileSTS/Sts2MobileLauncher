@@ -19,6 +19,8 @@
 
 - **外设操作（PC 模式）**：`android_input_mode` 仅 `peripheral` 启用，其余按 `auto`。`GodotApp` 与 full compat 各自启动时取快照，不随恢复/热设置改变。仅暂停内置键盘、自动弹出与悬浮键鼠，保留手动系统键盘入口；操作预设、触控选项和表情置灰但不改值。回归：`PeripheralInputSettingsTest`。
 
+- **交换手柄 A/B 和 X/Y**：与 PC 模式和预设独立。仅对已连接手柄提供开关，按 Android 设备描述符记在本机 `sts2_extra_settings.android_swapped_gamepad_descriptors`，默认空，不写入存档。操作页挂载期间监听插拔，离开时注销。`GodotApp` 创建引擎前传入启动快照。回归：`PeripheralInputSettingsTest`、`GodotInputSourceHostTest`。
+
 ### 2.1 内置全键盘（`android_builtin_full_keyboard`）
 
 - 默认关闭，位于“设置 → 操作”，写入当前 profile 的 `settings.save` 且必须保留在 `AndroidSettingsMerge` 白名单。

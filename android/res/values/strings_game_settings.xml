@@ -741,6 +741,9 @@
     <string name="peripheral_input_section_subtitle">Input switches automatically by default.</string>
     <string name="peripheral_input_switch">Peripheral controls (PC mode)</string>
     <string name="peripheral_input_hint">Use original keyboard, mouse and gamepad controls on next launch. Touch won’t switch modes. Touch aids, floating controls and automatic keyboard pop-ups pause until you switch back. In-game changes require a compatible full pack (not v0.8.1 or the offline pack).</string>
+    <string name="gamepad_swap_switch">Swap gamepad A/B and X/Y</string>
+    <string name="gamepad_swap_hint">%1$s\nTurn on if the button letters are reversed in the game. Takes effect on next game launch.</string>
+    <string name="gamepad_swap_connect">Connect a gamepad to set its button layout. Each gamepad has its own setting.</string>
     <string name="welcome_done_title">Ready</string>
     <string name="welcome_done_subtitle">Finish setup and continue to the launcher overview.</string>
     <string name="welcome_enter_settings">Enter settings</string>
