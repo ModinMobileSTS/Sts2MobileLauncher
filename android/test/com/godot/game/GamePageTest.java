@@ -14,6 +14,9 @@ import android.widget.TextView;
 
 import androidx.appcompat.app.AppCompatActivity;
 
+import com.godot.game.steam.auth.SteamAuthPreferencesShadow;
+import com.godot.game.steam.auth.SteamAuthStore;
+
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
@@ -42,7 +45,8 @@ import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(manifest = Config.NONE, application = Application.class, sdk = 35, qualifiers = "en-rUS-w360dp-h400dp-mdpi", shadows = AndroidLinuxTestShadow.class)
+@Config(manifest = Config.NONE, application = Application.class, sdk = 35, qualifiers = "en-rUS-w360dp-h400dp-mdpi",
+	shadows = {AndroidLinuxTestShadow.class, SteamAuthPreferencesShadow.class}, instrumentedPackages = "com.godot.game.steam.auth")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 public class GamePageTest {
@@ -85,6 +89,30 @@ public class GamePageTest {
 	@After public void close() {
 		if (page != null) page.setPageActive(false);
 		host.close();
+	}
+
+	@Test public void accountChipDistinguishesSavedFromVerifiedAndDropsQueuedResultAfterLogout() throws Exception {
+		activity.getSharedPreferences("sts2_steam_auth", 0).edit()
+			.putString("account_name", "saved-account").putString("refresh_token", "test-token").commit();
+		fast.finish();
+		idle();
+		assertNotNull(text(R.string.steam_health_badge, activity.getString(R.string.steam_health_saved)));
+		assertTrue(SteamAuthStore.recordSuccessfulConnect(activity, SteamAuthStore.readAuthMaterial(activity), "22"));
+		assertFalse(SteamAuthStore.readSnapshot(activity).needsLogin());
+		page.refresh();
+		idle();
+		fast.finish();
+		idle();
+		assertNotNull(text(R.string.steam_health_badge, activity.getString(R.string.steam_health_verified)));
+		page.refresh();
+		idle();
+		fast.finish();
+		SteamAuthStore.clear(activity);
+		idle();
+		assertNull(text(R.string.steam_health_badge, activity.getString(R.string.steam_health_verified)));
+		fast.finish();
+		idle();
+		assertNotNull(text(R.string.game_steam_login));
 	}
 
 	@Test public void compactHomeIsActionableBeforeAnyReadsAndStatsRefreshInPlace() throws Exception {

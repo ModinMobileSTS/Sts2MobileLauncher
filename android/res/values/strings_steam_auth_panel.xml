@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="steam_panel_time_left">Time left: %1$02d:%2$02d</string>
+    <string name="steam_panel_email_title">Confirm by email</string>
+    <string name="steam_panel_qr_title">Steam sign-in QR code</string>
+    <string name="steam_panel_qr_unavailable">The QR code could not be displayed. Cancel this request and start a new sign-in.</string>
+    <string name="steam_panel_submit">Submit code</string>
+    <string name="steam_panel_invalid_code">Enter the 5 letters or numbers in your Steam Guard code.</string>
+    <string name="steam_panel_switch_device_code">Use a mobile authenticator code instead</string>
+    <string name="steam_panel_switch_device_confirmation">Approve in the Steam app instead</string>
+    <string name="steam_panel_switch_email_code">Use an email code instead</string>
+    <string name="steam_panel_switch_email_confirmation">Confirm by email instead</string>
+    <string name="steam_panel_retry">Try signing in again</string>
+</resources>

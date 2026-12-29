@@ -200,6 +200,22 @@ message CAuthentication_AllowedConfirmation {
   optional string associated_message = 2;
 }
 
+message CAuthentication_BeginAuthSessionViaQR_Request {
+  optional string device_friendly_name = 1;
+  optional EAuthTokenPlatformType platform_type = 2 [default = k_EAuthTokenPlatformType_Unknown];
+  optional CAuthentication_DeviceDetails device_details = 3;
+  optional string website_id = 4 [default = "Unknown"];
+}
+
+message CAuthentication_BeginAuthSessionViaQR_Response {
+  optional uint64 client_id = 1;
+  optional string challenge_url = 2;
+  optional bytes request_id = 3;
+  optional float interval = 4;
+  repeated CAuthentication_AllowedConfirmation allowed_confirmations = 5;
+  optional int32 version = 6;
+}
+
 message CAuthentication_BeginAuthSessionViaCredentials_Request {
   optional string device_friendly_name = 1;
   optional string account_name = 2;

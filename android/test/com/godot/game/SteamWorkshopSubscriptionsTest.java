@@ -10,6 +10,8 @@ import android.view.ViewGroup;
 import android.widget.TextView;
 import androidx.recyclerview.widget.RecyclerView;
 import com.godot.game.steam.auth.SteamAuthStore;
+import com.godot.game.steam.cloud.Sts2SteamCloudClient;
+import top.apricityx.workshop.steam.protocol.SteamAuthenticationException;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -24,6 +26,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -32,8 +35,9 @@ import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 35, application = Application.class,
-	shadows = { SteamWorkshopSubscriptionsTest.WorkshopAuthPrefs.class, SteamWorkshopSubscriptionsTest.Pages.class, AndroidLinuxTestShadow.class },
-	instrumentedPackages = { "com.godot.game.steam.auth" })
+	shadows = { SteamWorkshopSubscriptionsTest.WorkshopAuthPrefs.class, SteamWorkshopSubscriptionsTest.Pages.class,
+		SteamWorkshopSubscriptionsTest.TokenEndpoint.class, AndroidLinuxTestShadow.class },
+	instrumentedPackages = { "com.godot.game.steam.auth", "com.godot.game.steam.cloud" })
 @LooperMode(LooperMode.Mode.PAUSED)
 public class SteamWorkshopSubscriptionsTest {
 	private SteamWorkshopActivity activity;
@@ -42,6 +46,27 @@ public class SteamWorkshopSubscriptionsTest {
 	private static volatile Thread readingThread;
 	private static final AtomicInteger subscriptionCalls = new AtomicInteger();
 	private static volatile CountDownLatch pageStarted, allowPage;
+	private static final AtomicInteger verifications = new AtomicInteger();
+	private static volatile CountDownLatch logonStarted, allowLogon;
+	private static volatile Thread logonWorker;
+	private static volatile boolean rejectToken;
+
+	@Implements(value = Sts2SteamCloudClient.class, isInAndroidSdk = false)
+	public static class TokenEndpoint {
+		@Implementation protected void start() {
+			assertNotSame(Looper.getMainLooper(), Looper.myLooper());
+			verifications.incrementAndGet();
+		}
+		@Implementation protected void logOnWithRefreshToken(String account, String token) throws Exception {
+			assertEquals("first-account", account);
+			assertEquals("synthetic-token", token);
+			logonWorker = Thread.currentThread();
+			logonStarted.countDown();
+			assertTrue(allowLogon.await(10, TimeUnit.SECONDS));
+			if (rejectToken) throw new SteamAuthenticationException(27, "private transport detail", null);
+		}
+		@Implementation protected String getCurrentSteamId64() { return "22"; }
+	}
 
 	@Implements(value = SteamAuthStore.class, isInAndroidSdk = false)
 	public static class WorkshopAuthPrefs {
@@ -76,6 +101,11 @@ public class SteamWorkshopSubscriptionsTest {
 
 	@Before public void setUp() throws Exception {
 		reads.set(0);
+		verifications.set(0);
+		logonStarted = new CountDownLatch(1);
+		allowLogon = new CountDownLatch(1);
+		logonWorker = null;
+		rejectToken = false;
 		allowRead = null;
 		subscriptionCalls.set(0);
 		pageStarted = new CountDownLatch(1);
@@ -88,10 +118,78 @@ public class SteamWorkshopSubscriptionsTest {
 
 	@After public void tearDown() throws Exception {
 		if (allowRead != null) allowRead.countDown();
+		allowLogon.countDown();
+		if (logonWorker != null) logonWorker.join(TimeUnit.SECONDS.toMillis(10));
 		allowPage.countDown();
 		((Handler) field("mainHandler")).removeCallbacksAndMessages(null);
 		((ExecutorService) field("libraryExecutor")).shutdownNow();
 		activity.getSharedPreferences("sts2_steam_auth", Context.MODE_PRIVATE).edit().clear().commit();
+	}
+
+	@Test public void onlyExplicitVerifyStartsOneOnlineLogonAndRendersTheResult() throws Exception {
+		invoke("showSettings", new Class<?>[0]);
+		refreshAccount();
+		View verify = (View) field("verifySteamButton");
+		assertEquals(View.GONE, verify.getVisibility());
+		saveAccount("first-account", 1L);
+		refreshAccount();
+		assertEquals(View.VISIBLE, verify.getVisibility());
+		assertEquals(0, verifications.get());
+		assertTrue(((TextView) field("steamStatusText")).getText().toString().contains(activity.getString(R.string.steam_health_saved)));
+		verify.performClick();
+		assertTrue(logonStarted.await(10, TimeUnit.SECONDS));
+		assertFalse(verify.isEnabled());
+		assertTrue(((TextView) field("settingsSteamStatusText")).getText().toString().contains(activity.getString(R.string.steam_status_verifying)));
+		verify.performClick();
+		finishCheck();
+		assertEquals(1, verifications.get());
+		assertTrue(verify.isEnabled());
+		assertTrue(((TextView) field("steamStatusText")).getText().toString().contains(activity.getString(R.string.steam_health_verified)));
+		assertEquals("22", ((SteamAuthStore.AuthSnapshot) field("steamStatus")).steamId64);
+	}
+
+	@Test public void queuedSuccessfulCheckCannotReshowLoggedOutAccount() throws Exception {
+		saveAccount("first-account", 1L);
+		refreshAccount();
+		invoke("showSettings", new Class<?>[0]);
+		View verify = (View) field("verifySteamButton");
+		verify.performClick();
+		assertTrue(logonStarted.await(10, TimeUnit.SECONDS));
+		allowLogon.countDown();
+		logonWorker.join(TimeUnit.SECONDS.toMillis(10));
+		assertFalse(logonWorker.isAlive()); // Success is queued, not yet delivered to the screen.
+		FutureTask<Void> logout = new FutureTask<>(() -> SteamAuthStore.clear(activity), null);
+		new Thread(logout).start();
+		logout.get(10, TimeUnit.SECONDS);
+		shadowOf(Looper.getMainLooper()).idle();
+		awaitAccountRead();
+		assertEquals(View.GONE, verify.getVisibility());
+		assertEquals(activity.getString(R.string.workshop_steam_not_logged_in), ((TextView) field("settingsSteamStatusText")).getText().toString());
+		assertEquals(1, verifications.get());
+	}
+
+	@Test public void lateRejectedTokenDoesNotAppearOnNewAccount() throws Exception {
+		saveAccount("first-account", 1L);
+		refreshAccount();
+		invoke("showSettings", new Class<?>[0]);
+		rejectToken = true;
+		((View) field("verifySteamButton")).performClick();
+		assertTrue(logonStarted.await(10, TimeUnit.SECONDS));
+		saveAccount("second-account", 2L);
+		finishCheck();
+		String detail = ((TextView) field("settingsSteamStatusText")).getText().toString();
+		assertTrue(detail.contains("second-account"));
+		assertTrue(detail.contains(activity.getString(R.string.steam_health_saved_detail)));
+		assertFalse(detail.contains("first-account"));
+		assertFalse(detail.contains("private transport detail"));
+		assertEquals(1, verifications.get());
+	}
+
+	private void finishCheck() throws Exception {
+		allowLogon.countDown();
+		logonWorker.join(TimeUnit.SECONDS.toMillis(10));
+		assertFalse(logonWorker.isAlive());
+		shadowOf(Looper.getMainLooper()).idle();
 	}
 
 	@Test public void switchingAccountWhileLoadingClearsPreviousSubscriptionsAndRejectsLateResults() throws Exception {

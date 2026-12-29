@@ -29,10 +29,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -45,7 +45,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 class OkHttpSteamCmSession(
-    private val client: OkHttpClient = newDefaultOkHttpClient(),
+    private val client: WebSocket.Factory = newDefaultOkHttpClient(),
     private val machineName: String = DEFAULT_MACHINE_NAME,
     private val machineId: ByteArray = defaultSteamMachineId(),
     private val connectBudgetMs: Long? = null,
@@ -74,14 +74,20 @@ class OkHttpSteamCmSession(
 
     override val currentSession: StateFlow<SessionContext?> = _currentSession
 
+    private val login: SteamLoginCm.Candidates?
+        get() = reconnectPlan?.servers as? SteamLoginCm.Candidates
+
+    private fun List<CmServer>.snapshot(): List<CmServer> =
+        if (this is SteamLoginCm.Candidates) this else toList()
+
     override suspend fun connect(servers: List<CmServer>) {
-        reconnectPlan = ReconnectPlan.TransportOnly(servers.toList())
+        reconnectPlan = ReconnectPlan.TransportOnly(servers.snapshot())
         ensureConnected(servers)
     }
 
     override suspend fun connectAnonymous(servers: List<CmServer>): SessionContext {
         currentSession.value?.let { return it }
-        reconnectPlan = ReconnectPlan.Anonymous(servers.toList())
+        reconnectPlan = ReconnectPlan.Anonymous(servers.snapshot())
         ensureConnected(servers)
         return startLogon(
             requestLabel = "anonymous",
@@ -109,7 +115,7 @@ class OkHttpSteamCmSession(
     ): SessionContext {
         currentSession.value?.let { return it }
         reconnectPlan = ReconnectPlan.RefreshToken(
-            servers = servers.toList(),
+            servers = servers.snapshot(),
             account = account,
         )
         ensureConnected(servers)
@@ -143,30 +149,46 @@ class OkHttpSteamCmSession(
         require(servers.isNotEmpty()) { "No Steam CM servers available" }
 
         var lastError: Exception? = null
-        val routes = SteamNetworkRoutes.current.cm
+        val login = login
+        val routes = if (login == null) SteamNetworkRoutes.current.cm else null
         val started = System.nanoTime()
-        // Some mobile networks drop 270xx entirely. Keep known-good endpoints first, then
-        // give a standard HTTPS port a chance within the short Workshop handshake budget.
-        val candidates = if (connectBudgetMs == null) servers else servers.sortedBy { !it.endpoint.endsWith(":443") }
-        val orderedServers = routes.order(candidates, CmServer::endpoint)
+        // Workshop keeps its own interactive handshake budget. Login results are already ordered
+        // against an isolated, per-network history and carry the time spent on discovery.
+        val orderedServers = if (routes == null) servers else {
+            val candidates = if (connectBudgetMs == null) servers else servers.sortedBy { !it.endpoint.endsWith(":443") }
+            routes.order(candidates, CmServer::endpoint)
+        }
         for (server in rotateServers(orderedServers)) {
             currentCoroutineContext().ensureActive()
-            // Workshop lookups have an interactive budget across all candidates, not per host.
-            // Login, Cloud and depot sessions keep their own original timeout policy.
-            val remaining = connectBudgetMs?.let { it - (System.nanoTime() - started) / 1_000_000L }
-            if (remaining != null && remaining <= 0) break
-            val timeout = remaining?.coerceAtMost(3_500L) ?: REQUEST_TIMEOUT_MS
+            if (login != null && !login.isCurrent()) break
+            val dialStarted = login?.nowMs() ?: 0L
+            val timeout = login?.remainingMs(dialStarted) ?: connectBudgetMs?.let {
+                (it - (System.nanoTime() - started) / 1_000_000L).coerceAtMost(3_500L)
+            } ?: REQUEST_TIMEOUT_MS
+            if (timeout <= 0L) break
             try {
                 if (withTimeoutOrNull(timeout) { connectSingleServer(server) } == null) {
                     throw java.net.SocketTimeoutException("Steam CM handshake timed out")
                 }
-                routes.reachable(server.endpoint)
+                if (login != null) {
+                    if (!login.isCurrent()) throw IOException("Steam login network changed")
+                    synchronized(transportLock) {
+                        if (webSocket == null) throw IOException("Steam login websocket disconnected")
+                        login.reachable(server, dialStarted)
+                    }
+                } else {
+                    routes?.reachable(server.endpoint)
+                }
                 return
             } catch (error: Exception) {
                 closeTransport(abort = true)
                 currentCoroutineContext().ensureActive()
-                lastError = error
-                routes.unavailable(server.endpoint)
+                if (login != null) {
+                    login.unavailable(server)
+                } else {
+                    lastError = error
+                    routes?.unavailable(server.endpoint)
+                }
             }
         }
 
@@ -176,6 +198,7 @@ class OkHttpSteamCmSession(
     private suspend fun connectSingleServer(server: CmServer) {
         val deferred = CompletableDeferred<Unit>()
         val request = Request.Builder().url(server.websocketUri).build()
+        val login = login
 
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -198,16 +221,26 @@ class OkHttpSteamCmSession(
                     // A timed-out socket can finish closing after the next candidate has opened.
                     if (this@OkHttpSteamCmSession.webSocket !== webSocket) return
                     this@OkHttpSteamCmSession.webSocket = null
-                    failActiveState(t)
-                    deferred.completeExceptionallyIfNeeded(t)
+                    val failure = if (login == null) t else IOException("Steam login websocket disconnected")
+                    if (deferred.isCompleted) login?.unavailable(server)
+                    failActiveState(failure)
+                    deferred.completeExceptionallyIfNeeded(failure)
                 }
             }
 
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                if (login == null) return
+                // Waiting for a close handshake must not hold up an in-flight login response.
+                onFailure(webSocket, IOException("Steam login websocket closing"), null)
+                webSocket.cancel()
+            }
+
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                onFailure(webSocket, IOException("Steam websocket closed: $code $reason"), null)
+                onFailure(webSocket, IOException("Steam websocket closed: $code"), null)
             }
         }
 
+        login?.dialing()
         synchronized(transportLock) { webSocket = client.newWebSocket(request, listener) }
         deferred.await()
     }
@@ -248,7 +281,8 @@ class OkHttpSteamCmSession(
     }
 
     private suspend fun <T : Any> CompletableDeferred<T>.awaitResponse(): T {
-        val budget = connectBudgetMs ?: return withTimeout(REQUEST_TIMEOUT_MS) { await() }
+        if (connectBudgetMs == null && login == null) return withTimeout(REQUEST_TIMEOUT_MS) { await() }
+        val budget = connectBudgetMs ?: REQUEST_TIMEOUT_MS
         // A request deadline is a transport failure; cancellation of the caller still propagates.
         return withTimeoutOrNull(budget) { await() }
             ?: throw java.net.SocketTimeoutException("Steam CM response timed out")
@@ -365,7 +399,7 @@ class OkHttpSteamCmSession(
         methodName: String,
         request: MessageLite,
         parser: Parser<T>,
-    ): T = retryRecoverableRequest {
+    ): T = retryRecoverableRequest(allowReplay = methodName.canReplayAfterDisconnect()) {
         if (webSocket == null) {
             throw SteamProtocolException("Steam CM session is not connected")
         }
@@ -517,7 +551,7 @@ class OkHttpSteamCmSession(
     }
 
     override fun close() {
-        closeTransport()
+        closeTransport(abort = login != null)
     }
 
     private fun closeTransport(abort: Boolean = false) {
@@ -576,22 +610,43 @@ class OkHttpSteamCmSession(
 
     private suspend fun reconnectForRetry() {
         val plan = reconnectPlan ?: throw SteamProtocolException("No saved Steam connection plan to retry request")
-        closeTransport()
+        val login = login
+        closeTransport(abort = login != null)
+        val servers = login?.refresh() ?: plan.servers
         when (plan) {
-            is ReconnectPlan.TransportOnly -> connect(plan.servers)
-            is ReconnectPlan.Anonymous -> connectAnonymous(plan.servers)
-            is ReconnectPlan.RefreshToken -> connectWithRefreshToken(plan.servers, plan.account)
+            is ReconnectPlan.TransportOnly -> connect(servers)
+            is ReconnectPlan.Anonymous -> connectAnonymous(servers)
+            is ReconnectPlan.RefreshToken -> connectWithRefreshToken(servers, plan.account)
         }
     }
 
-    private suspend fun <T> retryRecoverableRequest(block: suspend () -> T): T {
-        var shouldRetry = true
+    // A missing response does not tell us whether Steam processed a Begin, Guard code or token
+    // mutation. Only explicitly read-only authentication requests can be sent a second time.
+    private fun String.canReplayAfterDisconnect(): Boolean =
+        !startsWith("Authentication.") || this == "Authentication.GetPasswordRSAPublicKey#1" ||
+            this == "Authentication.PollAuthSessionStatus#1"
+
+    private suspend fun <T> retryRecoverableRequest(allowReplay: Boolean = true, block: suspend () -> T): T {
+        var shouldRetry = allowReplay
+        // A Guard prompt may have been idle for minutes. Reconnect before the first send only.
+        login?.let { plan ->
+            currentCoroutineContext().ensureActive()
+            if (webSocket == null || !plan.isCurrent()) reconnectForRetry()
+        }
         while (true) {
             try {
+                currentCoroutineContext().ensureActive()
                 return block()
             } catch (error: Throwable) {
-                currentCoroutineContext().ensureActive()
-                if (!shouldRetry || !isRecoverableConnectionFailure(error)) {
+                val login = login
+                if (!currentCoroutineContext().isActive) {
+                    if (login != null) closeTransport(abort = true)
+                    currentCoroutineContext().ensureActive()
+                }
+                if (!isRecoverableConnectionFailure(error)) throw error
+                if (login != null) currentServer?.let(login::unavailable)
+                if (!shouldRetry) {
+                    if (login != null) closeTransport(abort = true)
                     throw error
                 }
                 shouldRetry = false
@@ -655,7 +710,9 @@ class OkHttpSteamCmSession(
                     SteamServiceMethodException(
                         methodName = methodName,
                         resultCode = packet.header.eresult,
-                        steamMessage = if (packet.header.hasErrorMessage()) packet.header.errorMessage else null,
+                        steamMessage = if (!methodName.startsWith("Authentication.") && packet.header.hasErrorMessage()) {
+                            packet.header.errorMessage
+                        } else null,
                     ),
                 )
                 return

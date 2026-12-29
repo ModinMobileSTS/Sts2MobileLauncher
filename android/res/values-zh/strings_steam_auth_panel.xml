@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="steam_panel_time_left">剩余时间：%1$02d:%2$02d</string>
+    <string name="steam_panel_email_title">请在邮件中确认登录</string>
+    <string name="steam_panel_qr_title">Steam 登录二维码</string>
+    <string name="steam_panel_qr_unavailable">无法显示二维码。请取消本次请求后重新登录。</string>
+    <string name="steam_panel_submit">提交验证码</string>
+    <string name="steam_panel_invalid_code">请输入 5 位 Steam Guard 验证码，只能包含英文字母和数字。</string>
+    <string name="steam_panel_switch_device_code">改用手机令牌动态码</string>
+    <string name="steam_panel_switch_device_confirmation">改用 Steam 手机应用确认</string>
+    <string name="steam_panel_switch_email_code">改用邮箱验证码</string>
+    <string name="steam_panel_switch_email_confirmation">改为在邮件中确认</string>
+    <string name="steam_panel_retry">重新登录</string>
+</resources>

@@ -5,6 +5,8 @@ import top.apricityx.workshop.steam.proto.CAuthentication_AccessToken_GenerateFo
 import top.apricityx.workshop.steam.proto.CAuthentication_AllowedConfirmation
 import top.apricityx.workshop.steam.proto.CAuthentication_BeginAuthSessionViaCredentials_Request
 import top.apricityx.workshop.steam.proto.CAuthentication_BeginAuthSessionViaCredentials_Response
+import top.apricityx.workshop.steam.proto.CAuthentication_BeginAuthSessionViaQR_Request
+import top.apricityx.workshop.steam.proto.CAuthentication_BeginAuthSessionViaQR_Response
 import top.apricityx.workshop.steam.proto.CAuthentication_DeviceDetails
 import top.apricityx.workshop.steam.proto.CAuthentication_GetPasswordRSAPublicKey_Request
 import top.apricityx.workshop.steam.proto.CAuthentication_GetPasswordRSAPublicKey_Response
@@ -18,12 +20,15 @@ import top.apricityx.workshop.steam.proto.EAuthSessionGuardType
 import top.apricityx.workshop.steam.proto.EAuthTokenPlatformType
 import top.apricityx.workshop.steam.proto.ESessionPersistence
 import top.apricityx.workshop.steam.proto.ETokenRenewalType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.io.Closeable
 import java.io.IOException
 import java.math.BigInteger
@@ -40,90 +45,89 @@ class SteamAuthenticationClient(
     suspend fun beginAuthSession(
         details: SteamAuthSessionDetails,
         debugLogger: ((String) -> Unit)? = null,
-    ): SteamCredentialAuthSession {
-        val cmServers = directoryClient.loadServers()
-        val session = sessionFactory()
-        try {
-            debugLogger.log("Protocol: loaded ${cmServers.size} CM server candidate(s) for credential auth.")
-            session.connect(cmServers)
-            debugLogger.log("Protocol: connected to Steam CM for credential auth.")
-            debugLogger.log("Protocol: requesting RSA public key account=${details.username.maskForLog()}.")
-            val publicKey = session.callServiceMethod(
-                methodName = "Authentication.GetPasswordRSAPublicKey#1",
-                request = CAuthentication_GetPasswordRSAPublicKey_Request.newBuilder()
-                    .setAccountName(details.username)
-                    .build(),
-                parser = CAuthentication_GetPasswordRSAPublicKey_Response.parser(),
-            )
-            debugLogger.log(
-                "Protocol: received RSA public key timestamp=${publicKey.timestamp} modulusBytes=${publicKey.publickeyMod.length / 2}.",
-            )
-            val encryptedPassword = encryptPassword(details.password, publicKey)
-            debugLogger.log("Protocol: encrypted password length=${encryptedPassword.length}.")
-
-            debugLogger.log(
-                "Protocol: beginning auth session websiteId=${details.websiteId} guardDataPresent=${!details.guardData.isNullOrBlank()} deviceName=${details.deviceFriendlyName}.",
-            )
-            val beginResponse = session.callServiceMethod(
-                methodName = "Authentication.BeginAuthSessionViaCredentials#1",
-                request = buildBeginAuthSessionRequest(
-                    details = details,
-                    encryptedPassword = encryptedPassword,
-                    encryptionTimestamp = publicKey.timestamp,
-                ),
-                parser = CAuthentication_BeginAuthSessionViaCredentials_Response.parser(),
-            )
-
-            val challenges = beginResponse.allowedConfirmationsList
-                .map(::mapChallenge)
-                .sortedBy(SteamGuardChallenge::sortOrder)
-            debugLogger.log(
-                "Protocol: auth session started steamId=${beginResponse.steamid} clientId=${beginResponse.clientId} intervalSeconds=${beginResponse.interval} challenges=${challenges.summaryForLog()}.",
-            )
-
-            return SteamCredentialAuthSession(
-                session = session,
-                handle = SteamAuthTransactionHandle.create(
-                    accountName = details.username,
-                    guardData = details.guardData,
-                    steamId = beginResponse.steamid,
-                    clientId = beginResponse.clientId,
-                    requestId = beginResponse.requestId.toByteArray(),
-                    pollingIntervalMillis = (beginResponse.interval * 1_000f).toLong().coerceAtLeast(1_000L),
-                    challenges = challenges,
-                ),
-                connectionFactory = { connectFreshSession(debugLogger) },
-                debugLogger = debugLogger,
-            )
-        } catch (error: Throwable) {
-            debugLogger.log("Protocol: credential auth failed ${error::class.java.simpleName}: ${error.message.orEmpty()}")
-            session.close()
-            throw error.asAuthenticationStartException("Steam 登录失败")
-        }
+    ): SteamCredentialAuthSession = openAuthSession(debugLogger) { session ->
+        debugLogger?.invoke("key")
+        val publicKey = session.callServiceMethod(
+            methodName = "Authentication.GetPasswordRSAPublicKey#1",
+            request = CAuthentication_GetPasswordRSAPublicKey_Request.newBuilder()
+                .setAccountName(details.username)
+                .build(),
+            parser = CAuthentication_GetPasswordRSAPublicKey_Response.parser(),
+        )
+        val request = buildBeginAuthSessionRequest(
+            details = details,
+            encryptedPassword = encryptPassword(details.password, publicKey),
+            encryptionTimestamp = publicKey.timestamp,
+        )
+        debugLogger?.invoke("begin")
+        val response = session.callServiceMethod(
+            methodName = "Authentication.BeginAuthSessionViaCredentials#1",
+            request = request,
+            parser = CAuthentication_BeginAuthSessionViaCredentials_Response.parser(),
+        )
+        SteamAuthTransactionHandle.create(
+            accountName = details.username,
+            guardData = details.guardData,
+            steamId = response.steamid,
+            clientId = response.clientId,
+            requestId = response.requestId.toByteArray(),
+            pollingIntervalMillis = response.interval.toPollIntervalMillis(),
+            challenges = response.allowedConfirmationsList.map(::mapChallenge).sortedBy(SteamGuardChallenge::sortOrder),
+        )
     }
 
-    /**
-     * Rebuilds an in-flight credentials transaction on a fresh, unauthenticated CM connection.
-     * The handle contains no password and is sufficient for PollAuthSessionStatus and guard-code submission.
-     */
+    suspend fun beginQrAuthSession(
+        deviceFriendlyName: String,
+        debugLogger: ((String) -> Unit)? = null,
+    ): SteamCredentialAuthSession = openAuthSession(debugLogger) { session ->
+        val request = CAuthentication_BeginAuthSessionViaQR_Request.newBuilder()
+            .setWebsiteId(DEFAULT_WEBSITE_ID)
+            .setDeviceDetails(deviceDetails(deviceFriendlyName, DEFAULT_CLIENT_OS_TYPE))
+            .build()
+        debugLogger?.invoke("begin")
+        val response = session.callServiceMethod(
+            methodName = "Authentication.BeginAuthSessionViaQR#1",
+            request = request,
+            parser = CAuthentication_BeginAuthSessionViaQR_Response.parser(),
+        )
+        SteamAuthTransactionHandle.create(
+            accountName = "",
+            guardData = null,
+            steamId = 0L,
+            clientId = response.clientId,
+            requestId = response.requestId.toByteArray(),
+            pollingIntervalMillis = response.interval.toPollIntervalMillis(),
+            challenges = emptyList(),
+            qrChallengeUrl = response.challengeUrl,
+        )
+    }
+
+    /** Reopens only the transport. Neither credentials nor a second Begin are needed to resume. */
     suspend fun resumeAuthSession(
         handle: SteamAuthTransactionHandle,
         debugLogger: ((String) -> Unit)? = null,
     ): SteamCredentialAuthSession {
-        if (handle.isExpired()) {
-            throw SteamAuthTransactionExpiredException(handle.transactionId, handle.expiresAtEpochMillis)
-        }
+        handle.requireUnexpired()
+        return openAuthSession(debugLogger) { handle }
+    }
+
+    private suspend fun openAuthSession(
+        debugLogger: ((String) -> Unit)?,
+        getHandle: suspend (SteamCmSession) -> SteamAuthTransactionHandle,
+    ): SteamCredentialAuthSession {
         val session = connectFreshSession(debugLogger)
-        debugLogger.log(
-            "Protocol: resumed auth transaction id=${handle.transactionId} steamId=${handle.steamId} " +
-                "clientId=${handle.effectiveClientId} phase=${handle.phase.name}.",
-        )
-        return SteamCredentialAuthSession(
-            session = session,
-            handle = handle,
-            connectionFactory = { connectFreshSession(debugLogger) },
-            debugLogger = debugLogger,
-        )
+        try {
+            val handle = getHandle(session)
+            handle.requireUnexpired()
+            return SteamCredentialAuthSession(
+                session = session,
+                handle = handle,
+                connectionFactory = { connectFreshSession(debugLogger) },
+            )
+        } catch (error: Throwable) {
+            session.close()
+            throw error.asAuthenticationOperationException("Steam 登录失败")
+        }
     }
 
     suspend fun generateAccessTokenForApp(
@@ -131,14 +135,12 @@ class SteamAuthenticationClient(
         allowRenewal: Boolean,
         debugLogger: ((String) -> Unit)? = null,
     ): SteamWebAccessTokens {
+        debugLogger?.invoke("directory")
         val cmServers = directoryClient.loadServers()
         return sessionFactory().use { session ->
             try {
-                debugLogger.log(
-                    "Protocol: generating access token steamId=${account.steamId} account=${account.accountName.maskForLog()} allowRenewal=$allowRenewal cmServers=${cmServers.size}.",
-                )
+                debugLogger?.invoke("connect")
                 session.connectWithRefreshToken(cmServers, account)
-                debugLogger.log("Protocol: connected to Steam CM with refresh token.")
                 val response = session.callServiceMethod(
                     methodName = "Authentication.GenerateAccessTokenForApp#1",
                     request = CAuthentication_AccessToken_GenerateForApp_Request.newBuilder()
@@ -154,15 +156,11 @@ class SteamAuthenticationClient(
                         .build(),
                     parser = CAuthentication_AccessToken_GenerateForApp_Response.parser(),
                 )
-                debugLogger.log(
-                    "Protocol: generated access token accessLength=${response.accessToken.length} refreshUpdated=${response.refreshToken.isNotBlank()}.",
-                )
                 SteamWebAccessTokens(
                     accessToken = response.accessToken,
                     refreshToken = response.refreshToken.takeIf(String::isNotBlank),
                 )
             } catch (error: Throwable) {
-                debugLogger.log("Protocol: GenerateAccessTokenForApp failed ${error::class.java.simpleName}: ${error.message.orEmpty()}")
                 throw error.asAuthenticationException("生成 Steam Web Token 失败")
             }
         }
@@ -173,14 +171,12 @@ class SteamAuthenticationClient(
         tokenId: ULong,
         debugLogger: ((String) -> Unit)? = null,
     ) {
+        debugLogger?.invoke("directory")
         val cmServers = directoryClient.loadServers()
         sessionFactory().use { session ->
             try {
-                debugLogger.log(
-                    "Protocol: revoking refresh token tokenId=$tokenId steamId=${account.steamId} cmServers=${cmServers.size}.",
-                )
+                debugLogger?.invoke("connect")
                 session.connectWithRefreshToken(cmServers, account)
-                debugLogger.log("Protocol: connected to Steam CM for refresh-token revocation.")
                 session.callServiceMethod(
                     methodName = "Authentication.RevokeRefreshToken#1",
                     request = CAuthentication_RefreshToken_Revoke_Request.newBuilder()
@@ -189,9 +185,7 @@ class SteamAuthenticationClient(
                         .build(),
                     parser = CAuthentication_RefreshToken_Revoke_Response.parser(),
                 )
-                debugLogger.log("Protocol: refresh token revoked successfully.")
             } catch (error: Throwable) {
-                debugLogger.log("Protocol: RevokeRefreshToken failed ${error::class.java.simpleName}: ${error.message.orEmpty()}")
                 throw error.asAuthenticationException("撤销 Steam Refresh Token 失败")
             }
         }
@@ -200,15 +194,17 @@ class SteamAuthenticationClient(
     private suspend fun connectFreshSession(
         debugLogger: ((String) -> Unit)?,
     ): SteamCmSession {
-        val cmServers = directoryClient.loadServers()
-        val session = sessionFactory()
+        var session: SteamCmSession? = null
         try {
-            debugLogger.log("Protocol: opening fresh unauthenticated CM connection candidates=${cmServers.size}.")
-            session.connect(cmServers)
+            debugLogger?.invoke("directory")
+            val servers = directoryClient.loadServers()
+            session = sessionFactory()
+            debugLogger?.invoke("connect")
+            session.connect(servers)
             return session
         } catch (error: Throwable) {
-            session.close()
-            throw error
+            session?.close()
+            throw error.asAuthenticationOperationException("Steam 登录连接失败")
         }
     }
 }
@@ -217,7 +213,6 @@ class SteamCredentialAuthSession internal constructor(
     session: SteamCmSession,
     handle: SteamAuthTransactionHandle,
     private val connectionFactory: suspend () -> SteamCmSession,
-    private val debugLogger: ((String) -> Unit)? = null,
 ) : Closeable {
     private val operationMutex = Mutex()
     private val stateLock = Any()
@@ -266,94 +261,69 @@ class SteamCredentialAuthSession internal constructor(
         if (exportHandle().selectedChallengeType != type) {
             selectChallenge(type)
         }
+        val current = exportHandle()
         try {
-            debugLogger.log("Protocol: submitting Steam Guard code type=${type.name} codeLength=${code.length}.")
-            withConnectionRetries("UpdateAuthSessionWithSteamGuardCode") { activeSession ->
-                val current = exportHandle()
-                activeSession.callServiceMethod(
-                    methodName = "Authentication.UpdateAuthSessionWithSteamGuardCode#1",
-                    request = CAuthentication_UpdateAuthSessionWithSteamGuardCode_Request.newBuilder()
-                        .setClientId(current.effectiveClientId)
-                        .setSteamid(current.steamId)
-                        .setCode(code)
-                        .setCodeType(type.toProto())
-                        .build(),
-                    parser = CAuthentication_UpdateAuthSessionWithSteamGuardCode_Response.parser(),
-                )
-            }
-            synchronized(stateLock) {
-                handle = handle.withPhase(SteamAuthTransactionPhase.POLLING)
-            }
-            debugLogger.log("Protocol: Steam Guard code accepted by service.")
-            exportHandle()
+            // A lost response does not mean the code was not consumed. Reconcile by polling, never by replaying it.
+            session.callServiceMethod(
+                methodName = "Authentication.UpdateAuthSessionWithSteamGuardCode#1",
+                request = CAuthentication_UpdateAuthSessionWithSteamGuardCode_Request.newBuilder()
+                    .setClientId(current.effectiveClientId)
+                    .setSteamid(current.steamId)
+                    .setCode(code)
+                    .setCodeType(type.toProto())
+                    .build(),
+                parser = CAuthentication_UpdateAuthSessionWithSteamGuardCode_Response.parser(),
+            )
         } catch (error: Throwable) {
-            if (error is SteamServiceMethodException && error.resultCode == STEAM_RESULT_DUPLICATE_REQUEST) {
-                // Steam returns DuplicateRequest when the mobile approval wins the race with a code.
-                // The transaction is still valid and the next status poll will complete it.
-                synchronized(stateLock) {
-                    handle = handle.withPhase(SteamAuthTransactionPhase.POLLING)
-                }
-                debugLogger.log("Protocol: Steam Guard code raced with remote approval; continuing to poll.")
-                return@withLock exportHandle()
+            // DuplicateRequest: mobile approval won the race with the code. Poll as on success.
+            if (error !is SteamServiceMethodException || error.resultCode != STEAM_RESULT_DUPLICATE_REQUEST) {
+                throw error.asAuthenticationOperationException("提交 Steam Guard 验证码失败", current)
             }
-            debugLogger.log("Protocol: UpdateAuthSessionWithSteamGuardCode failed ${error::class.java.simpleName}: ${error.message.orEmpty()}")
-            throw error.asAuthenticationOperationException("提交 Steam Guard 验证码失败", exportHandle())
+        }
+        requireActiveTransaction()
+        synchronized(stateLock) {
+            handle = handle.withPhase(SteamAuthTransactionPhase.POLLING)
+            handle
         }
     }
 
     suspend fun pollStatus(): SteamAuthPollResult? = operationMutex.withLock {
         requireActiveTransaction()
+        val current = exportHandle()
         try {
-            val beforePoll = exportHandle()
-            debugLogger.log("Protocol: polling auth session status clientId=${beforePoll.effectiveClientId}.")
-            val response = withConnectionRetries("PollAuthSessionStatus") { activeSession ->
-                val current = exportHandle()
-                activeSession.callServiceMethod(
-                    methodName = "Authentication.PollAuthSessionStatus#1",
-                    request = CAuthentication_PollAuthSessionStatus_Request.newBuilder()
-                        .setClientId(current.effectiveClientId)
-                        .setRequestId(com.google.protobuf.ByteString.copyFrom(current.requestId))
-                        .build(),
-                    parser = CAuthentication_PollAuthSessionStatus_Response.parser(),
-                )
-            }
-            if (response.newClientId != 0L) {
+            val request = CAuthentication_PollAuthSessionStatus_Request.newBuilder()
+                .setClientId(current.effectiveClientId)
+                .setRequestId(com.google.protobuf.ByteString.copyFrom(current.requestId))
+                .build()
+            val response = pollWithConnectionRecovery(request)
+            requireActiveTransaction()
+            val qr = current.qrChallengeUrl != null
+            val rotatedUrl = response.newChallengeUrl.takeIf { qr && it.isNotEmpty() }
+            if (response.newClientId != 0L || rotatedUrl != null) {
                 synchronized(stateLock) {
-                    handle = handle.withNewClientId(response.newClientId)
+                    handle = handle.withPollUpdate(response.newClientId, rotatedUrl)
                 }
-                debugLogger.log("Protocol: auth poll rotated clientId to ${response.newClientId}.")
             }
-            if (response.refreshToken.isBlank()) {
-                debugLogger.log("Protocol: auth session still pending.")
-                return null
-            }
-            debugLogger.log(
-                "Protocol: auth session completed account=${response.accountName.maskForLog()} refreshLength=${response.refreshToken.length} accessLength=${response.accessToken.length} guardDataUpdated=${response.newGuardData.isNotBlank()}.",
-            )
+            if (response.refreshToken.isEmpty()) return null
+            require(response.refreshToken.isNotBlank())
+            val account = response.accountName.trim().ifEmpty { current.accountName }
+            require(account.isNotBlank() && account.none(Char::isISOControl))
             return SteamAuthPollResult(
-                steamId = exportHandle().steamId,
-                accountName = response.accountName,
+                steamId = if (qr) qrSteamId(response.refreshToken) else current.steamId,
+                accountName = account,
                 refreshToken = response.refreshToken,
                 accessToken = response.accessToken,
                 newGuardData = response.newGuardData.takeIf(String::isNotBlank),
             )
         } catch (error: Throwable) {
-            debugLogger.log("Protocol: PollAuthSessionStatus failed ${error::class.java.simpleName}: ${error.message.orEmpty()}")
-            throw error.asAuthenticationOperationException("轮询 Steam 登录状态失败", exportHandle())
+            throw error.asAuthenticationOperationException("轮询 Steam 登录状态失败", current)
         }
     }
 
     suspend fun awaitResult(): SteamAuthPollResult {
-        debugLogger.log("Protocol: waiting for auth result pollIntervalMs=$pollingIntervalMillis.")
-        var attempts = 0
         while (true) {
-            attempts += 1
-            debugLogger.log("Protocol: auth poll attempt=$attempts.")
-            pollStatus()?.let { result ->
-                debugLogger.log("Protocol: auth result received after $attempts poll attempt(s).")
-                return result
-            }
-            delay(pollingIntervalMillis)
+            pollStatus()?.let { return it }
+            delay(pollingIntervalMillis.coerceAtMost(exportHandle().remainingLifetimeMillis()))
         }
     }
 
@@ -384,48 +354,36 @@ class SteamCredentialAuthSession internal constructor(
         check(!closed) { "Steam auth transaction is closed" }
     }
 
-    private suspend fun <T> withConnectionRetries(
-        operation: String,
-        block: suspend (SteamCmSession) -> T,
-    ): T {
-        var lastError: Throwable? = null
-        repeat(MAX_CONNECTION_RECOVERY_ATTEMPTS + 1) { attempt ->
-            requireActiveTransaction()
+    private suspend fun pollWithConnectionRecovery(
+        request: CAuthentication_PollAuthSessionStatus_Request,
+    ): CAuthentication_PollAuthSessionStatus_Response {
+        var attempt = 0
+        while (true) {
             try {
-                return block(session)
-            } catch (error: Throwable) {
-                if (!error.isRecoverableAuthTransportFailure()) {
-                    throw error
-                }
-                lastError = error
-                if (attempt >= MAX_CONNECTION_RECOVERY_ATTEMPTS) {
-                    return@repeat
-                }
-                debugLogger.log(
-                    "Protocol: $operation transport failure; rebuilding CM connection attempt=${attempt + 1}/$MAX_CONNECTION_RECOVERY_ATTEMPTS " +
-                        "error=${error::class.java.simpleName}: ${error.message.orEmpty()}.",
-                )
-                delay(CONNECTION_RECOVERY_BACKOFF_MILLIS * (attempt + 1L))
-                try {
+                if (attempt > 0) {
+                    delay(CONNECTION_RECOVERY_BACKOFF_MILLIS * attempt)
+                    requireActiveTransaction()
                     val replacement = connectionFactory()
                     try {
                         replaceSession(replacement)
-                    } catch (replaceError: Throwable) {
+                    } catch (error: Throwable) {
                         replacement.close()
-                        throw replaceError
+                        throw error
                     }
-                } catch (connectError: Throwable) {
-                    if (!connectError.isRecoverableAuthTransportFailure()) {
-                        throw connectError
-                    }
-                    lastError = connectError
+                    requireActiveTransaction()
                 }
+                return session.callServiceMethod(
+                    methodName = "Authentication.PollAuthSessionStatus#1",
+                    request = request,
+                    parser = CAuthentication_PollAuthSessionStatus_Response.parser(),
+                )
+            } catch (error: Throwable) {
+                if (attempt >= MAX_CONNECTION_RECOVERY_ATTEMPTS || !error.isRecoverableAuthTransportFailure()) {
+                    throw error
+                }
+                attempt++
             }
         }
-        throw SteamAuthTransientException(
-            "$operation failed after ${MAX_CONNECTION_RECOVERY_ATTEMPTS + 1} connection attempt(s)",
-            lastError,
-        )
     }
 
     private fun replaceSession(replacement: SteamCmSession) {
@@ -460,8 +418,8 @@ enum class SteamAuthTransactionPhase {
 }
 
 /**
- * Short-lived, serializable auth transaction handle. It contains routing identifiers and optional
- * remembered guard data, but never the account password or encrypted password.
+ * Short-lived, sensitive transaction handle. Store its JSON only in the encrypted pending slot.
+ * QR transactions have no account identity until Steam returns the tokens at completion.
  */
 class SteamAuthTransactionHandle private constructor(
     val transactionId: String,
@@ -477,7 +435,23 @@ class SteamAuthTransactionHandle private constructor(
     val phase: SteamAuthTransactionPhase,
     val createdAtEpochMillis: Long,
     val expiresAtEpochMillis: Long,
+    val qrChallengeUrl: String?,
 ) {
+    init {
+        require(clientId != 0L) { "Steam auth client ID is empty" }
+        if (qrChallengeUrl == null) {
+            require(accountName.isNotBlank() && steamId > 0L) { "Missing Steam credential identity" }
+        } else {
+            require(qrChallengeUrl.length <= 256 && QR_CHALLENGE.matches(qrChallengeUrl)) {
+                "Invalid Steam QR challenge"
+            }
+            require(accountName.isEmpty() && steamId == 0L && guardData == null && challenges.isEmpty() &&
+                selectedChallengeType == null && phase == SteamAuthTransactionPhase.POLLING) {
+                "Invalid Steam QR transaction"
+            }
+        }
+    }
+
     val challenges: List<SteamAuthChallengeSnapshot> = challenges.toList()
 
     val effectiveClientId: Long
@@ -496,6 +470,10 @@ class SteamAuthTransactionHandle private constructor(
     @JvmOverloads
     fun remainingLifetimeMillis(nowEpochMillis: Long = System.currentTimeMillis()): Long =
         (expiresAtEpochMillis - nowEpochMillis).coerceAtLeast(0L)
+
+    internal fun requireUnexpired() {
+        if (isExpired()) throw SteamAuthTransactionExpiredException(transactionId, expiresAtEpochMillis)
+    }
 
     fun toJson(): String = HANDLE_JSON.encodeToString(
         PersistedSteamAuthTransaction.serializer(),
@@ -516,6 +494,7 @@ class SteamAuthTransactionHandle private constructor(
             phase = phase.name,
             createdAtEpochMillis = createdAtEpochMillis,
             expiresAtEpochMillis = expiresAtEpochMillis,
+            qrChallengeUrl = qrChallengeUrl,
         ),
     )
 
@@ -536,12 +515,16 @@ class SteamAuthTransactionHandle private constructor(
 
     internal fun withPhase(value: SteamAuthTransactionPhase): SteamAuthTransactionHandle = copy(phase = value)
 
-    internal fun withNewClientId(value: Long): SteamAuthTransactionHandle = copy(newClientId = value)
+    internal fun withPollUpdate(clientId: Long, challengeUrl: String?): SteamAuthTransactionHandle = copy(
+        newClientId = clientId.takeIf { it != 0L } ?: newClientId,
+        qrChallengeUrl = challengeUrl ?: qrChallengeUrl,
+    )
 
     private fun copy(
         newClientId: Long? = this.newClientId,
         selectedChallengeType: SteamGuardChallengeType? = this.selectedChallengeType,
         phase: SteamAuthTransactionPhase = this.phase,
+        qrChallengeUrl: String? = this.qrChallengeUrl,
     ): SteamAuthTransactionHandle = SteamAuthTransactionHandle(
         transactionId = transactionId,
         accountName = accountName,
@@ -556,16 +539,15 @@ class SteamAuthTransactionHandle private constructor(
         phase = phase,
         createdAtEpochMillis = createdAtEpochMillis,
         expiresAtEpochMillis = expiresAtEpochMillis,
+        qrChallengeUrl = qrChallengeUrl,
     )
 
-    override fun toString(): String =
-        "SteamAuthTransactionHandle(transactionId=$transactionId, account=${accountName.maskForLog()}, " +
-            "steamId=$steamId, clientId=$clientId, newClientId=$newClientId, phase=$phase, " +
-            "challenge=$selectedChallengeType, expiresAtEpochMillis=$expiresAtEpochMillis)"
+    override fun toString(): String = "SteamAuthTransactionHandle(phase=$phase)"
 
     companion object {
         const val DEFAULT_LIFETIME_MILLIS: Long = 4L * 60L * 1_000L
         private const val HANDLE_SCHEMA_VERSION = 1
+        private val QR_CHALLENGE = Regex("""https://s\.team/q/[1-9][0-9]{0,9}/[1-9][0-9]{0,19}(?:\?[a-zA-Z0-9_=&.~-]+)?""")
         private val HANDLE_JSON = Json {
             ignoreUnknownKeys = true
             encodeDefaults = true
@@ -573,10 +555,13 @@ class SteamAuthTransactionHandle private constructor(
 
         @JvmStatic
         fun fromJson(value: String): SteamAuthTransactionHandle {
-            val persisted = HANDLE_JSON.decodeFromString(PersistedSteamAuthTransaction.serializer(), value)
-            require(persisted.schemaVersion == HANDLE_SCHEMA_VERSION) {
-                "Unsupported Steam auth transaction schema ${persisted.schemaVersion}"
+            val persisted = try {
+                HANDLE_JSON.decodeFromString(PersistedSteamAuthTransaction.serializer(), value)
+            } catch (_: IllegalArgumentException) {
+                // Serialization failures may quote the original handle, including the QR challenge.
+                throw IllegalArgumentException("Invalid Steam auth transaction")
             }
+            require(persisted.schemaVersion == HANDLE_SCHEMA_VERSION) { "Unsupported Steam auth transaction schema" }
             val challenges = persisted.challenges.map { challenge ->
                 SteamAuthChallengeSnapshot(
                     type = enumValueOrUnknown(challenge.type),
@@ -589,9 +574,6 @@ class SteamAuthTransactionHandle private constructor(
             val decodedRequestId = Base64.getDecoder().decode(persisted.requestIdBase64)
             require(decodedRequestId.isNotEmpty()) { "Steam auth request ID is empty" }
             require(persisted.transactionId.isNotBlank()) { "Steam auth transaction ID is empty" }
-            require(persisted.accountName.isNotBlank()) { "Steam auth account name is empty" }
-            require(persisted.clientId != 0L) { "Steam auth client ID is empty" }
-            require(persisted.steamId != 0L) { "Steam auth SteamID is empty" }
             require(persisted.pollingIntervalMillis > 0L) { "Steam auth poll interval is invalid" }
             require(persisted.expiresAtEpochMillis > persisted.createdAtEpochMillis) {
                 "Steam auth transaction deadline is invalid"
@@ -610,6 +592,7 @@ class SteamAuthTransactionHandle private constructor(
                 phase = phase,
                 createdAtEpochMillis = persisted.createdAtEpochMillis,
                 expiresAtEpochMillis = persisted.expiresAtEpochMillis,
+                qrChallengeUrl = persisted.qrChallengeUrl,
             )
         }
 
@@ -622,11 +605,9 @@ class SteamAuthTransactionHandle private constructor(
             pollingIntervalMillis: Long,
             challenges: List<SteamGuardChallenge>,
             nowEpochMillis: Long = System.currentTimeMillis(),
+            qrChallengeUrl: String? = null,
         ): SteamAuthTransactionHandle {
             require(requestId.isNotEmpty()) { "Steam auth request ID is empty" }
-            require(accountName.isNotBlank()) { "Steam auth account name is empty" }
-            require(clientId != 0L) { "Steam auth client ID is empty" }
-            require(steamId != 0L) { "Steam auth SteamID is empty" }
             return SteamAuthTransactionHandle(
                 transactionId = UUID.randomUUID().toString(),
                 accountName = accountName.trim(),
@@ -638,9 +619,10 @@ class SteamAuthTransactionHandle private constructor(
                 challenges = challenges.map { SteamAuthChallengeSnapshot(it.type, it.message) },
                 newClientId = null,
                 selectedChallengeType = null,
-                phase = SteamAuthTransactionPhase.STARTED,
+                phase = if (qrChallengeUrl == null) SteamAuthTransactionPhase.STARTED else SteamAuthTransactionPhase.POLLING,
                 createdAtEpochMillis = nowEpochMillis,
                 expiresAtEpochMillis = nowEpochMillis + DEFAULT_LIFETIME_MILLIS,
+                qrChallengeUrl = qrChallengeUrl,
             )
         }
 
@@ -660,7 +642,7 @@ class SteamAuthTransientException(
 ) : SteamProtocolException(message, cause)
 
 @Serializable
-private data class PersistedSteamAuthTransaction(
+private class PersistedSteamAuthTransaction(
     val schemaVersion: Int,
     val transactionId: String,
     val accountName: String,
@@ -675,10 +657,11 @@ private data class PersistedSteamAuthTransaction(
     val phase: String,
     val createdAtEpochMillis: Long,
     val expiresAtEpochMillis: Long,
+    val qrChallengeUrl: String? = null,
 )
 
 @Serializable
-private data class PersistedSteamAuthChallenge(
+private class PersistedSteamAuthChallenge(
     val type: String,
     val message: String? = null,
 )
@@ -742,37 +725,35 @@ private fun decodeHex(value: String): ByteArray {
     }
 }
 
-private fun List<SteamGuardChallenge>.summaryForLog(): String =
-    if (isEmpty()) {
-        "none"
-    } else {
-        joinToString(separator = ",") { challenge ->
-            buildString {
-                append(challenge.type.name)
-                challenge.message
-                    ?.takeIf(String::isNotBlank)
-                    ?.let {
-                        append("(message)")
-                    }
-            }
-        }
-    }
-
-private fun String?.maskForLog(): String =
-    this
-        ?.trim()
-        ?.takeIf(String::isNotBlank)
-        ?.let { value ->
-            when {
-                value.length <= 2 -> "*".repeat(value.length)
-                else -> "${value.first()}***${value.last()}"
-            }
-        }
-        ?: "-"
-
-private fun ((String) -> Unit)?.log(line: String) {
-    this?.invoke(line)
+private fun Float.toPollIntervalMillis(): Long {
+    require(isFinite() && this >= 0f)
+    return (this * 1_000f).toLong()
 }
+
+/** Extract only the identifier from a refresh token just returned by Steam over the trusted CM.
+ * Decoding a subject does not authenticate a token supplied by a caller. */
+private fun qrSteamId(refreshToken: String): Long {
+    val parts = refreshToken.split('.', limit = 4)
+    require(parts.size == 3 && parts.all { it.isNotEmpty() && JWT_SEGMENT.matches(it) })
+    val payload = Base64.getUrlDecoder().decode(parts[1]).decodeToString()
+    val claims = Json.parseToJsonElement(payload) as? JsonObject
+    val subject = claims?.get("sub") as? JsonPrimitive
+    require(subject != null && subject.isString)
+    val steamId = subject.content.toLongOrNull()
+    // Public universe, individual account, desktop instance, nonzero 32-bit account ID.
+    require(steamId != null && steamId in 0x01100001_00000001L..0x01100001_FFFFFFFFL &&
+        subject.content == steamId.toString())
+    return steamId
+}
+
+private val JWT_SEGMENT = Regex("[a-zA-Z0-9_-]+")
+
+private fun deviceDetails(name: String, osType: Int): CAuthentication_DeviceDetails =
+    CAuthentication_DeviceDetails.newBuilder()
+        .setDeviceFriendlyName(name)
+        .setPlatformType(EAuthTokenPlatformType.k_EAuthTokenPlatformType_SteamClient)
+        .setOsType(osType)
+        .build()
 
 internal fun buildBeginAuthSessionRequest(
     details: SteamAuthSessionDetails,
@@ -791,13 +772,7 @@ internal fun buildBeginAuthSessionRequest(
             },
         )
         .setWebsiteId(details.websiteId)
-        .setDeviceDetails(
-            CAuthentication_DeviceDetails.newBuilder()
-                .setDeviceFriendlyName(details.deviceFriendlyName)
-                .setPlatformType(EAuthTokenPlatformType.k_EAuthTokenPlatformType_SteamClient)
-                .setOsType(details.clientOsType)
-                .build(),
-        )
+        .setDeviceDetails(deviceDetails(details.deviceFriendlyName, details.clientOsType))
 
     details.guardData
         ?.takeIf(String::isNotBlank)
@@ -806,66 +781,28 @@ internal fun buildBeginAuthSessionRequest(
     return builder.build()
 }
 
-private fun Throwable.asAuthenticationException(prefix: String): SteamAuthenticationException =
+private fun Throwable.asAuthenticationException(prefix: String): Throwable =
     when (this) {
+        is CancellationException, is Error -> this
         is SteamAuthenticationException -> this
         is SteamServiceMethodException -> SteamAuthenticationException(
             resultCode = resultCode,
-            message = buildSteamAuthenticationErrorMessage(
-                prefix = prefix,
-                resultCode = resultCode,
-                detail = steamMessage,
-            ),
-            cause = this,
+            message = buildSteamAuthenticationErrorMessage(prefix, resultCode),
         )
-
-        else -> SteamAuthenticationException(
-            resultCode = 2,
-            message = listOfNotNull(prefix, message).joinToString(": "),
-            cause = this,
-        )
-    }
-
-private fun Throwable.asAuthenticationStartException(prefix: String): Throwable =
-    if (isRecoverableAuthTransportFailure()) {
-        SteamAuthTransientException(
-            message = listOfNotNull(prefix, message).joinToString(": "),
-            cause = this,
-        )
-    } else {
-        asAuthenticationException(prefix)
+        // Server details and decoder exceptions may quote account data or token payloads.
+        else -> SteamAuthenticationException(resultCode = 2, message = prefix)
     }
 
 private fun Throwable.asAuthenticationOperationException(
     prefix: String,
-    handle: SteamAuthTransactionHandle,
-): Throwable =
-    when (this) {
-        is SteamAuthTransactionExpiredException -> this
-        is SteamAuthTransientException -> this
-        is SteamAuthenticationException -> this
-        is SteamServiceMethodException -> {
-            if (resultCode == STEAM_RESULT_EXPIRED) {
-                SteamAuthTransactionExpiredException(handle.transactionId, handle.expiresAtEpochMillis)
-            } else {
-                SteamAuthenticationException(
-                    resultCode = resultCode,
-                    message = buildSteamAuthenticationErrorMessage(
-                        prefix = prefix,
-                        resultCode = resultCode,
-                        detail = steamMessage,
-                    ),
-                    cause = this,
-                )
-            }
-        }
-
-        else -> SteamAuthenticationException(
-            resultCode = 2,
-            message = listOfNotNull(prefix, message).joinToString(": "),
-            cause = this,
-        )
-    }
+    handle: SteamAuthTransactionHandle? = null,
+): Throwable = when {
+    this is SteamAuthTransactionExpiredException || this is SteamAuthTransientException -> this
+    this is SteamServiceMethodException && resultCode == STEAM_RESULT_EXPIRED && handle != null ->
+        SteamAuthTransactionExpiredException(handle.transactionId, handle.expiresAtEpochMillis)
+    isRecoverableAuthTransportFailure() -> SteamAuthTransientException(prefix, this)
+    else -> asAuthenticationException(prefix)
+}
 
 private fun Throwable.isRecoverableAuthTransportFailure(): Boolean =
     when (this) {
@@ -873,6 +810,7 @@ private fun Throwable.isRecoverableAuthTransportFailure(): Boolean =
         is SteamAuthenticationException -> false
         is SteamAuthTransactionExpiredException -> false
         is TimeoutCancellationException -> true
+        is CancellationException, is com.google.protobuf.InvalidProtocolBufferException -> false
         is IOException -> true
         is SteamProtocolException -> cause?.isRecoverableAuthTransportFailure() ?: true
         else -> cause?.isRecoverableAuthTransportFailure() ?: false

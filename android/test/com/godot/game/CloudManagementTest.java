@@ -18,6 +18,7 @@ import com.godot.game.CloudSyncQueue.Action;
 import com.godot.game.CloudSyncQueue.Failure;
 import com.godot.game.CloudSyncQueue.Result;
 import com.godot.game.steam.auth.SteamAuthPreferencesShadow;
+import com.godot.game.steam.auth.SteamAuthStore;
 import com.godot.game.steam.cloud.Sts2SteamCloudClient;
 import com.godot.game.steam.core.SteamSettings;
 import com.godot.game.webdav.WebDavSettings;
@@ -54,6 +55,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
+import top.apricityx.workshop.steam.protocol.SteamAuthenticationException;
+
 import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 
@@ -76,9 +79,20 @@ public class CloudManagementTest {
 	public static class SteamOffline {
 		@Implementation protected void start() throws IOException {
 			connections.incrementAndGet();
-			throw new IOException("Steam disconnected (unexpected) during GetAppFileChangelist.");
+			if (disconnect) throw new IOException("Steam disconnected (unexpected) during GetAppFileChangelist.");
+		}
+		@Implementation protected void logOnWithRefreshToken(String account, String token) throws SteamAuthenticationException {
+			if (logonResult != 1) throw new SteamAuthenticationException(logonResult, "private-token", null);
+		}
+		@Implementation protected String getCurrentSteamId64() { return "22"; }
+		@Implementation protected List<Sts2SteamCloudClient.RemoteFileRecord> listFiles(int appId) throws IOException {
+			if (manifestFailure) throw new IOException("cloud list failed");
+			return List.of();
 		}
 	}
+
+	private static boolean disconnect, manifestFailure;
+	private static int logonResult;
 
 	private static final String ROOT = "/dav/SlayTheSpire2/saves/slot/";
 	private static final String PATH = "modded/profile2/saves/progress.save";
@@ -96,6 +110,9 @@ public class CloudManagementTest {
 
 	@Before public void setup() throws Exception {
 		connections.set(0);
+		disconnect = true;
+		manifestFailure = false;
+		logonResult = 1;
 		context = RuntimeEnvironment.getApplication();
 		server = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
 		task = new FutureTask<>(() -> {
@@ -184,6 +201,71 @@ public class CloudManagementTest {
 	private Result sync(Action action, CloudSaveSession.Review approval) {
 		return CloudSyncQueue.run(context, Provider.WEBDAV, action, approval != null, approval,
 			approval == null ? null : approval.key, PROGRESS);
+	}
+
+	@Test public void cloudTransferErrorsAndSuccessLeaveLoginFailureAlone() {
+		steam();
+		disconnect = false;
+		SteamAuthStore.recordFailure(context, "replacement login failed");
+		manifestFailure = true;
+		Result failed = CloudSyncQueue.run(context, Provider.STEAM, Action.REFRESH, false, null, null, PROGRESS);
+		assertNotNull(failed.error);
+		SteamAuthStore.AuthSnapshot checked = SteamAuthStore.readSnapshot(context);
+		assertEquals("replacement login failed", checked.lastError);
+		assertTrue(checked.isVerified());
+		assertEquals(0L, checked.lastManifestAtMs);
+		manifestFailure = false;
+		Result success = CloudSyncQueue.run(context, Provider.STEAM, Action.REFRESH, false, null, null, PROGRESS);
+		assertNull(success.message, success.error);
+		SteamAuthStore.AuthSnapshot refreshed = SteamAuthStore.readSnapshot(context);
+		assertTrue(refreshed.lastManifestAtMs > 0);
+		assertEquals("replacement login failed", refreshed.lastError);
+		assertEquals(2, connections.get()); // One actual token logon per operation, not a verification preflight.
+	}
+
+	@Test public void typedCloudLogonTimeoutIsNotTokenRejectionAndNeitherIsReplayed() {
+		steam();
+		disconnect = false;
+		logonResult = 16;
+		Result timeout = CloudSyncQueue.run(context, Provider.STEAM, Action.REFRESH, false, null, null, PROGRESS);
+		assertEquals(Failure.TIMEOUT, Failure.classify(timeout.error));
+		assertFalse(SteamAuthStore.readSnapshot(context).needsLogin());
+		assertFalse(timeout.message.contains("private-token"));
+		logonResult = 27;
+		Result expired = CloudSyncQueue.run(context, Provider.STEAM, Action.REFRESH, false, null, null, PROGRESS);
+		assertEquals(Failure.AUTH, Failure.classify(expired.error));
+		assertTrue(SteamAuthStore.readSnapshot(context).needsLogin());
+		assertFalse(expired.message.contains("private-token"));
+		assertEquals(2, connections.get());
+	}
+
+	@Test public void rejectedTokenBlocksAutomaticSyncAndExplainsWhyTheRequiredPullCannotRun() throws Exception {
+		steam();
+		WebDavSettings.setCloudMode(context, WebDavSettings.CLOUD_MODE_MANUAL);
+		CloudSaveSession original = new CloudSaveSession(context, Provider.STEAM);
+		SteamAuthStore.recordAccessFailure(context, SteamAuthStore.readAuthMaterial(context),
+			new SteamAuthenticationException(26, "revoked", null));
+		assertThrows(CloudSaveSession.Changed.class, original::beginWrite);
+		String reason = context.getString(R.string.steam_health_rejected_detail);
+		List<Result> automatic = CloudSyncQueue.uploads(context, false, PROGRESS);
+		assertEquals(1, automatic.size());
+		assertNotNull(automatic.get(0).error);
+		assertEquals(reason, automatic.get(0).message);
+		Result pull = CloudSyncQueue.run(context, Provider.STEAM, Action.PULL, false, null, null, PROGRESS);
+		assertNotNull(pull.error);
+		assertEquals(reason, pull.message);
+		assertEquals(0, connections.get());
+		assertEquals(LOCAL, readLocal());
+		try (var host = Robolectric.buildActivity(WebDavCloudActivity.class)) {
+			host.get().setTheme(R.style.Theme_Sts2ExtraSettings);
+			host.setup();
+			new CloudSaveDialog(host.get()).show();
+			AlertDialog dashboard = (AlertDialog) ShadowDialog.getLatestDialog();
+			View root = dashboard.getWindow().getDecorView();
+			await(() -> find(root, reason) != null);
+			assertNull(find(root, context.getString(R.string.cloud_compare, "Steam Cloud")));
+			dashboard.dismiss();
+		}
 	}
 
 	@Test public void steamDisconnectDoesNotSkipDavOrClaimAnAuthTransaction() throws Exception {

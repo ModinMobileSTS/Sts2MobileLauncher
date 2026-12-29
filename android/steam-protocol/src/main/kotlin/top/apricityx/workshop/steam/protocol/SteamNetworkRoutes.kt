@@ -4,6 +4,17 @@ package top.apricityx.workshop.steam.protocol
 class SteamNetworkRoutes private constructor() {
     val cm = SteamServerPreference()
     val content = SteamServerPreference()
+    private var loginNetwork: Any? = null
+    private var login = SteamLoginRoutes()
+
+    @Synchronized
+    internal fun loginRoutes(network: Any?): SteamLoginRoutes {
+        if (network != loginNetwork) {
+            loginNetwork = network
+            login = SteamLoginRoutes()
+        }
+        return login
+    }
 
     companion object {
         @Volatile var current = SteamNetworkRoutes()

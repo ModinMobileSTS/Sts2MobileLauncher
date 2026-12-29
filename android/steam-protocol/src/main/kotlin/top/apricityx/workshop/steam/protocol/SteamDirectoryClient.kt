@@ -1,20 +1,34 @@
 package top.apricityx.workshop.steam.protocol
 
+import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 
 class SteamDirectoryClient(
     private val client: OkHttpClient = newDefaultOkHttpClient(),
     private val json: Json = Json { ignoreUnknownKeys = true },
     private val apiBaseUrl: HttpUrl = "https://api.steampowered.com/".toHttpUrl(),
 ) {
+    private var login: SteamLoginCm? = null
+
+    internal constructor(client: OkHttpClient, login: SteamLoginCm) : this(client) {
+        this.login = login
+    }
+
     suspend fun loadServers(cellId: UInt = 0u, maxCount: UInt = 20u): List<CmServer> = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url(
@@ -26,6 +40,18 @@ class SteamDirectoryClient(
                     .build(),
             )
             .build()
+
+        login?.let { policy ->
+            return@withContext policy.discover {
+                val payload = client.newCall(request).loginDirectoryBody()
+                try {
+                    json.decodeFromString<CmDirectoryEnvelope>(payload).response.serverList
+                        .mapNotNull { if (it.type == "websockets") it.endpoint else null }
+                } catch (_: SerializationException) {
+                    throw IOException("Invalid Steam login directory")
+                }
+            }
+        }
 
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
@@ -79,6 +105,30 @@ class SteamDirectoryClient(
             }
         }
     }
+}
+
+// Keep cancellation attached until the bounded body has been read, not only until headers arrive.
+private suspend fun Call.loginDirectoryBody(): String = suspendCancellableCoroutine { continuation ->
+    continuation.invokeOnCancellation { cancel() }
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+            continuation.resumeWithException(e)
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+            try {
+                val payload = response.use {
+                    if (!it.isSuccessful) throw IOException("Steam login directory unavailable")
+                    val source = it.body?.source() ?: throw IOException("Empty Steam login directory")
+                    if (source.request(128 * 1024L + 1)) throw IOException("Oversized Steam login directory")
+                    source.readUtf8()
+                }
+                continuation.resume(payload)
+            } catch (error: IOException) {
+                continuation.resumeWithException(error)
+            }
+        }
+    })
 }
 
 @Serializable

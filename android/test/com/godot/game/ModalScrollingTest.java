@@ -125,6 +125,8 @@ public class ModalScrollingTest {
 		assertFalse("a deliberate handle pull dismisses", sheet.isShowing());
 	}
 
+	@Config(shadows = {AndroidLinuxTestShadow.class, com.godot.game.steam.auth.SteamAuthPreferencesShadow.class},
+		instrumentedPackages = "com.godot.game.steam.auth")
 	@Test public void steamLoginFieldsAndActionsRemainReachableWithKeyboardHeight() throws Exception {
 		try (ActivityController<SteamAccountActivity> steamController = Robolectric.buildActivity(SteamAccountActivity.class)) {
 			SteamAccountActivity steam = steamController.get();
@@ -140,6 +142,9 @@ public class ModalScrollingTest {
 			View decor = dialog.getWindow().getDecorView();
 			List<EditText> inputs = findAll(decor, EditText.class);
 			EditText password = inputs.get(1);
+			assertFalse(password.isSaveEnabled());
+			assertTrue(java.util.Arrays.asList(password.getAutofillHints()).contains(View.AUTOFILL_HINT_PASSWORD));
+			assertTrue(java.util.Arrays.asList(inputs.get(0).getAutofillHints()).contains(View.AUTOFILL_HINT_USERNAME));
 			ScrollView scroll = ancestor(password, ScrollView.class);
 			for (int height : new int[] {640, 340}) {
 				measure(decor, 360, height);
@@ -158,6 +163,11 @@ public class ModalScrollingTest {
 				assertFalse("actions must stay outside the scrolling form", isDescendant(login, scroll));
 				assertTrue("login action stays visible when the window shrinks", login.getGlobalVisibleRect(new Rect()));
 			}
+			inputs.get(0).setText("   ");
+			dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+			assertTrue(dialog.isShowing());
+			assertEquals(steam.getString(R.string.steam_signin_enter_account), ancestor(inputs.get(0), com.google.android.material.textfield.TextInputLayout.class).getError());
+			assertEquals(steam.getString(R.string.steam_signin_enter_password), ancestor(password, com.google.android.material.textfield.TextInputLayout.class).getError());
 			dialog.dismiss();
 		}
 	}

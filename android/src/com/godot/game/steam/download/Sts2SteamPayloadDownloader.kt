@@ -1,6 +1,7 @@
 package com.godot.game.steam.download
 
 import android.content.Context
+import android.os.Bundle
 import com.godot.game.PayloadManager
 import com.godot.game.R
 import com.godot.game.steam.auth.SteamAuthStore
@@ -24,6 +25,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import top.apricityx.workshop.steam.protocol.SteamAccountSession
 import top.apricityx.workshop.steam.protocol.SteamAppProductInfo
+import top.apricityx.workshop.steam.protocol.SteamCmSession
 import top.apricityx.workshop.steam.protocol.SteamDirectoryClient
 import top.apricityx.workshop.workshop.ManifestFile
 import top.apricityx.workshop.workshop.PreparedDepotManifest
@@ -60,10 +62,28 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
         val sourceBranch: String,
         val resume: Resume? = null,
     ) {
+        // UI intent, not authorization. A resumed task must still resolve to its original checkpoint.
+        fun loginRequest(): Bundle = Bundle().apply {
+            putString("task", resume?.task)
+            putString("branch", requestBranch)
+            putString("manifest", manifestId)
+            putString("source", sourceBranch)
+        }
+
         val isManifest: Boolean get() = manifestId.isNotEmpty()
         val snapshotId: String get() = resume?.snapshotId ?: manifestId
 
         companion object {
+            @JvmStatic
+            fun fromLoginRequest(context: Context, request: Bundle?): Selection? {
+                if (request == null) return null
+                val task = request.getString("task")
+                if (task != null) {
+                    return Sts2SteamPayloadDownloader(context).pendingDownloads().firstOrNull { it.resume?.task == task }
+                }
+                return Selection(request.getString("branch", DEFAULT_BRANCH), request.getString("manifest", ""), request.getString("source", ""))
+            }
+
             @JvmStatic
             fun forBranch(branch: String): Selection {
                 val normalized = branch.trim().ifBlank { DEFAULT_BRANCH }
@@ -118,23 +138,13 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
         val appContext = context.applicationContext
         val normalizedBranch = selection.requestBranch
         val snapshotId = selection.snapshotId
-        val auth = SteamAuthStore.readAuthMaterial(appContext)
-            ?: throw IOException("Steam account is not logged in.")
-        val steamId = authSteamId(appContext)
         val identity = SteamClientIdentity(appContext)
         val client = SteamNetworkClientFactory.createDefaultClient()
         val directoryClient = SteamDirectoryClient(client)
-        val account = SteamAccountSession(
-            accountName = auth.accountName,
-            steamId = steamId,
-            refreshToken = auth.refreshToken,
-            machineName = identity.machineName,
-        )
         emit(listener, Progress("connect", 1, "Connecting to Steam…"))
         control?.throwIfCancelled()
-        val cmServers = directoryClient.loadServers()
         identity.createSession(client).use { session ->
-            session.connectWithRefreshToken(cmServers, account)
+            session.logOn(directoryClient, identity)
             val downloader = SteamDepotDirectoryDownloader(client, directoryClient, session)
             val manifests = mutableListOf<PreparedCandidate>()
             emit(listener, Progress("resolve", 5, if (snapshotId.isNotEmpty()) "Reading specified Steam manifest…" else "Reading Steam app info…"))
@@ -277,18 +287,11 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
 
     fun listCurrentManifests(): List<ManifestOption> = runBlocking {
         val appContext = context.applicationContext
-        val auth = SteamAuthStore.readAuthMaterial(appContext)
-            ?: throw IOException("Steam account is not logged in.")
         val identity = SteamClientIdentity(appContext)
         val client = SteamNetworkClientFactory.createDefaultClient()
         val directory = SteamDirectoryClient(client)
         identity.createSession(client).use { session ->
-            session.connectWithRefreshToken(directory.loadServers(), SteamAccountSession(
-                accountName = auth.accountName,
-                steamId = authSteamId(appContext),
-                refreshToken = auth.refreshToken,
-                machineName = identity.machineName,
-            ))
+            session.logOn(directory, identity)
             currentManifestOptions(parseAppInfo(session.requestAppProductInfo(STS2_APP_ID)))
         }
     }
@@ -345,9 +348,23 @@ class Sts2SteamPayloadDownloader(private val context: Context) {
         totalBytes = totalDownloadBytes,
     )
 
-    private fun authSteamId(context: Context): Long {
-        val snapshot = SteamAuthStore.readSnapshot(context)
-        return snapshot.steamId64.toLongOrNull()?.takeIf { it > 0L } ?: 0L
+    private suspend fun SteamCmSession.logOn(directory: SteamDirectoryClient, identity: SteamClientIdentity) {
+        val auth = SteamAuthStore.readAuthMaterial(context) ?: throw IOException(context.getString(R.string.steam_not_logged_in))
+        val account = SteamAccountSession(
+            accountName = auth.accountName,
+            steamId = auth.steamId64.toLongOrNull()?.takeIf { it > 0L } ?: 0L,
+            refreshToken = auth.refreshToken,
+            machineName = identity.machineName,
+        )
+        val connected = try {
+            connectWithRefreshToken(directory.loadServers(), account)
+        } catch (error: Exception) {
+            SteamAuthStore.recordAccessFailure(context, auth, error)
+            throw error
+        }
+        if (!SteamAuthStore.recordSuccessfulConnect(context, auth, connected.steamId.toString())) {
+            throw IOException(context.getString(R.string.steam_signin_account_changed))
+        }
     }
 
     private suspend fun resolveDepotCandidates(

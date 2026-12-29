@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="steam_health_saved">Token saved</string>
+    <string name="steam_health_verified">Verified</string>
+    <string name="steam_health_unavailable">Unreachable</string>
+    <string name="steam_health_rejected">Sign in again</string>
+    <string name="steam_health_storage">Storage error</string>
+    <string name="steam_health_signed_out_detail">Sign in to Steam to save a token on this device.</string>
+    <string name="steam_health_saved_detail">Token saved on this device. Verify it online to check whether Steam still accepts it.</string>
+    <string name="steam_health_verified_detail">Steam last verified this token on %1$s.</string>
+    <string name="steam_health_unavailable_detail">Could not verify the saved token with Steam. Check your connection and try again later.</string>
+    <string name="steam_health_rejected_detail">Steam rejected the saved token. It may have expired or been revoked. Sign in again.</string>
+    <string name="steam_health_storage_detail">Cannot access encrypted Steam storage. Unlock your device and try again. Your saved login was not removed.</string>
+    <string name="steam_health_check_again">Could not confirm the current Steam account. Check your account and try again.</string>
+    <string name="steam_health_badge">Steam · %1$s</string>
+    <string name="steam_health_account_badge">%1$s · %2$s</string>
+</resources>

@@ -58,6 +58,9 @@
   - 以 `dataSync` 前台服务持有轮询：手机 App 确认 challenge 选中即刻轮询，用户可直接切 Steam App 批准，无需点“已批准”或依赖小窗/WakeLock；`SteamAccountActivity.onStop()` 只解绑观察者不取消事务。
   - CM WebSocket 断开时新建未认证连接，复用加密保存的 `client_id`/`request_id`（及轮换的 `new_client_id`）续接 `PollAuthSessionStatus`；Activity/可恢复进程重启后从同一 handle 恢复。
   - 成功仅在 transaction generation 匹配时原子写 refresh token 并删 pending handle（迟到旧结果不得覆盖新登录）；取消/超时/无效 handle 只清 pending，不清既有已登录账号。
+  - 密码和扫码 Begin、Guard code 更新一律禁止传输层或服务层自动重放；动态码送达不明先查原事务。只展示 Steam 提供的验证方式，切换在串行 worker 排在当前 poll 后，保留原 deadline；邮箱确认不是手机批准。常驻卡在切应用后重新绑定，不隐藏尚未完成的确认。
+  - 扫码仅从 Steam 返回的官方挑战地址在本机生成；轮换地址与 client ID 同步保存到加密 handle，完成前不假设账号身份。禁止把地址、账号、标识符或原始异常写进复制诊断。诊断仅含应用/系统版本、验证方式、阶段、耗时、连接/轮询次数、网络类型和 EResult。
+  - 登录 CM 使用独立 25 秒发现/建连预算，单节点 5 秒，按当前网络隔离成功候选；不使用工坊兼容域名。已保存不代表已验证，Steam 中心 / 工坊显式验证必须在线且绑定账号代次，断网、加密存储暂时失败和云操作错误不得清账号。回归：`SteamLoginCmTest`、`SteamAuthTransactionHandleTest`、`SteamSignInTest`、`SteamAuthPanelTest`、`SteamAuthDeadlineTest`、`SteamAuthTerminalActivityTest`、`ModalScrollingTest`、`SteamPayloadResumeTest`。
 - **SteamPipe 本体下载**：
   - 提供 1 / 2 / 4 个 chunk worker（默认 2），复用 prepared manifest，单 writer 按 offset 落盘，结果通道与在途数据受 16–64 MiB 自适应内存预算约束，`.payload_manifest.json` 的 `source.steam` 记录 `concurrent_chunks`。
   - 任务目录稳定为 `<files>/steam/downloads/payload-<fingerprint>/`：同 branch/depot/manifest 重试校验 `*.steam.part` 续传；旧 `staging-*`/`failed-*` 直接清理，其他 fingerprint 超 7 天清理。

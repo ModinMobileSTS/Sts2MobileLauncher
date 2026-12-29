@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="steam_panel_time_left">剩餘時間：%1$02d:%2$02d</string>
+    <string name="steam_panel_email_title">請在電子郵件中確認登入</string>
+    <string name="steam_panel_qr_title">Steam 登入 QR 碼</string>
+    <string name="steam_panel_qr_unavailable">無法顯示 QR 碼。請取消本次請求後重新登入。</string>
+    <string name="steam_panel_submit">提交驗證碼</string>
+    <string name="steam_panel_invalid_code">請輸入 5 碼 Steam Guard 驗證碼，只能包含英文字母和數字。</string>
+    <string name="steam_panel_switch_device_code">改用手機權杖動態碼</string>
+    <string name="steam_panel_switch_device_confirmation">改用 Steam 手機應用程式確認</string>
+    <string name="steam_panel_switch_email_code">改用電子郵件驗證碼</string>
+    <string name="steam_panel_switch_email_confirmation">改為在電子郵件中確認</string>
+    <string name="steam_panel_retry">重新登入</string>
+</resources>

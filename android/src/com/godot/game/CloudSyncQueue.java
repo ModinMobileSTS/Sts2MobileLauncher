@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import com.godot.game.CloudSaveSession.Provider;
+import com.godot.game.steam.auth.SteamAuthStore;
 import com.godot.game.steam.cloud.Sts2SteamCloudSyncManager;
 import com.godot.game.webdav.WebDavSyncManager;
 
@@ -16,6 +17,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.TimeoutException;
+
+import top.apricityx.workshop.steam.protocol.SteamAuthenticationException;
 
 /** Coalesce failed actions by destination and direction. Never persist an approval, URL or credentials. */
 final class CloudSyncQueue {
@@ -36,9 +39,16 @@ final class CloudSyncQueue {
 			for (int depth = 0; error != null && depth < 12; depth++, error = error.getCause()) {
 				if (error instanceof Sts2SteamCloudSyncManager.CloudConflictException || error instanceof WebDavSyncManager.CloudConflictException) return CONFLICT;
 				if (error instanceof CloudSaveSession.Changed) return CHANGED;
+				if (error instanceof SteamAuthenticationException auth) {
+					if (SteamAuthStore.isTokenRejection(auth.getResultCode())) return AUTH;
+					return switch (auth.getResultCode()) {
+						case 16 -> TIMEOUT;
+						case 3, 35, 38 -> NETWORK;
+						default -> OTHER;
+					};
+				}
 				String message = String.valueOf(error.getMessage()).toLowerCase(Locale.ROOT);
-				if (message.contains("http 401") || message.contains("http 403") || message.contains("invalidpassword")
-					|| message.contains("accessdenied") || message.contains("logon failed: expired")) return AUTH;
+				if (message.contains("http 401") || message.contains("http 403") || message.contains("accessdenied")) return AUTH;
 				if (error instanceof SocketTimeoutException || error instanceof TimeoutException || message.contains("timed out")) return TIMEOUT;
 				if (error instanceof SocketException || error instanceof UnknownHostException || lostSession(message)
 					|| message.contains("steam websocket cm") || message.contains("no websocket cm candidate")
@@ -52,6 +62,7 @@ final class CloudSyncQueue {
 		static boolean reconnect(Throwable error) {
 			for (int depth = 0; error != null && depth < 12; depth++, error = error.getCause()) {
 				if (error instanceof CancellationException || error instanceof InterruptedException || error instanceof InterruptedIOException) return false;
+				if (error instanceof SteamAuthenticationException auth) return classify(auth) == NETWORK;
 				if (lostSession(String.valueOf(error.getMessage()).toLowerCase(Locale.ROOT))) return true;
 			}
 			return false;
@@ -160,7 +171,7 @@ final class CloudSyncQueue {
 	private Result perform(Action action, boolean force, boolean cleanExit, Progress progress) {
 		Context context = session.context;
 		if (!session.configured) {
-			String message = context.getString(session.provider == Provider.STEAM ? R.string.steam_not_logged_in : R.string.webdav_not_configured);
+			String message = session.provider == Provider.STEAM ? session.steam.statusDetail(context) : context.getString(R.string.webdav_not_configured);
 			return new Result(session, message, new IllegalStateException(message));
 		}
 		try {
@@ -207,7 +218,8 @@ final class CloudSyncQueue {
 		List<Result> results = new ArrayList<>();
 		for (Provider provider : Provider.values()) {
 			CloudSaveSession session = new CloudSaveSession(context, provider);
-			if (!session.configured || !session.autoUpload) continue;
+			if (!session.autoUpload) continue;
+			if (!session.configured && (session.steam == null || (!session.steam.canVerify() && !session.steam.storageUnavailable))) continue;
 			CloudSyncQueue queue = new CloudSyncQueue(session);
 			if (retry && !queue.claim()) continue;
 			progress.update(-1, provider.label);

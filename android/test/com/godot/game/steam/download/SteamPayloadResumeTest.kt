@@ -142,6 +142,28 @@ class SteamPayloadResumeTest {
         }
     }
 
+    @Test fun loginDetourRetainsExactSelectionAndDoesNotReviveDeletedCheckpoints() {
+        val id = ULong.MAX_VALUE.toString()
+        val manual = Selection.fromLoginRequest(app, Selection.forManifest(id, "beta").loginRequest())!!
+        assertEquals(id, manual.manifestId)
+        assertEquals("beta", manual.requestBranch)
+        assertEquals("", manual.sourceBranch)
+        val current = Selection.fromLoginRequest(app,
+            Selection.fromCurrentManifest(Sts2SteamPayloadDownloader.ManifestOption("public", id, 0)).loginRequest())!!
+        assertEquals(id, current.manifestId)
+        assertEquals("public", current.sourceBranch)
+        val root = downloader().prepareStagingTask(Selection.forBranch("public-beta"), listOf(depot()), 1000).use {
+            it.checkpoint.record(400)
+            it.directory
+        }
+        val saved = downloader().pendingDownloads().single().loginRequest()
+        val restored = Selection.fromLoginRequest(app, saved)!!
+        assertEquals(id, restored.snapshotId)
+        assertEquals(400L, restored.resume!!.writtenBytes)
+        assertTrue(root.deleteRecursively())
+        assertNull(Selection.fromLoginRequest(app, saved))
+    }
+
     @Test fun verifyingLocalBytesDoesNotGenerateAPeakNetworkRate() {
         Robolectric.buildActivity(SteamAccountActivity::class.java).use { controller ->
             val activity = controller.get()

@@ -12,14 +12,10 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.RandomAccessFile;
-import java.io.PrintWriter;
-import java.io.StringWriter;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.time.Instant;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -38,12 +34,6 @@ import in.dragonbra.javasteam.enums.EResult;
 import in.dragonbra.javasteam.protobufs.steamclient.SteammessagesCloudSteamclient;
 import in.dragonbra.javasteam.networking.steam3.ProtocolTypes;
 import in.dragonbra.javasteam.rpc.service.Cloud;
-import in.dragonbra.javasteam.protobufs.steamclient.SteammessagesAuthSteamclient.EAuthSessionGuardType;
-import in.dragonbra.javasteam.steam.authentication.AuthenticationException;
-import in.dragonbra.javasteam.steam.authentication.AuthPollResult;
-import in.dragonbra.javasteam.steam.authentication.AuthSession;
-import in.dragonbra.javasteam.steam.authentication.AuthSessionDetails;
-import in.dragonbra.javasteam.steam.authentication.IAuthenticator;
 import in.dragonbra.javasteam.steam.discovery.FileServerListProvider;
 import in.dragonbra.javasteam.steam.discovery.ServerRecord;
 import in.dragonbra.javasteam.steam.handlers.steamcloud.AppFileChangeList;
@@ -64,8 +54,7 @@ import in.dragonbra.javasteam.steam.steamclient.callbacks.DisconnectedCallback;
 import in.dragonbra.javasteam.steam.steamclient.configuration.SteamConfiguration;
 import in.dragonbra.javasteam.types.AsyncJobSingle;
 import in.dragonbra.javasteam.types.SteamID;
-import in.dragonbra.javasteam.util.log.LogListener;
-import in.dragonbra.javasteam.util.log.LogManager;
+import top.apricityx.workshop.steam.protocol.SteamAuthenticationException;
 import top.apricityx.workshop.steam.protocol.SteamNetworkRoutes;
 import okhttp3.OkHttpClient;
 
@@ -74,8 +63,6 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
     private static final OkHttpClient DIRECT_HTTP = com.godot.game.steam.core.SteamNetworkClientFactory.createDefaultClient()
         .newBuilder().proxy(Proxy.NO_PROXY).fastFallback(true).followRedirects(false).followSslRedirects(false).build();
     private static final SteamCloudHttp CLOUD_HTTP = new SteamCloudHttp(DIRECT_HTTP);
-    private static final long AUTH_START_TIMEOUT_MS = 60_000L;
-    private static final long AUTH_POLL_TIMEOUT_MS = 4L * 60L * 1000L;
     private static final long LOGON_TIMEOUT_MS = 45_000L;
     private static final long RPC_TIMEOUT_MS = 90_000L;
     static final int MAX_CLOUD_FILE_BYTES = 8 * 1024 * 1024;
@@ -89,9 +76,6 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
         new long[] { 10_000L, 20_000L, 30_000L, 60_000L };
     private static final int TRANSIENT_RPC_MAX_ATTEMPTS = 4;
     private static final long[] TRANSIENT_RPC_RETRY_DELAYS_MS = new long[] { 2_000L, 5_000L, 10_000L };
-    private static final int JAVA_STEAM_LOG_TAIL_LIMIT = 12;
-    private static final int JAVA_STEAM_STACKTRACE_LINE_LIMIT = 24;
-    private static final int DIAGNOSTIC_EVENT_LIMIT = 96;
     private static final String OUTPUT_DIR_NAME = "steam-cloud";
     private static final String LAST_CM_ENDPOINT_FILE_NAME = "last-websocket-cm-endpoint.txt";
     private static final String CM_SERVER_LIST_FILE_NAME = "steam-cm-server-list.bin";
@@ -102,29 +86,12 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
     private SteamCloud steamCloud;
     private Cloud cloudService;
     private final File lastCmEndpointFile;
-    private final boolean wattAccelerationEnabled;
     private final EnumSet<ProtocolTypes> protocolTypes = EnumSet.of(ProtocolTypes.WEB_SOCKET);
-    private final JavaSteamLogCollector javaSteamLogCollector;
     private CompletableFuture<Void> disconnectedFuture;
     private CompletableFuture<LoggedOnCallback> loggedOnFuture;
     private volatile boolean closed;
     private volatile String currentStage = "startup";
-    private volatile boolean connectedCallbackReceived = false;
-    private volatile String loggedOnResultDescription = "<not received>";
-    private volatile String disconnectedDescription = "<not observed>";
-    private volatile String resolvedServerDescription = "<not resolved>";
-    private volatile String candidateSourceDescription = "<not selected>";
-    private volatile String allowedChallengesDescription = "<not evaluated>";
-    private volatile String lastAuthPromptDescription = "<not requested>";
-    private volatile boolean guardDataConfigured = false;
-    private volatile boolean guardDataUpdated = false;
     private volatile String currentSteamId64 = "";
-    private volatile String loggedOnCallbackSteamId64 = "";
-    private volatile String steamClientSteamId64 = "";
-    private volatile long cmServerSelectionMs = -1L;
-    private volatile long cmConnectWaitMs = -1L;
-    private final Object diagnosticEventsLock = new Object();
-    private final ArrayDeque<String> diagnosticEvents = new ArrayDeque<>();
     private volatile Thread callbackThread;
 
     public Sts2SteamCloudClient(Context context) {
@@ -135,7 +102,6 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
         }
         lastCmEndpointFile = new File(outputDir, LAST_CM_ENDPOINT_FILE_NAME);
 
-        wattAccelerationEnabled = false;
         File cmServerListFile = new File(outputDir, CM_SERVER_LIST_FILE_NAME);
         configuration = SteamConfiguration.create(builder -> {
             builder.withHttpClient(DIRECT_HTTP);
@@ -144,65 +110,17 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
             builder.withServerListProvider(new FileServerListProvider(cmServerListFile));
         });
         steamClient = new SteamClient(configuration);
-        javaSteamLogCollector = new JavaSteamLogCollector();
-        LogManager.addListener(javaSteamLogCollector);
-    }
-
-    public void beginOperationDiagnostics(String operation, String accountName, boolean hasGuardData) {
-        currentStage = operation == null || operation.trim().isEmpty() ? "startup" : operation.trim();
-        guardDataConfigured = hasGuardData;
-        guardDataUpdated = false;
-        allowedChallengesDescription = "<not evaluated>";
-        lastAuthPromptDescription = "<not requested>";
-        loggedOnResultDescription = "<not received>";
-        currentSteamId64 = "";
-        loggedOnCallbackSteamId64 = "";
-        steamClientSteamId64 = "";
-        disconnectedDescription = "<not observed>";
-        cmServerSelectionMs = -1L;
-        cmConnectWaitMs = -1L;
-        synchronized (diagnosticEventsLock) {
-            diagnosticEvents.clear();
-        }
-        recordDiagnosticEvent(
-            "operation_begin operation="
-                + currentStage
-                + " account="
-                + (isBlank(accountName) ? "<unknown>" : accountName.trim())
-                + " guardDataConfigured="
-                + hasGuardData
-                + " protocolTypes="
-                + describeProtocolTypes(protocolTypes)
-                + " wattAcceleration="
-                + (wattAccelerationEnabled ? "enabled" : "disabled")
-        );
-        Log.i(
-            TAG,
-            "Beginning Steam Cloud operation="
-                + currentStage
-                + " account="
-                + (isBlank(accountName) ? "<unknown>" : accountName.trim())
-                + " guardDataConfigured="
-                + hasGuardData
-        );
     }
 
     public void start() throws Exception {
         SteamCloudCm selector = new SteamCloudCm(SteamNetworkRoutes.Companion.getCurrent().getCm());
         long started = System.nanoTime();
-        List<SteamCloudCm.Candidate> candidates = candidates(selector);
-        cmServerSelectionMs = elapsedMillis(started);
-        long connectStarted = System.nanoTime();
-        try {
-            ServerRecord record = selector.connect(candidates, started, this::connectCandidate);
-            steamUser = requireNonNull(steamClient.getHandler(SteamUser.class), "SteamUser handler");
-            steamCloud = requireNonNull(steamClient.getHandler(SteamCloud.class), "SteamCloud handler");
-            SteamUnifiedMessages unified = requireNonNull(steamClient.getHandler(SteamUnifiedMessages.class), "SteamUnifiedMessages handler");
-            cloudService = unified.createService(Cloud.class);
-            persistResolvedWebSocketEndpoint(record);
-        } finally {
-            cmConnectWaitMs = elapsedMillis(connectStarted);
-        }
+        ServerRecord record = selector.connect(candidates(selector), started, this::connectCandidate);
+        steamUser = requireNonNull(steamClient.getHandler(SteamUser.class), "SteamUser handler");
+        steamCloud = requireNonNull(steamClient.getHandler(SteamCloud.class), "SteamCloud handler");
+        SteamUnifiedMessages unified = requireNonNull(steamClient.getHandler(SteamUnifiedMessages.class), "SteamUnifiedMessages handler");
+        cloudService = unified.createService(Cloud.class);
+        persistResolvedWebSocketEndpoint(record);
     }
 
     List<SteamCloudCm.Candidate> candidates(SteamCloudCm selector) throws InterruptedException {
@@ -221,22 +139,12 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
         CompletableFuture<LoggedOnCallback> loggedOn = new CompletableFuture<>();
         disconnectedFuture = disconnected;
         loggedOnFuture = loggedOn;
-        candidateSourceDescription = source;
-        resolvedServerDescription = describeServerRecord(record);
-        connectedCallbackReceived = false;
-        disconnectedDescription = "<not observed>";
         callbacks.subscribe(ConnectedCallback.class, ignored -> connected.complete(null));
         callbacks.subscribe(DisconnectedCallback.class, callback -> {
             String reason = callback.isUserInitiated() ? "user initiated" : "unexpected";
-            if (callbackThread == Thread.currentThread()) disconnectedDescription = reason;
             disconnected.completeExceptionally(new IOException(buildDisconnectFailureMessage(reason)));
         });
-        callbacks.subscribe(LoggedOnCallback.class, callback -> {
-            loggedOnResultDescription = String.valueOf(callback.getResult());
-            SteamID id = callback.getClientSteamID();
-            loggedOnCallbackSteamId64 = id == null ? "" : String.valueOf(id.convertToUInt64());
-            loggedOn.complete(callback);
-        });
+        callbacks.subscribe(LoggedOnCallback.class, loggedOn::complete);
         Thread thread = new Thread(() -> {
             while (callbackThread == Thread.currentThread()) {
                 try {
@@ -253,7 +161,6 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
         try {
             attempt.connect(record);
             waitForStage(connected, timeoutMs, "Steam connect");
-            connectedCallbackReceived = true;
         } catch (InterruptedException interrupted) {
             throw interrupted;
         } catch (Exception failure) {
@@ -262,130 +169,22 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
         }
     }
 
-    public AuthMaterial authenticateWithCredentials(
-        String username,
-        String password,
-        String guardData,
-        AuthPrompt prompt
-    ) throws Exception {
-        try {
-            String inputDiagnostics = buildCredentialsInputDiagnostics(username, password, guardData);
-            recordDiagnosticEvent(
-                "credentials_auth begin " + inputDiagnostics
-            );
-            Log.i(
-                TAG,
-                "Starting credentials auth. " + inputDiagnostics
-            );
-            AuthSessionDetails details = new AuthSessionDetails();
-            details.username = username;
-            details.password = password;
-            details.guardData = guardData;
-            details.persistentSession = true;
-            details.authenticator = new PromptAuthenticator(prompt);
-
-            AuthSession authSession = waitForStage(
-                steamClient.getAuthentication().beginAuthSessionViaCredentials(details),
-                AUTH_START_TIMEOUT_MS,
-                "Steam auth session start"
-            );
-            recordDiagnosticEvent("credentials_auth session_started");
-            maybeValidateSupportedChallenges(authSession);
-
-            AuthPollResult pollResult = waitForStage(
-                authSession.pollingWaitForResult(),
-                AUTH_POLL_TIMEOUT_MS,
-                "Steam auth completion"
-            );
-
-            String effectiveGuardData = pollResult.getNewGuardData() != null
-                ? pollResult.getNewGuardData()
-                : guardData;
-            guardDataUpdated = !isBlank(pollResult.getNewGuardData());
-            recordDiagnosticEvent(
-                "credentials_auth completed account="
-                    + pollResult.getAccountName()
-                    + " refreshTokenReceived="
-                    + !isBlank(pollResult.getRefreshToken())
-                    + " refreshTokenLength="
-                    + (pollResult.getRefreshToken() == null ? 0 : pollResult.getRefreshToken().length())
-                    + " guardDataUpdated="
-                    + guardDataUpdated
-            );
-            Log.i(
-                TAG,
-                "Credentials auth completed for account="
-                    + pollResult.getAccountName()
-                    + " refreshTokenLength="
-                    + (pollResult.getRefreshToken() == null ? 0 : pollResult.getRefreshToken().length())
-                    + " guardDataUpdated="
-                    + guardDataUpdated
-            );
-
-            return new AuthMaterial(
-                pollResult.getAccountName(),
-                pollResult.getRefreshToken(),
-                effectiveGuardData
-            );
-        } catch (Exception error) {
-            recordDiagnosticEvent(
-                "credentials_auth failed "
-                    + describeAuthenticationResult(error)
-                    + " "
-                    + buildCredentialsInputDiagnostics(username, password, guardData)
-                    + " "
-                    + describeThrowable(error)
-            );
-            Log.e(TAG, "Credentials auth failed during " + currentStage + '.', error);
-            throw error;
-        }
-    }
-
     public void logOnWithRefreshToken(String accountName, String refreshToken) throws Exception {
-        try {
-            recordDiagnosticEvent(
-                "refresh_token_logon begin account="
-                    + (isBlank(accountName) ? "<unknown>" : accountName.trim())
-                    + " tokenProvided="
-                    + !isBlank(refreshToken)
-                    + " tokenLength="
-                    + (refreshToken == null ? 0 : refreshToken.length())
-            );
-            Log.i(
-                TAG,
-                "Logging on with refresh token for account="
-                    + (isBlank(accountName) ? "<unknown>" : accountName.trim())
-            );
-            LogOnDetails details = new LogOnDetails();
-            details.setUsername(accountName);
-            details.setAccessToken(refreshToken);
-            details.setShouldRememberPassword(true);
-            details.setLoginID(149);
-            steamUser.logOn(details);
+        LogOnDetails details = new LogOnDetails();
+        details.setUsername(accountName);
+        details.setAccessToken(refreshToken);
+        details.setShouldRememberPassword(true);
+        details.setLoginID(149);
+        steamUser.logOn(details);
 
-            LoggedOnCallback callback = waitForStage(loggedOnFuture, LOGON_TIMEOUT_MS, "Steam logon");
-            if (callback.getResult() != EResult.OK) {
-                throw new IllegalStateException("Steam logon failed: " + callback.getResult());
-            }
-            SteamID steamID = callback.getClientSteamID();
-            if (steamID != null) {
-                currentSteamId64 = String.valueOf(steamID.convertToUInt64());
-            } else if (steamClient.getSteamID() != null) {
-                currentSteamId64 = String.valueOf(steamClient.getSteamID().convertToUInt64());
-            }
-            SteamID clientSteamId = steamClient.getSteamID();
-            steamClientSteamId64 = clientSteamId == null ? "" : String.valueOf(clientSteamId.convertToUInt64());
-            recordDiagnosticEvent(
-                "refresh_token_logon completed steamIdResolved="
-                    + !isBlank(currentSteamId64)
-                    + " clientSteamIdResolved="
-                    + !isBlank(steamClientSteamId64)
-            );
-        } catch (Exception error) {
-            recordDiagnosticEvent("refresh_token_logon failed " + describeThrowable(error));
-            Log.e(TAG, "Refresh-token logon failed during " + currentStage + '.', error);
-            throw error;
+        LoggedOnCallback callback = waitForStage(loggedOnFuture, LOGON_TIMEOUT_MS, "Steam logon");
+        EResult result = callback.getResult();
+        if (result != EResult.OK) {
+            throw new SteamAuthenticationException(result == null ? 0 : result.code(), "Steam token check failed.", null);
         }
+        SteamID id = callback.getClientSteamID();
+        if (id == null) id = steamClient.getSteamID();
+        currentSteamId64 = id == null ? "" : String.valueOf(id.convertToUInt64());
     }
 
     public String getCurrentSteamId64() {
@@ -725,7 +524,6 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
     public void close() {
         closed = true;
         disconnect();
-        LogManager.removeListener(javaSteamLogCollector);
     }
 
     private void disconnect() {
@@ -734,35 +532,9 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
         if (thread != null) thread.interrupt();
         if (steamClient != null) {
             try { steamClient.disconnect(); }
-            catch (RuntimeException error) { Log.w(TAG, "Steam disconnect failed.", error); }
+            catch (RuntimeException error) { Log.w(TAG, "Steam disconnect failed."); }
             steamClient = null;
         }
-    }
-
-    public DiagnosticsSnapshot snapshotDiagnostics() {
-        return new DiagnosticsSnapshot(
-            currentStage,
-            describeProtocolTypes(protocolTypes),
-            connectedCallbackReceived,
-            loggedOnResultDescription,
-            disconnectedDescription,
-            resolvedServerDescription,
-            candidateSourceDescription,
-            allowedChallengesDescription,
-            lastAuthPromptDescription,
-            guardDataConfigured,
-            guardDataUpdated,
-            javaSteamLogCollector.describeLastLog(),
-            javaSteamLogCollector.describeLastError(),
-            javaSteamLogCollector.snapshotTailLines(),
-            javaSteamLogCollector.snapshotErrorStackLines(),
-            snapshotDiagnosticEvents(),
-            wattAccelerationEnabled ? "enabled" : "disabled",
-            loggedOnCallbackSteamId64,
-            steamClientSteamId64,
-            cmServerSelectionMs,
-            cmConnectWaitMs
-        );
     }
 
     private <T> T waitForStage(CompletableFuture<T> future, long timeoutMs, String stage) throws Exception {
@@ -824,46 +596,10 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
         }
     }
 
-    private void maybeValidateSupportedChallenges(AuthSession authSession) {
-        List<String> challengeDescriptions = new ArrayList<>();
-        for (int index = 0; index < authSession.getAllowedConfirmations().size(); index++) {
-            EAuthSessionGuardType type = authSession.getAllowedConfirmations().get(index).getConfirmationType();
-            challengeDescriptions.add(describeGuardType(type));
-            Log.i(TAG, "Steam auth challenge candidate index=" + index + " type=" + describeGuardType(type));
-            if (type == EAuthSessionGuardType.k_EAuthSessionGuardType_DeviceCode
-                || type == EAuthSessionGuardType.k_EAuthSessionGuardType_EmailCode
-                || type == EAuthSessionGuardType.k_EAuthSessionGuardType_DeviceConfirmation
-            ) {
-                allowedChallengesDescription = challengeDescriptions.isEmpty()
-                    ? "<none>"
-                    : String.join(", ", challengeDescriptions);
-                recordDiagnosticEvent("auth_challenges supported=" + allowedChallengesDescription);
-                Log.i(TAG, "Steam auth allowed challenges: " + allowedChallengesDescription);
-                return;
-            }
-        }
-        allowedChallengesDescription = challengeDescriptions.isEmpty()
-            ? "<none>"
-            : String.join(", ", challengeDescriptions);
-        recordDiagnosticEvent("auth_challenges unsupported=" + allowedChallengesDescription);
-        Log.w(TAG, "Steam auth exposed no supported challenge flow. allowed=" + allowedChallengesDescription);
-    }
-
-    private void recordDiagnosticEvent(String message) {
-        String line = Instant.now() + " | " + sanitizeSingleLine(message);
-        synchronized (diagnosticEventsLock) {
-            while (diagnosticEvents.size() >= DIAGNOSTIC_EVENT_LIMIT) {
-                diagnosticEvents.removeFirst();
-            }
-            diagnosticEvents.addLast(line);
-        }
-        Log.i(TAG, "diag " + line);
-    }
-
-    private List<String> snapshotDiagnosticEvents() {
-        synchronized (diagnosticEventsLock) {
-            return new ArrayList<>(diagnosticEvents);
-        }
+    // Do not attach a process-wide JavaSteam log listener. Library messages and traces can
+    // contain authentication data, including data from other concurrent Steam operations.
+    private static void recordDiagnosticEvent(String message) {
+        Log.i(TAG, "diag " + sanitizeSingleLine(message));
     }
 
     private String buildDisconnectFailureMessage(String reason) {
@@ -928,88 +664,7 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
     }
 
     private static String describeThrowable(Throwable error) {
-        if (error == null) {
-            return "";
-        }
-        String message = sanitizeSingleLine(error.getMessage());
-        if (message.isEmpty()) {
-            return error.getClass().getName();
-        }
-        return error.getClass().getName() + ": " + message;
-    }
-
-    private static String describeAuthenticationResult(Throwable error) {
-        Throwable current = error;
-        while (current != null) {
-            if (current instanceof AuthenticationException) {
-                AuthenticationException authError = (AuthenticationException) current;
-                EResult result = authError.getResult();
-                return "authResult=" + (result == null ? "<none>" : result);
-            }
-            current = current.getCause();
-        }
-        return "authResult=<none>";
-    }
-
-    private static List<String> buildStackTraceLines(Throwable error, int limit) {
-        List<String> lines = new ArrayList<>();
-        if (error == null || limit <= 0) {
-            return lines;
-        }
-        StringWriter stringWriter = new StringWriter();
-        PrintWriter printWriter = new PrintWriter(stringWriter);
-        error.printStackTrace(printWriter);
-        printWriter.flush();
-        for (String line : stringWriter.toString().split("\\r?\\n")) {
-            String trimmed = line.trim();
-            if (trimmed.isEmpty()) {
-                continue;
-            }
-            lines.add(trimmed);
-            if (lines.size() >= limit) {
-                break;
-            }
-        }
-        return lines;
-    }
-
-    private static String describeServerRecord(ServerRecord serverRecord) {
-        if (serverRecord == null || serverRecord.getEndpoint() == null) {
-            return "<not resolved>";
-        }
-        return serverRecord.getEndpoint().getHostString()
-            + ':'
-            + serverRecord.getEndpoint().getPort()
-            + " ["
-            + describeProtocolTypes(serverRecord.getProtocolTypes())
-            + ']';
-    }
-
-    private static String describeProtocolTypes(EnumSet<ProtocolTypes> protocolTypes) {
-        if (protocolTypes == null || protocolTypes.isEmpty()) {
-            return "<none>";
-        }
-        List<String> values = new ArrayList<>();
-        for (ProtocolTypes type : protocolTypes) {
-            values.add(String.valueOf(type));
-        }
-        return String.join(", ", values);
-    }
-
-    private static String describeGuardType(EAuthSessionGuardType type) {
-        if (type == null) {
-            return "<unknown>";
-        }
-        switch (type) {
-            case k_EAuthSessionGuardType_DeviceCode:
-                return "device_code";
-            case k_EAuthSessionGuardType_EmailCode:
-                return "email_code";
-            case k_EAuthSessionGuardType_DeviceConfirmation:
-                return "device_confirmation";
-            default:
-                return String.valueOf(type);
-        }
+        return error.getClass().getSimpleName();
     }
 
     private static String joinRemotePath(String prefix, String filename) {
@@ -1369,252 +1024,8 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
         return value == null || value.trim().isEmpty();
     }
 
-    private static String buildCredentialsInputDiagnostics(String username, String password, String guardData) {
-        return "usernamePresent="
-            + (username != null)
-            + " usernameLength="
-            + safeLength(username)
-            + " usernameTrimmedChanged="
-            + trimmedChanged(username)
-            + " usernameLeadingWhitespace="
-            + hasLeadingWhitespace(username)
-            + " usernameTrailingWhitespace="
-            + hasTrailingWhitespace(username)
-            + " usernameNonAsciiCount="
-            + countNonAscii(username)
-            + " passwordPresent="
-            + (password != null)
-            + " passwordLength="
-            + safeLength(password)
-            + " passwordLeadingWhitespace="
-            + hasLeadingWhitespace(password)
-            + " passwordTrailingWhitespace="
-            + hasTrailingWhitespace(password)
-            + " passwordNonAsciiCount="
-            + countNonAscii(password)
-            + " guardDataConfigured="
-            + !isBlank(guardData)
-            + " guardDataLength="
-            + safeLength(guardData);
-    }
-
-    private static int safeLength(String value) {
-        return value == null ? 0 : value.length();
-    }
-
-    private static boolean trimmedChanged(String value) {
-        return value != null && !value.equals(value.trim());
-    }
-
-    private static boolean hasLeadingWhitespace(String value) {
-        return value != null && !value.isEmpty() && Character.isWhitespace(value.charAt(0));
-    }
-
-    private static boolean hasTrailingWhitespace(String value) {
-        return value != null && !value.isEmpty() && Character.isWhitespace(value.charAt(value.length() - 1));
-    }
-
-    private static int countNonAscii(String value) {
-        if (value == null) {
-            return 0;
-        }
-        int count = 0;
-        for (int index = 0; index < value.length(); index++) {
-            if (value.charAt(index) > 0x7F) {
-                count++;
-            }
-        }
-        return count;
-    }
-
     private static <T> T requireNonNull(T value, String label) {
         return Objects.requireNonNull(value, label + " was not available.");
-    }
-
-    public interface AuthPrompt {
-        CompletableFuture<String> getDeviceCode(boolean previousCodeWasIncorrect);
-
-        CompletableFuture<String> getEmailCode(String email, boolean previousCodeWasIncorrect);
-
-        CompletableFuture<Boolean> acceptDeviceConfirmation();
-    }
-
-    public static final class AuthMaterial {
-        private final String accountName;
-        private final String refreshToken;
-        private final String guardData;
-
-        private AuthMaterial(String accountName, String refreshToken, String guardData) {
-            this.accountName = accountName;
-            this.refreshToken = refreshToken;
-            this.guardData = guardData;
-        }
-
-        public String getAccountName() {
-            return accountName;
-        }
-
-        public String getRefreshToken() {
-            return refreshToken;
-        }
-
-        public String getGuardData() {
-            return guardData;
-        }
-    }
-
-    public static final class DiagnosticsSnapshot {
-        private final String currentStage;
-        private final String protocolTypesDescription;
-        private final boolean connectedCallbackReceived;
-        private final String loggedOnResultDescription;
-        private final String disconnectedDescription;
-        private final String resolvedServerDescription;
-        private final String candidateSourceDescription;
-        private final String allowedChallengesDescription;
-        private final String lastAuthPromptDescription;
-        private final boolean guardDataConfigured;
-        private final boolean guardDataUpdated;
-        private final String javaSteamLastLogDescription;
-        private final String javaSteamLastErrorDescription;
-        private final List<String> javaSteamLogTailLines;
-        private final List<String> javaSteamErrorStackLines;
-        private final List<String> diagnosticEventLines;
-        private final String wattAccelerationDescription;
-        private final String loggedOnCallbackSteamId64;
-        private final String steamClientSteamId64;
-        private final long cmServerSelectionMs;
-        private final long cmConnectWaitMs;
-
-        private DiagnosticsSnapshot(
-            String currentStage,
-            String protocolTypesDescription,
-            boolean connectedCallbackReceived,
-            String loggedOnResultDescription,
-            String disconnectedDescription,
-            String resolvedServerDescription,
-            String candidateSourceDescription,
-            String allowedChallengesDescription,
-            String lastAuthPromptDescription,
-            boolean guardDataConfigured,
-            boolean guardDataUpdated,
-            String javaSteamLastLogDescription,
-            String javaSteamLastErrorDescription,
-            List<String> javaSteamLogTailLines,
-            List<String> javaSteamErrorStackLines,
-            List<String> diagnosticEventLines,
-            String wattAccelerationDescription,
-            String loggedOnCallbackSteamId64,
-            String steamClientSteamId64,
-            long cmServerSelectionMs,
-            long cmConnectWaitMs
-        ) {
-            this.currentStage = currentStage;
-            this.protocolTypesDescription = protocolTypesDescription;
-            this.connectedCallbackReceived = connectedCallbackReceived;
-            this.loggedOnResultDescription = loggedOnResultDescription;
-            this.disconnectedDescription = disconnectedDescription;
-            this.resolvedServerDescription = resolvedServerDescription;
-            this.candidateSourceDescription = candidateSourceDescription;
-            this.allowedChallengesDescription = allowedChallengesDescription;
-            this.lastAuthPromptDescription = lastAuthPromptDescription;
-            this.guardDataConfigured = guardDataConfigured;
-            this.guardDataUpdated = guardDataUpdated;
-            this.javaSteamLastLogDescription = javaSteamLastLogDescription;
-            this.javaSteamLastErrorDescription = javaSteamLastErrorDescription;
-            this.javaSteamLogTailLines = Collections.unmodifiableList(new ArrayList<>(javaSteamLogTailLines));
-            this.javaSteamErrorStackLines = Collections.unmodifiableList(new ArrayList<>(javaSteamErrorStackLines));
-            this.diagnosticEventLines = Collections.unmodifiableList(new ArrayList<>(diagnosticEventLines));
-            this.wattAccelerationDescription = wattAccelerationDescription;
-            this.loggedOnCallbackSteamId64 = loggedOnCallbackSteamId64;
-            this.steamClientSteamId64 = steamClientSteamId64;
-            this.cmServerSelectionMs = cmServerSelectionMs;
-            this.cmConnectWaitMs = cmConnectWaitMs;
-        }
-
-        public String getCurrentStage() {
-            return currentStage;
-        }
-
-        public String getProtocolTypesDescription() {
-            return protocolTypesDescription;
-        }
-
-        public boolean getConnectedCallbackReceived() {
-            return connectedCallbackReceived;
-        }
-
-        public String getLoggedOnResultDescription() {
-            return loggedOnResultDescription;
-        }
-
-        public String getDisconnectedDescription() {
-            return disconnectedDescription;
-        }
-
-        public String getResolvedServerDescription() {
-            return resolvedServerDescription;
-        }
-
-        public String getCandidateSourceDescription() {
-            return candidateSourceDescription;
-        }
-
-        public String getAllowedChallengesDescription() {
-            return allowedChallengesDescription;
-        }
-
-        public String getLastAuthPromptDescription() {
-            return lastAuthPromptDescription;
-        }
-
-        public boolean getGuardDataConfigured() {
-            return guardDataConfigured;
-        }
-
-        public boolean getGuardDataUpdated() {
-            return guardDataUpdated;
-        }
-
-        public String getJavaSteamLastLogDescription() {
-            return javaSteamLastLogDescription;
-        }
-
-        public String getJavaSteamLastErrorDescription() {
-            return javaSteamLastErrorDescription;
-        }
-
-        public List<String> getJavaSteamLogTailLines() {
-            return javaSteamLogTailLines;
-        }
-
-        public List<String> getJavaSteamErrorStackLines() {
-            return javaSteamErrorStackLines;
-        }
-
-        public List<String> getDiagnosticEventLines() {
-            return diagnosticEventLines;
-        }
-
-        public String getWattAccelerationDescription() {
-            return wattAccelerationDescription;
-        }
-
-        public String getLoggedOnCallbackSteamId64() {
-            return loggedOnCallbackSteamId64;
-        }
-
-        public String getSteamClientSteamId64() {
-            return steamClientSteamId64;
-        }
-
-        public long getCmServerSelectionMs() {
-            return cmServerSelectionMs;
-        }
-
-        public long getCmConnectWaitMs() {
-            return cmConnectWaitMs;
-        }
     }
 
     public static final class RemoteFileRecord {
@@ -1785,166 +1196,4 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
         }
     }
 
-    private final class PromptAuthenticator implements IAuthenticator {
-        private final AuthPrompt prompt;
-
-        private PromptAuthenticator(AuthPrompt prompt) {
-            this.prompt = prompt;
-        }
-
-        @Override
-        public CompletableFuture<String> getDeviceCode(boolean previousCodeWasIncorrect) {
-            lastAuthPromptDescription = "device_code"
-                + (previousCodeWasIncorrect ? " (retry)" : " (initial)");
-            recordDiagnosticEvent("auth_prompt device_code retry=" + previousCodeWasIncorrect);
-            Log.i(TAG, "Steam auth requested device code. retry=" + previousCodeWasIncorrect);
-            return prompt.getDeviceCode(previousCodeWasIncorrect);
-        }
-
-        @Override
-        public CompletableFuture<String> getEmailCode(String email, boolean previousCodeWasIncorrect) {
-            lastAuthPromptDescription = "email_code"
-                + (isBlank(email) ? "" : " (" + email.trim() + ")")
-                + (previousCodeWasIncorrect ? " (retry)" : " (initial)");
-            recordDiagnosticEvent(
-                "auth_prompt email_code hint="
-                    + (isBlank(email) ? "<none>" : email.trim())
-                    + " retry="
-                    + previousCodeWasIncorrect
-            );
-            Log.i(
-                TAG,
-                "Steam auth requested email code. hint="
-                    + (isBlank(email) ? "<none>" : email.trim())
-                    + " retry="
-                    + previousCodeWasIncorrect
-            );
-            return prompt.getEmailCode(email, previousCodeWasIncorrect);
-        }
-
-        @Override
-        public CompletableFuture<Boolean> acceptDeviceConfirmation() {
-            lastAuthPromptDescription = "device_confirmation";
-            recordDiagnosticEvent("auth_prompt device_confirmation");
-            Log.i(TAG, "Steam auth requested mobile device confirmation.");
-            return prompt.acceptDeviceConfirmation();
-        }
-    }
-
-    private static final class JavaSteamLogCollector implements LogListener {
-        private static final int MAX_ENTRIES = 48;
-
-        private final Object lock = new Object();
-        private final ArrayDeque<JavaSteamLogEntry> entries = new ArrayDeque<>();
-        private JavaSteamLogEntry lastErrorEntry;
-
-        @Override
-        public void onLog(Class<?> clazz, String message, Throwable error) {
-            record("DEBUG", clazz, message, error);
-        }
-
-        @Override
-        public void onError(Class<?> clazz, String message, Throwable error) {
-            record("ERROR", clazz, message, error);
-        }
-
-        private void record(String level, Class<?> clazz, String message, Throwable error) {
-            JavaSteamLogEntry entry = new JavaSteamLogEntry(
-                level,
-                clazz == null ? "<unknown>" : clazz.getName(),
-                sanitizeSingleLine(message),
-                error,
-                buildStackTraceLines(error, JAVA_STEAM_STACKTRACE_LINE_LIMIT)
-            );
-
-            synchronized (lock) {
-                while (entries.size() >= MAX_ENTRIES) {
-                    entries.removeFirst();
-                }
-                entries.addLast(entry);
-                if ("ERROR".equals(level) || error != null) {
-                    lastErrorEntry = entry;
-                }
-            }
-
-            if ("ERROR".equals(level) || error != null) {
-                Log.e(TAG, "JavaSteam [" + level + "] " + entry.describe(), error);
-            } else {
-                Log.d(TAG, "JavaSteam [" + level + "] " + entry.describe());
-            }
-        }
-
-        private String describeLastLog() {
-            synchronized (lock) {
-                return entries.isEmpty() ? "<none>" : entries.getLast().describe();
-            }
-        }
-
-        private String describeLastError() {
-            synchronized (lock) {
-                return lastErrorEntry == null ? "<none>" : lastErrorEntry.describe();
-            }
-        }
-
-        private List<String> snapshotTailLines() {
-            synchronized (lock) {
-                if (entries.isEmpty()) {
-                    return Collections.emptyList();
-                }
-                List<String> lines = new ArrayList<>();
-                int index = 0;
-                int start = Math.max(0, entries.size() - JAVA_STEAM_LOG_TAIL_LIMIT);
-                for (JavaSteamLogEntry entry : entries) {
-                    if (index++ < start) {
-                        continue;
-                    }
-                    lines.add(entry.describe());
-                }
-                return lines;
-            }
-        }
-
-        private List<String> snapshotErrorStackLines() {
-            synchronized (lock) {
-                if (lastErrorEntry == null || lastErrorEntry.stackTraceLines.isEmpty()) {
-                    return Collections.emptyList();
-                }
-                return new ArrayList<>(lastErrorEntry.stackTraceLines);
-            }
-        }
-    }
-
-    private static final class JavaSteamLogEntry {
-        private final String level;
-        private final String sourceClass;
-        private final String message;
-        private final String throwableSummary;
-        private final List<String> stackTraceLines;
-
-        private JavaSteamLogEntry(
-            String level,
-            String sourceClass,
-            String message,
-            Throwable throwable,
-            List<String> stackTraceLines
-        ) {
-            this.level = level;
-            this.sourceClass = sourceClass;
-            this.message = message == null ? "" : message;
-            this.throwableSummary = describeThrowable(throwable);
-            this.stackTraceLines = stackTraceLines;
-        }
-
-        private String describe() {
-            StringBuilder builder = new StringBuilder();
-            builder.append(level).append(' ').append(sourceClass);
-            if (!message.isEmpty()) {
-                builder.append(" - ").append(message);
-            }
-            if (!throwableSummary.isEmpty()) {
-                builder.append(" | ").append(throwableSummary);
-            }
-            return builder.toString();
-        }
-    }
 }

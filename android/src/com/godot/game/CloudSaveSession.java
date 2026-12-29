@@ -58,7 +58,7 @@ public final class CloudSaveSession {
 		if (provider == Provider.STEAM) {
 			steam = SteamAuthStore.readSnapshot(this.context);
 			webDav = null;
-			configured = steam.refreshTokenConfigured && !steam.accountName.isEmpty();
+			configured = steam.canVerify() && !steam.needsLogin();
 			autoUpload = SteamSettings.shouldPushAfterCleanExit(this.context);
 			settings = SteamSettings.shouldSyncSettingsSave(this.context);
 			destination = steam.accountName.toLowerCase(Locale.ROOT);
@@ -82,6 +82,7 @@ public final class CloudSaveSession {
 	public void requireCurrent() throws IOException {
 		CloudSaveSession current = new CloudSaveSession(context, provider);
 		if (!configured || !current.configured || !queueKey.equals(current.queueKey)
+			|| (steam != null && !steam.sameLogin(current.steam))
 			|| (expectedUpload != null && !current.autoUpload)) throw changed();
 	}
 

@@ -16,10 +16,12 @@ import android.os.Looper
 import android.util.Log
 import com.godot.game.R
 import com.godot.game.SteamAccountActivity
+import com.godot.game.steam.auth.SteamAuthDiagnostics.Phase
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArraySet
-import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import top.apricityx.workshop.steam.protocol.SteamAuthChallengeSnapshot
@@ -63,6 +65,8 @@ class SteamAuthForegroundService : Service() {
         val deadlineEpochMillis: Long,
         val message: String,
         val previousCodeRejected: Boolean,
+        val availableChallenges: List<SteamGuardChallengeType> = emptyList(),
+        val qrChallengeUrl: String? = null,
     ) {
         val isActive: Boolean
             get() = stage in ACTIVE_STAGES
@@ -101,10 +105,13 @@ class SteamAuthForegroundService : Service() {
             listeners.remove(listener)
         }
 
-        /** Replaces any older pending generation. The credentials never enter an Intent. */
-        fun begin(accountName: String, password: String) {
-            beginFromBinder(accountName, password)
-        }
+        fun begin(accountName: String, password: String) = beginFromBinder(accountName.trim(), password, qr = false)
+
+        fun beginQr() = beginFromBinder("", "", qr = true)
+
+        fun selectChallenge(transactionId: String, type: SteamGuardChallengeType) = switchChallenge(transactionId, type)
+
+        fun diagnostics(): String = diagnostics.report(snapshot.stage)
 
         fun submitGuardCode(transactionId: String, type: SteamGuardChallengeType, code: String) {
             submitCodeFromBinder(transactionId, type, code)
@@ -124,6 +131,8 @@ class SteamAuthForegroundService : Service() {
     private var deadlineTask: Runnable? = null
     private lateinit var worker: ScheduledExecutorService
     private lateinit var manager: SteamAuthTransactionManager
+    private lateinit var diagnostics: SteamAuthDiagnostics
+    private var scheduled: ScheduledFuture<*>? = null // only changed on the serial worker
 
     @Volatile
     private var snapshot = Snapshot(
@@ -143,10 +152,14 @@ class SteamAuthForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        worker = Executors.newSingleThreadScheduledExecutor { runnable ->
+        worker = ScheduledThreadPoolExecutor(1) { runnable ->
             Thread(runnable, "sts2-steam-auth").apply { priority = Thread.NORM_PRIORITY - 1 }
+        }.apply {
+            executeExistingDelayedTasksAfterShutdownPolicy = false
+            removeOnCancelPolicy = true
         }
-        manager = SteamAuthTransactionManager(this) { line -> Log.d(TAG, line) }
+        diagnostics = SteamAuthDiagnostics(this)
+        manager = SteamAuthTransactionManager(this, diagnostics)
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -158,9 +171,9 @@ class SteamAuthForegroundService : Service() {
             ACTION_PREPARE -> {
                 val pending = SteamAuthStore.readPendingAuthTransaction(this)
                 when {
+                    snapshot.isActive && snapshot.stage != Stage.PREPARING -> Unit
                     pending != null -> resumePendingTransaction(pending)
                     flags and START_FLAG_REDELIVERY != 0 -> finishNeedsCredentials()
-                    snapshot.isActive && snapshot.stage != Stage.PREPARING -> Unit
                     else -> {
                         publish(
                             stage = Stage.PREPARING,
@@ -172,10 +185,11 @@ class SteamAuthForegroundService : Service() {
             }
             ACTION_RESUME -> {
                 val pending = SteamAuthStore.readPendingAuthTransaction(this)
-                if (pending == null) {
-                    finishNeedsCredentials()
-                } else {
+                if (pending != null) {
                     resumePendingTransaction(pending)
+                } else if (!snapshot.isActive) {
+                    // The last poll can commit between Activity.onStart and delivery of this Intent.
+                    stopForegroundAndSelf(generation.get())
                 }
             }
         }
@@ -186,76 +200,40 @@ class SteamAuthForegroundService : Service() {
         generation.incrementAndGet()
         cancelDeadline()
         listeners.clear()
-        if (::manager.isInitialized) {
-            manager.close()
-        }
-        if (::worker.isInitialized) {
-            worker.shutdownNow()
-        }
+        manager.interrupt()
+        manager.close()
+        worker.shutdown()
         super.onDestroy()
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        val oldGeneration = generation.incrementAndGet()
-        SteamAuthStore.clearPendingAuthTransaction(this)
-        publish(
-            stage = Stage.EXPIRED,
-            message = getString(R.string.steam_error_session_expired),
-        )
-        worker.execute {
-            if (generation.get() == oldGeneration) {
-                manager.cancel()
-                stopForegroundAndSelf(oldGeneration)
-            }
-        }
+        snapshot.transactionId?.let { finishExpired(it) } ?: cancelAuthentication()
     }
 
-    private fun beginFromBinder(accountName: String, password: String) {
-        val normalizedAccount = accountName.trim()
-        if (normalizedAccount.isEmpty() || password.isEmpty()) {
+    private fun beginFromBinder(accountName: String, password: String, qr: Boolean) {
+        if (snapshot.isActive && snapshot.stage != Stage.PREPARING) return
+        if (!qr && (accountName.isEmpty() || password.isEmpty())) {
             finishNeedsCredentials()
             return
         }
-
+        SteamAuthStore.readPendingAuthTransaction(this)?.takeUnless { it.isExpired() }?.let {
+            resumePendingTransaction(it)
+            return
+        }
         ensureForeground()
-        val operationGeneration = generation.incrementAndGet()
+        val operation = generation.incrementAndGet()
         cancelDeadline()
-        // Invalidate the old generation synchronously. A poll already returning on the worker can
-        // no longer atomically commit after this point.
-        SteamAuthStore.clearPendingAuthTransaction(this)
-        publish(
-            stage = Stage.STARTING,
-            message = getString(R.string.steam_status_auth_starting),
-        )
+        diagnostics.start(qr)
+        publish(stage = Stage.STARTING, message = getString(R.string.steam_status_auth_starting))
         worker.execute {
-            manager.cancel()
-            var attempts = 0
-            while (isCurrent(operationGeneration)) {
-                attempts += 1
-                try {
-                    val handle = manager.begin(normalizedAccount, password)
-                    if (!isCurrent(operationGeneration)) {
-                        manager.cancel()
-                        return@execute
-                    }
-                    restoreChallengeAndContinue(operationGeneration, handle)
-                    return@execute
-                } catch (error: Throwable) {
-                    if (!isCurrent(operationGeneration)) {
-                        return@execute
-                    }
-                    if (isTransient(error) && attempts < BEGIN_MAX_ATTEMPTS) {
-                        publishForHandle(
-                            stage = Stage.RECONNECTING,
-                            handle = manager.getPendingHandle(),
-                            message = getString(R.string.steam_status_auth_reconnecting),
-                        )
-                        sleepBackoff(attempts)
-                        continue
-                    }
-                    finishFatal(operationGeneration, error)
-                    return@execute
-                }
+            if (!isCurrent(operation)) return@execute
+            try {
+                manager.close()
+                // A lost reply is not proof that Steam never received Begin. Never replay it.
+                val handle = manager.begin(accountName, password, qr) { isCurrent(operation) }
+                if (isCurrent(operation)) restoreChallengeAndContinue(operation, handle)
+            } catch (error: Exception) {
+                if (isCurrent(operation)) finishFatal(operation, error)
             }
         }
     }
@@ -266,11 +244,10 @@ class SteamAuthForegroundService : Service() {
             return
         }
         val current = snapshot
-        if (current.isActive && current.transactionId == pending.transactionId) {
-            return
-        }
+        if (current.isActive && (current.transactionId == pending.transactionId || current.stage == Stage.STARTING)) return
         ensureForeground()
         val operationGeneration = generation.incrementAndGet()
+        diagnostics.start(pending.qrChallengeUrl != null, restoring = true)
         publishForHandle(
             stage = Stage.RESUMING,
             handle = pending,
@@ -336,6 +313,8 @@ class SteamAuthForegroundService : Service() {
             }
         }
 
+        diagnostics.selected(selected)
+        diagnostics.step(Phase.GUARD)
         when {
             handle.phase == SteamAuthTransactionPhase.AWAITING_GUARD_CODE &&
                 (selected == SteamGuardChallengeType.DeviceCode || selected == SteamGuardChallengeType.EmailCode) -> {
@@ -344,34 +323,50 @@ class SteamAuthForegroundService : Service() {
             selected == SteamGuardChallengeType.MachineToken ||
                 selected == SteamGuardChallengeType.LegacyMachineAuth ||
                 selected == SteamGuardChallengeType.Unknown -> {
-                finishFatal(
-                    operationGeneration,
-                    IllegalStateException(getString(R.string.steam_auth_error_unsupported_challenge)),
-                )
-            }
-            selected == SteamGuardChallengeType.DeviceConfirmation ||
-                selected == SteamGuardChallengeType.EmailConfirmation -> {
-                publishForHandle(
-                    stage = Stage.WAITING_CONFIRMATION,
-                    handle = handle,
-                    message = getString(R.string.steam_guard_confirmation_message),
-                    challengeType = selected,
-                    challengeMessage = findChallengeMessage(handle, selected),
-                )
-                schedulePoll(operationGeneration, handle.transactionId, 0L)
+                finishFatal(operationGeneration, UnsupportedChallenge())
+                return
             }
             else -> {
-                publishForHandle(
-                    stage = Stage.POLLING,
-                    handle = handle,
-                    message = getString(R.string.steam_status_auth_polling),
-                    challengeType = selected,
-                    challengeMessage = selected?.let { findChallengeMessage(handle, it) },
-                )
+                publishWaiting(handle)
                 schedulePoll(operationGeneration, handle.transactionId, 0L)
             }
         }
         scheduleDeadline(operationGeneration, handle)
+    }
+
+    private fun publishWaiting(handle: SteamAuthTransactionHandle) {
+        val type = handle.selectedChallengeType
+        val message = when {
+            handle.qrChallengeUrl != null -> R.string.steam_signin_qr_instructions
+            type == SteamGuardChallengeType.DeviceConfirmation -> R.string.steam_guard_confirmation_message
+            type == SteamGuardChallengeType.EmailConfirmation -> R.string.steam_signin_email_confirmation
+            else -> R.string.steam_status_auth_polling
+        }
+        val stage = if (message == R.string.steam_status_auth_polling) Stage.POLLING else Stage.WAITING_CONFIRMATION
+        if (stage == Stage.WAITING_CONFIRMATION) diagnostics.step(Phase.GUARD)
+        val current = snapshot
+        if (current.stage == stage && current.challengeType == type && current.transactionId == handle.transactionId &&
+            current.qrChallengeUrl == handle.qrChallengeUrl) return
+        publishForHandle(stage, handle, getString(message), challengeMessage = type?.let { findChallengeMessage(handle, it) })
+    }
+
+    private fun switchChallenge(transactionId: String, type: SteamGuardChallengeType) {
+        val operation = generation.get()
+        worker.execute {
+            val current = snapshot
+            if (!isCurrent(operation) || current.transactionId != transactionId ||
+                type == current.challengeType || type !in current.availableChallenges) return@execute
+            // Serialize behind any active poll: an approval that already succeeded must win.
+            scheduled?.cancel(false)
+            try {
+                val updated = manager.selectChallenge(type)
+                restoreChallengeAndContinue(operation, updated)
+            } catch (error: Exception) {
+                if (!isCurrent(operation)) return@execute
+                if (SteamAuthTransactionManager.isExpiredFailure(error)) finishExpired(transactionId, operation)
+                else finishFatal(operation, error)
+            }
+        }
     }
 
     private fun submitCodeFromBinder(
@@ -379,6 +374,7 @@ class SteamAuthForegroundService : Service() {
         type: SteamGuardChallengeType,
         code: String,
     ) {
+        if (snapshot.stage != Stage.WAITING_CODE) return
         val normalizedCode = code.trim()
         val handle = manager.getPendingHandle()
         if (handle == null) {
@@ -403,7 +399,7 @@ class SteamAuthForegroundService : Service() {
             challengeType = type,
             challengeMessage = findChallengeMessage(handle, type),
         )
-        worker.execute { submitCode(operationGeneration, handle.transactionId, type, normalizedCode, 0) }
+        worker.execute { submitCode(operationGeneration, handle.transactionId, type, normalizedCode) }
     }
 
     private fun submitCode(
@@ -411,9 +407,8 @@ class SteamAuthForegroundService : Service() {
         transactionId: String,
         type: SteamGuardChallengeType,
         code: String,
-        attempt: Int,
     ) {
-        if (!isCurrent(operationGeneration)) {
+        if (!isCurrent(operationGeneration) || manager.getCurrentHandle()?.selectedChallengeType != type) {
             return
         }
         try {
@@ -421,6 +416,7 @@ class SteamAuthForegroundService : Service() {
             if (!isCurrent(operationGeneration)) {
                 return
             }
+            diagnostics.rejected(null)
             publishForHandle(
                 stage = Stage.POLLING,
                 handle = updated,
@@ -434,8 +430,9 @@ class SteamAuthForegroundService : Service() {
                 return
             }
             val authError = error.findCause<SteamAuthenticationException>()
+            diagnostics.rejected(authError?.resultCode)
             when {
-                authError?.resultCode == RESULT_INVALID_EMAIL_CODE ||
+                authError?.resultCode == RESULT_INVALID_EMAIL_CODE || authError?.resultCode == 71 ||
                     authError?.resultCode == RESULT_INVALID_DEVICE_CODE -> {
                     val pending = manager.getPendingHandle()
                     if (pending == null) {
@@ -453,21 +450,8 @@ class SteamAuthForegroundService : Service() {
                         message = getString(R.string.steam_status_auth_reconnecting),
                         challengeType = type,
                     )
-                    sleepBackoff(attempt + 1)
-                    try {
-                        manager.close()
-                        manager.resume()
-                    } catch (resumeError: Throwable) {
-                        if (SteamAuthTransactionManager.isExpiredFailure(resumeError)) {
-                            finishExpired(transactionId, operationGeneration)
-                            return
-                        }
-                        if (!isTransient(resumeError)) {
-                            finishFatal(operationGeneration, resumeError)
-                            return
-                        }
-                    }
-                    submitCode(operationGeneration, transactionId, type, code, attempt + 1)
+                    // The server may have accepted the code. Query the same transaction, never replay the OTP.
+                    schedulePoll(operationGeneration, transactionId, 0L)
                 }
                 else -> finishFatal(operationGeneration, error)
             }
@@ -508,26 +492,11 @@ class SteamAuthForegroundService : Service() {
                 return
             }
             val updated = manager.getCurrentHandle() ?: pending
-            val selected = updated.selectedChallengeType
-            val stage = if (
-                selected == SteamGuardChallengeType.DeviceConfirmation ||
-                selected == SteamGuardChallengeType.EmailConfirmation
-            ) {
-                Stage.WAITING_CONFIRMATION
-            } else {
-                Stage.POLLING
+            if (updated.phase == SteamAuthTransactionPhase.AWAITING_GUARD_CODE) {
+                publishCodeRequired(updated, updated.selectedChallengeType!!, previousCodeRejected = false)
+                return
             }
-            publishForHandle(
-                stage = stage,
-                handle = updated,
-                message = if (stage == Stage.WAITING_CONFIRMATION) {
-                    getString(R.string.steam_guard_confirmation_message)
-                } else {
-                    getString(R.string.steam_status_auth_polling)
-                },
-                challengeType = selected,
-                challengeMessage = selected?.let { findChallengeMessage(updated, it) },
-            )
+            publishWaiting(updated)
             schedulePoll(operationGeneration, transactionId, updated.pollingIntervalMillis)
         } catch (error: Throwable) {
             if (!isCurrent(operationGeneration)) {
@@ -553,7 +522,7 @@ class SteamAuthForegroundService : Service() {
         if (!isCurrent(operationGeneration) || worker.isShutdown) {
             return
         }
-        worker.schedule(
+        scheduled = worker.schedule(
             { pollOnce(operationGeneration, transactionId) },
             delayMillis.coerceAtLeast(0L),
             TimeUnit.MILLISECONDS,
@@ -565,7 +534,7 @@ class SteamAuthForegroundService : Service() {
             return
         }
         val delay = reconnectBackoffMillis(attempt)
-        worker.schedule(
+        scheduled = worker.schedule(
             { resumeAndContinue(operationGeneration, transactionId, attempt) },
             delay,
             TimeUnit.MILLISECONDS,
@@ -612,6 +581,7 @@ class SteamAuthForegroundService : Service() {
         type: SteamGuardChallengeType,
         previousCodeRejected: Boolean,
     ) {
+        diagnostics.step(Phase.GUARD)
         val associatedMessage = findChallengeMessage(handle, type).orEmpty()
         val message = when (type) {
             SteamGuardChallengeType.EmailCode -> getString(
@@ -637,19 +607,22 @@ class SteamAuthForegroundService : Service() {
         if (!isCurrent(expectedGeneration)) {
             return
         }
-        if (!SteamAuthStore.cancelPendingAuthTransaction(this, transactionId)) {
+        try {
             // A successful token CAS must still be published as SUCCESS, not EXPIRED.
+            if (!SteamAuthStore.cancelPendingAuthTransaction(this, transactionId)) return
+        } catch (error: SteamAuthStore.StorageException) {
+            finishFatal(expectedGeneration, error)
             return
         }
         if (!claimTerminalGeneration(expectedGeneration)) {
             return
         }
         val terminalGeneration = generation.get()
+        manager.interrupt()
         manager.close()
-        publish(
-            stage = Stage.EXPIRED,
-            message = getString(R.string.steam_error_session_expired),
-        )
+        val message = getString(R.string.steam_error_session_expired)
+        SteamAuthStore.recordFailure(this, message)
+        publish(stage = Stage.EXPIRED, message = message)
         stopForegroundAndSelf(terminalGeneration)
     }
 
@@ -658,8 +631,13 @@ class SteamAuthForegroundService : Service() {
             return
         }
         val terminalGeneration = generation.get()
-        val message = describeFatalError(error)
-        manager.cancel()
+        manager.interrupt()
+        val message = try {
+            manager.cancel()
+            describeFatalError(error)
+        } catch (_: SteamAuthStore.StorageException) {
+            getString(R.string.steam_signin_storage_failure)
+        }
         SteamAuthStore.recordFailure(this, message)
         publish(stage = Stage.FAILED, message = message)
         stopForegroundAndSelf(terminalGeneration)
@@ -705,21 +683,17 @@ class SteamAuthForegroundService : Service() {
         val targetTransactionId = expected
             ?: current.transactionId
             ?: persisted?.transactionId
-        if (targetTransactionId != null) {
-            // This lock/CAS is the cancellation linearization point. If success committed first,
-            // let the worker publish SUCCESS instead of reporting a misleading cancellation.
-            if (!SteamAuthStore.cancelPendingAuthTransaction(this, targetTransactionId)) {
-                if (!current.isActive) {
-                    stopForegroundAndSelf(generation.get())
-                }
+        try {
+            if (targetTransactionId != null && !SteamAuthStore.cancelPendingAuthTransaction(this, targetTransactionId)) {
+                if (!current.isActive) stopForegroundAndSelf(generation.get())
                 return
             }
-        } else {
-            // Before BeginAuth has produced a handle, invalidating the in-memory generation is the
-            // only possible cancellation mechanism.
-            SteamAuthStore.clearPendingAuthTransaction(this)
+        } catch (error: SteamAuthStore.StorageException) {
+            finishFatal(generation.get(), error)
+            return
         }
         val cancelledGeneration = generation.incrementAndGet()
+        manager.interrupt()
         publish(
             stage = Stage.CANCELLED,
             message = getString(R.string.steam_login_cancelled),
@@ -727,7 +701,15 @@ class SteamAuthForegroundService : Service() {
         if (::worker.isInitialized && !worker.isShutdown) {
             worker.execute {
                 if (generation.get() == cancelledGeneration) {
-                    manager.cancel()
+                    // Cancellation may have raced the very first save, before the UI knew its ID.
+                    if (targetTransactionId == null) {
+                        try {
+                            manager.cancel()
+                        } catch (error: SteamAuthStore.StorageException) {
+                            finishFatal(cancelledGeneration, error)
+                            return@execute
+                        }
+                    } else manager.close()
                     stopForegroundAndSelf(cancelledGeneration)
                 }
             }
@@ -756,6 +738,8 @@ class SteamAuthForegroundService : Service() {
         challengeMessage: String? = null,
         previousCodeRejected: Boolean = false,
     ) {
+        val waiting = stage == Stage.WAITING_CONFIRMATION || stage == Stage.WAITING_CODE
+        if (stage == Stage.RECONNECTING) diagnostics.step(Phase.RECONNECT)
         publish(
             stage = stage,
             transactionId = handle?.transactionId,
@@ -764,6 +748,10 @@ class SteamAuthForegroundService : Service() {
             deadlineEpochMillis = handle?.expiresAtEpochMillis ?: 0L,
             message = message,
             previousCodeRejected = previousCodeRejected,
+            availableChallenges = if (waiting && handle != null && handle.qrChallengeUrl == null) {
+                handle.challenges.map { it.type }.filter { it in SWITCHABLE }.distinct()
+            } else emptyList(),
+            qrChallengeUrl = if (stage == Stage.WAITING_CONFIRMATION) handle?.qrChallengeUrl else null,
         )
     }
 
@@ -775,6 +763,8 @@ class SteamAuthForegroundService : Service() {
         deadlineEpochMillis: Long = 0L,
         message: String,
         previousCodeRejected: Boolean = false,
+        availableChallenges: List<SteamGuardChallengeType> = emptyList(),
+        qrChallengeUrl: String? = null,
     ) {
         val next = Snapshot(
             revision = revision.incrementAndGet(),
@@ -785,9 +775,12 @@ class SteamAuthForegroundService : Service() {
             deadlineEpochMillis = deadlineEpochMillis,
             message = message,
             previousCodeRejected = previousCodeRejected,
+            availableChallenges = availableChallenges,
+            qrChallengeUrl = qrChallengeUrl,
         )
         snapshot = next
         if (!next.isActive) {
+            diagnostics.finish(stage)
             cancelDeadline()
         }
         if (foregroundStarted && next.isActive) {
@@ -849,7 +842,11 @@ class SteamAuthForegroundService : Service() {
             )
         }
         val body = when (value.stage) {
-            Stage.WAITING_CONFIRMATION -> getString(R.string.steam_auth_notification_waiting_confirmation)
+            Stage.WAITING_CONFIRMATION -> getString(when {
+                value.qrChallengeUrl != null -> R.string.steam_signin_qr_notification
+                value.challengeType == SteamGuardChallengeType.EmailConfirmation -> R.string.steam_signin_email_confirmation
+                else -> R.string.steam_auth_notification_waiting_confirmation
+            })
             Stage.WAITING_CODE -> getString(R.string.steam_auth_notification_waiting_code)
             Stage.RECONNECTING, Stage.RESUMING -> getString(R.string.steam_auth_notification_reconnecting)
             else -> getString(R.string.steam_auth_notification_preparing)
@@ -929,14 +926,6 @@ class SteamAuthForegroundService : Service() {
             generation.compareAndSet(operationGeneration, operationGeneration + 1L)
         }
 
-    private fun sleepBackoff(attempt: Int) {
-        try {
-            Thread.sleep(reconnectBackoffMillis(attempt))
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        }
-    }
-
     private fun reconnectBackoffMillis(attempt: Int): Long =
         when (attempt.coerceAtLeast(1)) {
             1 -> 1_000L
@@ -944,27 +933,35 @@ class SteamAuthForegroundService : Service() {
             else -> 5_000L
         }
 
-    private fun isTransient(error: Throwable): Boolean =
-        SteamAuthTransactionManager.isTransientFailure(error) ||
+    private fun isTransient(error: Throwable): Boolean {
+        if (error is SteamAuthStore.StorageException) return false
+        return SteamAuthTransactionManager.isTransientFailure(error) ||
             error.findCause<IOException>() != null ||
             error.anyCauseNameContains("Timeout") ||
             error.anyCauseNameContains("NoConnection") ||
             error.anyCauseNameContains("RemoteDisconnect")
+    }
+
+    private class UnsupportedChallenge : Exception()
 
     private fun describeFatalError(error: Throwable): String {
-        val auth = error.findCause<SteamAuthenticationException>()
-        return when (auth?.resultCode) {
-            5 -> getString(R.string.steam_error_invalid_password)
-            20 -> getString(R.string.steam_error_service_busy)
-            63, 65, 85, 88 -> getString(R.string.steam_error_guard_code)
-            84, 87 -> getString(R.string.steam_error_rate_limited)
-            RESULT_EXPIRED -> getString(R.string.steam_error_session_expired)
-            else -> error.message
-                ?.trim()
-                ?.takeIf(String::isNotEmpty)
-                ?.take(MAX_ERROR_MESSAGE_LENGTH)
-                ?: getString(R.string.steam_error_unknown)
-        }
+        val result = error.findCause<SteamAuthenticationException>()?.resultCode
+        diagnostics.rejected(result)
+        return getString(when {
+            error is SteamAuthStore.StorageException -> R.string.steam_signin_storage_failure
+            error is UnsupportedChallenge -> R.string.steam_auth_error_unsupported_challenge
+            result == 5 || result == 18 -> R.string.steam_error_invalid_password
+            result == 9 || result == 15 -> R.string.steam_signin_not_accepted
+            result == 20 -> R.string.steam_error_service_busy
+            result == 63 || result == 85 -> R.string.steam_error_guard_required
+            result == 65 || result == 71 || result == 88 -> R.string.steam_error_guard_code
+            result == 84 || result == 87 -> R.string.steam_error_rate_limited
+            result == RESULT_EXPIRED -> R.string.steam_error_session_expired
+            isTransient(error) && diagnostics.currentPhase() == Phase.BEGIN -> R.string.steam_signin_uncertain
+            error.anyCauseNameContains("Timeout") -> R.string.steam_error_timeout
+            isTransient(error) || diagnostics.currentPhase() in setOf(Phase.CONNECT, Phase.DIRECTORY) -> R.string.steam_error_cm_unreachable
+            else -> R.string.steam_signin_failed
+        })
     }
 
     companion object {
@@ -972,22 +969,21 @@ class SteamAuthForegroundService : Service() {
         private const val NOTIFICATION_CHANNEL_ID = "steam_auth"
         private const val NOTIFICATION_ID = 0x5354
         private const val PREPARE_BIND_TIMEOUT_SECONDS = 20L
-        private const val BEGIN_MAX_ATTEMPTS = 3
         private const val RESULT_INVALID_EMAIL_CODE = 65
         private const val RESULT_EXPIRED = 27
         private const val RESULT_INVALID_DEVICE_CODE = 88
-        private const val MAX_ERROR_MESSAGE_LENGTH = 320
         private const val ACTION_PREPARE = "com.godot.game.steam.auth.PREPARE"
         private const val ACTION_RESUME = "com.godot.game.steam.auth.RESUME"
         private const val ACTION_CANCEL = "com.godot.game.steam.auth.CANCEL"
         private const val EXTRA_TRANSACTION_ID = "steam_auth_transaction_id"
 
-        private val CHALLENGE_PREFERENCE = listOf(
-            SteamGuardChallengeType.None,
+        private val SWITCHABLE = listOf(
             SteamGuardChallengeType.DeviceConfirmation,
             SteamGuardChallengeType.DeviceCode,
             SteamGuardChallengeType.EmailCode,
             SteamGuardChallengeType.EmailConfirmation,
+        )
+        private val CHALLENGE_PREFERENCE = listOf(SteamGuardChallengeType.None) + SWITCHABLE + listOf(
             SteamGuardChallengeType.MachineToken,
             SteamGuardChallengeType.LegacyMachineAuth,
             SteamGuardChallengeType.Unknown,

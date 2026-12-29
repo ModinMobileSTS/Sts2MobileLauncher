@@ -74,6 +74,10 @@ final class CloudSaveDialog {
 
 	private void render() {
 		if (!dialog.isShowing() || host.isDestroyed() || host.isFinishing()) return;
+		if (!sessions.get(Provider.STEAM).steam.isCurrentLogin()) {
+			load();
+			return;
+		}
 		content.removeAllViews();
 		if (notice != null) add(ExtraSettingsUi.body(host, notice));
 		CloudSaveSession current = sessions.get(Provider.STEAM);
@@ -105,7 +109,9 @@ final class CloudSaveDialog {
 		boolean steam = provider == Provider.STEAM;
 		add(ExtraSettingsUi.sectionTitle(host, provider.label));
 		if (!session.configured) {
-			add(ExtraSettingsUi.body(host, steam ? R.string.steam_not_logged_in : R.string.webdav_not_configured));
+			add(ExtraSettingsUi.body(host, steam && (session.steam.canVerify() || session.steam.storageUnavailable)
+				? session.steam.statusDetail(host)
+				: host.getString(steam ? R.string.steam_not_logged_in : R.string.webdav_not_configured)));
 			return;
 		}
 		CloudSyncQueue queue = new CloudSyncQueue(session);
@@ -182,7 +188,9 @@ final class CloudSaveDialog {
 					reviews.put(provider, preview);
 				});
 			} catch (Exception failure) {
+				CloudSaveSession latest = provider == Provider.STEAM ? new CloudSaveSession(host, provider) : session;
 				host.runOnUiThread(() -> {
+					sessions.put(provider, latest);
 					reviews.remove(provider);
 					failures.put(provider, host.getString(CloudSyncQueue.Failure.classify(failure).label));
 				});

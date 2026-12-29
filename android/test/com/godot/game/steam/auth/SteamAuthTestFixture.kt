@@ -46,6 +46,9 @@ internal class SteamAuthTestFixture : AutoCloseable {
     val sessions = CopyOnWriteArrayList<FixtureSession>()
     var challengeType = SteamGuardChallengeType.DeviceCode
     var beginFailure: Int? = null
+    var alternatives = emptyList<SteamGuardChallengeType>()
+    val calls = CopyOnWriteArrayList<String>()
+    var intercept: suspend (String) -> MessageLite? = { null }
     private val worker = getField(service, "worker") as ScheduledExecutorService
     private val http = OkHttpClient.Builder().addInterceptor { chain ->
         // Never proceed: even an accidental URL change cannot contact a real account/server.
@@ -61,7 +64,7 @@ internal class SteamAuthTestFixture : AutoCloseable {
     init {
         val manager = getField(service, "manager") as SteamAuthTransactionManager
         setField(manager, "protocolClient", SteamAuthenticationClient(SteamDirectoryClient(http)) {
-            FixtureSession(challengeType, beginFailure).also(sessions::add)
+            FixtureSession().also(sessions::add)
         })
     }
 
@@ -99,10 +102,7 @@ internal class SteamAuthTestFixture : AutoCloseable {
         http.connectionPool.evictAll()
     }
 
-    class FixtureSession(
-        private val challengeType: SteamGuardChallengeType,
-        private val beginFailure: Int?,
-    ) : SteamCmSession {
+    inner class FixtureSession : SteamCmSession {
         override val currentSession: StateFlow<SessionContext?> = MutableStateFlow(null)
         @Volatile var closed = false
             private set
@@ -118,7 +118,8 @@ internal class SteamAuthTestFixture : AutoCloseable {
             request: MessageLite,
             parser: Parser<T>,
         ): T {
-            val response = when (methodName) {
+            calls.add(methodName)
+            val response = intercept(methodName) ?: when (methodName) {
                 "Authentication.GetPasswordRSAPublicKey#1" ->
                     CAuthentication_GetPasswordRSAPublicKey_Response.newBuilder()
                         .setPublickeyMod(publicKey.modulus.toString(16))
@@ -128,17 +129,17 @@ internal class SteamAuthTestFixture : AutoCloseable {
                 "Authentication.BeginAuthSessionViaCredentials#1" -> {
                     beginFailure?.let { throw SteamServiceMethodException(methodName, it, "Synthetic failure") }
                     accountName = (request as CAuthentication_BeginAuthSessionViaCredentials_Request).accountName
-                    val guard = if (challengeType == SteamGuardChallengeType.EmailCode) {
-                        EAuthSessionGuardType.k_EAuthSessionGuardType_EmailCode
-                    } else {
-                        EAuthSessionGuardType.k_EAuthSessionGuardType_DeviceCode
+                    val offered = (listOf(challengeType) + alternatives).map { type ->
+                        CAuthentication_AllowedConfirmation.newBuilder()
+                            .setConfirmationType(EAuthSessionGuardType.valueOf("k_EAuthSessionGuardType_${type.name}"))
+                            .build()
                     }
                     CAuthentication_BeginAuthSessionViaCredentials_Response.newBuilder()
                         .setClientId(11L)
                         .setSteamid(22L)
                         .setRequestId(ByteString.copyFrom(byteArrayOf(1, 2, 3, 4)))
-                        .setInterval(1f)
-                        .addAllowedConfirmations(CAuthentication_AllowedConfirmation.newBuilder().setConfirmationType(guard))
+                        .setInterval(30f)
+                        .addAllAllowedConfirmations(offered)
                         .build()
                 }
                 "Authentication.UpdateAuthSessionWithSteamGuardCode#1" ->

@@ -154,6 +154,7 @@ public final class GamePage {
 			refresh();
 		} else {
 			++generation;
+			bindSteamChip(null);
 			main.removeCallbacks(loadCards);
 			refreshPosted = false;
 		}
@@ -317,13 +318,22 @@ public final class GamePage {
 	}
 
 	private void bindSteamChip(SteamAuthStore.AuthSnapshot steam) {
-		boolean loggedIn = steam != null && steam.refreshTokenConfigured;
-		int tint = loggedIn ? COLOR_ON_SECONDARY_CONTAINER : COLOR_ON_SURFACE_VARIANT;
-		((GradientDrawable) steamChip.getBackground()).setColor(loggedIn ? COLOR_SECONDARY_CONTAINER : COLOR_SURFACE_CONTAINER_HIGH);
-		steamIcon.setImageDrawable(MaterialSymbols.drawable(context, steam == null ? "cloud_sync" : loggedIn ? "cloud_done" : "login", tint, 18));
+		if (steam != null && !steam.isCurrentLogin()) {
+			refresh();
+			steam = null;
+		}
+		boolean verified = steam != null && steam.isVerified();
+		int tint = verified ? COLOR_ON_SECONDARY_CONTAINER : COLOR_ON_SURFACE_VARIANT;
+		((GradientDrawable) steamChip.getBackground()).setColor(verified ? COLOR_SECONDARY_CONTAINER : COLOR_SURFACE_CONTAINER_HIGH);
+		String glyph = verified ? "cloud_done" : steam != null && steam.needsLogin() ? "login" : "cloud_sync";
+		steamIcon.setImageDrawable(MaterialSymbols.drawable(context, glyph, tint, 18));
 		steamLabel.setTextColor(tint);
-		steamLabel.setText(loggedIn && !TextUtils.isEmpty(steam.accountName) ? steam.accountName
-			: context.getString(steam == null || loggedIn ? R.string.steam_account_title : R.string.game_steam_login));
+		String label = steam == null ? context.getString(R.string.steam_account_title)
+			: !steam.canVerify() && !steam.storageUnavailable ? context.getString(R.string.game_steam_login)
+			: context.getString(R.string.steam_health_badge, steam.statusLabel(context));
+		steamLabel.setText(label);
+		steamChip.setContentDescription(steam != null && steam.canVerify()
+			? context.getString(R.string.steam_health_account_badge, label, steam.accountName) : label);
 	}
 
 	private HeroState readHero() {

@@ -1165,7 +1165,8 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	@Override
 	public void openSteamAccount() {
 		try {
-			startActivityForResult(new Intent(this, SteamAccountActivity.class), REQUEST_STEAM_PAYLOAD_RESULT);
+			startActivityForResult(new Intent(this, SteamAccountActivity.class)
+				.putExtra(SteamAccountActivity.EXTRA_ACCOUNT_IF_NEEDED, true), REQUEST_STEAM_PAYLOAD_RESULT);
 		} catch (Exception exception) {
 			showError(exception);
 		}
@@ -2451,11 +2452,15 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	}
 
 	private void prepareAndStartGameAfterOptionalSteamCloudPull() {
-		if (SteamSettings.shouldPullBeforeLaunch(this) && SteamAuthStore.readAuthMaterial(this) != null) {
-			pullBeforeLaunch(Provider.STEAM, this::runWebDavPullThenLaunchIfEnabled);
-		} else {
-			runWebDavPullThenLaunchIfEnabled();
+		if (SteamSettings.shouldPullBeforeLaunch(this)) {
+			SteamAuthStore.AuthSnapshot account = SteamAuthStore.readSnapshot(this);
+			// A rejected or temporarily inaccessible login must still offer the launch-without-sync decision.
+			if (account.canVerify() || account.storageUnavailable) {
+				pullBeforeLaunch(Provider.STEAM, this::runWebDavPullThenLaunchIfEnabled);
+				return;
+			}
 		}
+		runWebDavPullThenLaunchIfEnabled();
 	}
 
 	private void runWebDavPullThenLaunchIfEnabled() {

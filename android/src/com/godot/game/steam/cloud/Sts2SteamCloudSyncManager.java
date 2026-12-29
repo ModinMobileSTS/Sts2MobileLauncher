@@ -4,6 +4,7 @@ import android.content.Context;
 
 import com.godot.game.CloudSaveSession;
 import com.godot.game.steam.auth.SteamAuthStore;
+import com.godot.game.steam.auth.SteamLoginCoordinator;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -74,23 +75,20 @@ public final class Sts2SteamCloudSyncManager {
 
 	public String refreshManifest(ProgressListener listener) throws Exception {
 		report(listener, 5, "Connecting to Steam Cloud…");
-		try (ConnectedCloud cloud = connect("cloud_manifest")) {
+		try (Sts2SteamCloudClient cloud = connect()) {
 			report(listener, 35, "Listing remote files…");
-			List<RemoteEntry> remoteEntries = listSupportedRemoteEntries(cloud.client);
+			List<RemoteEntry> remoteEntries = listSupportedRemoteEntries(cloud);
 			writeManifest(remoteEntries);
 			writeDiagnostics("cloud-list.tsv", buildCloudListTsv(remoteEntries));
-			SteamAuthStore.recordManifestSuccess(context);
+			SteamAuthStore.recordManifestSuccess(context, session.steam);
 			report(listener, 100, "Remote manifest refreshed.");
 			return "Steam Cloud manifest: " + remoteEntries.size() + " file(s).";
-		} catch (Exception exception) {
-			SteamAuthStore.recordFailure(context, exception.getMessage() == null ? exception.toString() : exception.getMessage());
-			throw exception;
 		}
 	}
 
 	public CloudSaveSession.Review preview() throws Exception {
-		try (ConnectedCloud cloud = connect("cloud_preview")) {
-			return review(cloud.client, collectLocalEntries(), listSupportedRemoteEntries(cloud.client), false);
+		try (Sts2SteamCloudClient cloud = connect()) {
+			return review(cloud, collectLocalEntries(), listSupportedRemoteEntries(cloud), false);
 		}
 	}
 
@@ -100,8 +98,8 @@ public final class Sts2SteamCloudSyncManager {
 
 	public String pullAll(boolean force, ProgressListener listener) throws Exception {
 		report(listener, 3, "Connecting to Steam Cloud…");
-		try (ConnectedCloud cloud = connect("cloud_pull")) {
-			List<RemoteEntry> remoteEntries = listSupportedRemoteEntries(cloud.client);
+		try (Sts2SteamCloudClient cloud = connect()) {
+			List<RemoteEntry> remoteEntries = listSupportedRemoteEntries(cloud);
 			if (remoteEntries.isEmpty()) {
 				if (force) session.checkApproval(collectLocalEntries(), remoteEntries);
 				writeManifest(remoteEntries);
@@ -114,14 +112,14 @@ public final class Sts2SteamCloudSyncManager {
 			try {
 				downloadEntries = planDownloads(remoteEntries, localEntriesBeforePull, baseline, force);
 			} catch (CloudConflictException conflict) {
-				review(cloud.client, localEntriesBeforePull, remoteEntries, true);
+				review(cloud, localEntriesBeforePull, remoteEntries, true);
 				throw conflict;
 			}
 			writeDiagnostics("pull-plan.tsv", buildPullPlanTsv(remoteEntries, downloadEntries));
 			if (downloadEntries.isEmpty()) {
 				writeManifest(remoteEntries);
 				writeBaseline(localEntriesBeforePull, remoteEntries);
-				SteamAuthStore.recordPullSuccess(context);
+				SteamAuthStore.recordPullSuccess(context, session.steam);
 				String summary = "Steam Cloud pull skipped: no remote changes to apply; local changes preserved.";
 				writeDiagnostics("pull-summary.txt", summary + "\n");
 				report(listener, 100, summary);
@@ -136,7 +134,7 @@ public final class Sts2SteamCloudSyncManager {
 					report(listener, 10 + (int)(completed * 70L / total), "Downloading " + (++completed) + "/" + total + ": " + entry.localRelativePath);
 					File out = mapper.resolveLocalFile(staging, entry.localRelativePath);
 					ensureDirectory(out.getParentFile());
-					cloud.client.downloadFile(STS2_APP_ID, entry.remotePath, out, entry.size, entry.sha1);
+					cloud.downloadFile(STS2_APP_ID, entry.remotePath, out, entry.size, entry.sha1);
 					if (!session.shouldInstall(entry, out, localEntriesBeforePull, baseline, force)) downloads.remove();
 				}
 				if (session.needsRecheck()) session.checkApproval(collectLocalEntries(), remoteEntries);
@@ -151,7 +149,7 @@ public final class Sts2SteamCloudSyncManager {
 				}
 				writeManifest(remoteEntries);
 				writeBaseline(collectLocalEntries(), remoteEntries);
-				SteamAuthStore.recordPullSuccess(context);
+				SteamAuthStore.recordPullSuccess(context, session.steam);
 				String summary = session.pullSummary("Pulled " + downloadEntries.size() + " changed/missing Steam Cloud file(s); preserved " + (remoteEntries.size() - total) + " unchanged or locally modified. Backup: " + backup.getName(), total - downloadEntries.size());
 				writeDiagnostics("pull-summary.txt", summary + "\n");
 				report(listener, 100, summary);
@@ -159,9 +157,6 @@ public final class Sts2SteamCloudSyncManager {
 			} finally {
 				deleteRecursively(staging);
 			}
-		} catch (Exception exception) {
-			SteamAuthStore.recordFailure(context, exception.getMessage() == null ? exception.toString() : exception.getMessage());
-			throw exception;
 		}
 	}
 
@@ -169,15 +164,15 @@ public final class Sts2SteamCloudSyncManager {
 		report(listener, 3, "Connecting to Steam Cloud…");
 		List<LocalEntry> localEntries = collectLocalEntries();
 		session.rememberUpload(localEntries);
-		try (ConnectedCloud cloud = connect("cloud_push")) {
-			List<RemoteEntry> remoteEntries = listSupportedRemoteEntries(cloud.client);
+		try (Sts2SteamCloudClient cloud = connect()) {
+			List<RemoteEntry> remoteEntries = listSupportedRemoteEntries(cloud);
 			JSONObject baseline = readJsonQuietly(getBaselineFile());
 			session.checkApproval(localEntries, remoteEntries);
 			List<LocalEntry> uploadEntries;
 			try {
 				uploadEntries = planUploads(localEntries, remoteEntries, baseline, force);
 			} catch (CloudConflictException conflict) {
-				review(cloud.client, localEntries, remoteEntries, true);
+				review(cloud, localEntries, remoteEntries, true);
 				throw conflict;
 			}
 			validateNoDuplicateUploadPaths(uploadEntries);
@@ -195,58 +190,40 @@ public final class Sts2SteamCloudSyncManager {
 			if (session.needsRecheck()) session.rememberUpload(collectLocalEntries());
 			session.beginWrite();
 			report(listener, 20, "Starting upload batch…");
-			Sts2SteamCloudClient.UploadBatch batch = cloud.client.beginUploadBatch(STS2_APP_ID, remotePaths);
+			Sts2SteamCloudClient.UploadBatch batch = cloud.beginUploadBatch(STS2_APP_ID, remotePaths);
 			boolean completeOk = false;
 			try {
 				for (int i = 0; i < uploadEntries.size(); i++) {
 					LocalEntry entry = uploadEntries.get(i);
 					report(listener, 25 + (int)((i * 60L) / Math.max(1, uploadEntries.size())), "Uploading " + (i + 1) + "/" + uploadEntries.size() + ": " + entry.localRelativePath);
-					cloud.client.uploadFile(STS2_APP_ID, entry.remotePath, entry.file, batch.getBatchId());
+					cloud.uploadFile(STS2_APP_ID, entry.remotePath, entry.file, batch.getBatchId());
 					report(listener, 25 + (int)(((i + 1) * 60L) / Math.max(1, uploadEntries.size())), "Uploaded " + (i + 1) + "/" + uploadEntries.size() + ": " + entry.localRelativePath);
 				}
 				completeOk = true;
 			} finally {
-				cloud.client.completeUploadBatch(STS2_APP_ID, batch.getBatchId(), completeOk ? EResult.OK : EResult.Fail);
+				cloud.completeUploadBatch(STS2_APP_ID, batch.getBatchId(), completeOk ? EResult.OK : EResult.Fail);
 			}
 			report(listener, 90, "Refreshing manifest…");
-			List<RemoteEntry> refreshedRemote = listSupportedRemoteEntries(cloud.client);
+			List<RemoteEntry> refreshedRemote = listSupportedRemoteEntries(cloud);
 			writeManifest(refreshedRemote);
 			writeBaseline(collectLocalEntries(), refreshedRemote);
-			SteamAuthStore.recordPushSuccess(context);
+			SteamAuthStore.recordPushSuccess(context, session.steam);
 			String summary = "Uploaded " + uploadEntries.size() + " Steam Cloud file(s).";
 			writeDiagnostics("push-summary.txt", summary + "\n");
 			report(listener, 100, summary);
 			return summary;
-		} catch (Exception exception) {
-			SteamAuthStore.recordFailure(context, exception.getMessage() == null ? exception.toString() : exception.getMessage());
-			throw exception;
 		}
 	}
 
-	private ConnectedCloud connect(String operation) throws Exception {
-		SteamAuthStore.SavedAuthMaterial auth = SteamAuthStore.readAuthMaterial(context);
-		if (auth == null) {
-			throw new IllegalStateException("Steam account is not logged in.");
-		}
+	private Sts2SteamCloudClient connect() throws Exception {
 		session.requireCurrent();
-		if (!session.steam.accountName.equalsIgnoreCase(auth.accountName)) throw new IOException("Steam account changed");
-		Sts2SteamCloudClient client = new Sts2SteamCloudClient(context);
-		boolean success = false;
+		Sts2SteamCloudClient client = SteamLoginCoordinator.connect(context, session.steam);
 		try {
-			client.beginOperationDiagnostics(operation, auth.accountName, auth.guardData != null && !auth.guardData.trim().isEmpty());
-			client.start();
-			client.logOnWithRefreshToken(auth.accountName, auth.refreshToken);
 			session.requireCurrent();
-			if (!session.steam.steamId64.isEmpty() && !session.steam.steamId64.equals(client.getCurrentSteamId64())) {
-				throw new IOException("Steam account changed");
-			}
-			SteamAuthStore.recordSuccessfulConnect(context, client.getCurrentSteamId64());
-			success = true;
-			return new ConnectedCloud(client);
-		} finally {
-			if (!success) {
-				client.close();
-			}
+			return client;
+		} catch (Exception changed) {
+			client.close();
+			throw changed;
 		}
 	}
 
@@ -691,19 +668,6 @@ public final class Sts2SteamCloudSyncManager {
 			sanitized = sanitized.substring(0, sanitized.length() - 1);
 		}
 		return sanitized.isEmpty() ? "global" : sanitized;
-	}
-
-	private static final class ConnectedCloud implements AutoCloseable {
-		final Sts2SteamCloudClient client;
-
-		ConnectedCloud(Sts2SteamCloudClient client) {
-			this.client = client;
-		}
-
-		@Override
-		public void close() {
-			client.close();
-		}
 	}
 
 	private static final class RemoteEntry extends CloudSaveSession.Entry {

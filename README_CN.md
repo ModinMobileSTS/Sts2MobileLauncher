@@ -117,6 +117,8 @@ Steam Cloud 与 WebDAV 会分别同步普通存档（`profile1–3/saves`）和 
 
 本项目的诞生离不开开源社区的探索，特别感谢以下项目的启发与代码参考：
 
+- **[ZXing Core](https://github.com/zxing/zxing/tree/zxing-3.5.3/core)**
+  用于在本机生成 Steam 登录二维码。认证流程参考 [SteamTracking](https://github.com/SteamTracking/Protobufs)、[SteamKit](https://github.com/SteamRE/SteamKit) 和 [steam-session](https://github.com/DoctorMcKay/node-steam-session)。
 - **[StS2-Launcher_Mod_Manager](https://github.com/iunius612/StS2-Launcher_Mod_Manager)**
   提供了底层的 Godot/Mono 运行时剥离思路、Android 兼容补丁加载顺序以及部分构建脚本的设计参考。
 - **[SlayTheAmethystModded](https://github.com/ModinMobileSTS/SlayTheAmethystModded)**
@@ -143,7 +145,9 @@ Steam Cloud 与 WebDAV 会分别同步普通存档（`profile1–3/saves`）和 
    当前默认的 release 构建选项中**保留了 `debuggable=true`**（为了便于发生崩溃时抓取日志排查）。这意味着任何连接到您的手机并获得 `ADB` 权限的电脑或恶意软件，都能提取此应用的数据（包含加密保存的 Steam 凭据）。**请绝对不要将手机的 ADB 调试权限授予不可信的电脑或第三方应用市场。**
 2. **Steam 账号安全：**
    - 本应用**绝不会**将您的 Steam 账号密码上传至任何第三方服务器。密码和本次登录输入的 Steam Guard 动态码只在内存中使用，不写入磁盘、Android service Intent 或日志。
-   - Steam 接受初始凭据请求后，启动器只会临时加密保存一个短期认证 transaction handle，用于中断后恢复；handle 会自动过期，只包含 Steam 路由与状态信息，不包含密码或本次动态码。
+   - 首页「登录 Steam」提供**账号密码登录**（填账号名，不是昵称）和**扫码登录**（用另一台设备上的 Steam 手机令牌扫码）。请勿分享二维码，设备或地点不符时不要批准。收不到推送时，可改用 Steam 提供的其他验证方式，倒计时不会重置。
+   - 待确认的登录请求（扫码时含当前二维码信息）仅在本机临时加密保存，默认 4 分钟有效。提交后若响应丢失，启动器不会自动重复提交密码或动态码。从下载页登录后，核对原选择再点「继续下载」。
+   - 已保存账号不代表网络畅通。Steam 中心和创意工坊里的「验证令牌」都会联网检查，断网不会退出账号。反馈问题可使用「复制登录诊断」，不要发送账号、验证码或登录二维码截图。
    - `Refresh Token` 通过 Android 的 `EncryptedSharedPreferences` 加密保存在本地。
    - 手机 App 确认出现后会立即开始轮询。您可以正常切到 Steam App 批准后再返回，不需要把启动器挂小窗或分屏；认证前台服务会尽量保持事务并在 Steam CM 断线后恢复，取消或过期则清理待处理事务。
    - **强烈建议：** 只使用从可信源码自行编译或可信渠道获取的 APK 登录 Steam。

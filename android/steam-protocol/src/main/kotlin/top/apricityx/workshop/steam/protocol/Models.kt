@@ -74,7 +74,9 @@ data class SteamAccountSession(
     val refreshToken: String,
     val shouldRememberPassword: Boolean = true,
     val machineName: String = DEFAULT_MACHINE_NAME,
-)
+) {
+    override fun toString(): String = "SteamAccountSession(redacted)"
+}
 
 data class SteamAppProductInfo(
     val appId: UInt,
@@ -91,12 +93,16 @@ data class SteamAuthSessionDetails(
     val deviceFriendlyName: String = DEFAULT_MACHINE_NAME,
     val websiteId: String = DEFAULT_WEBSITE_ID,
     val clientOsType: Int = DEFAULT_CLIENT_OS_TYPE,
-)
+) {
+    override fun toString(): String = "SteamAuthSessionDetails(redacted)"
+}
 
 data class SteamGuardChallenge(
     val type: SteamGuardChallengeType,
     val message: String? = null,
-)
+) {
+    override fun toString(): String = "SteamGuardChallenge(type=$type)"
+}
 
 enum class SteamGuardChallengeType {
     None,
@@ -115,12 +121,16 @@ data class SteamAuthPollResult(
     val refreshToken: String,
     val accessToken: String,
     val newGuardData: String? = null,
-)
+) {
+    override fun toString(): String = "SteamAuthPollResult(redacted)"
+}
 
 data class SteamWebAccessTokens(
     val accessToken: String,
     val refreshToken: String? = null,
-)
+) {
+    override fun toString(): String = "SteamWebAccessTokens(redacted)"
+}
 
 data class SteamPacket(
     val emsg: Int,
@@ -159,7 +169,6 @@ class SteamAuthenticationException(
 internal fun buildSteamAuthenticationErrorMessage(
     prefix: String,
     resultCode: Int,
-    detail: String? = null,
 ): String =
     buildString {
         append(prefix)
@@ -168,13 +177,6 @@ internal fun buildSteamAuthenticationErrorMessage(
         append(" (EResult=")
         append(resultCode)
         append(")")
-        detail
-            ?.trim()
-            ?.takeIf(String::isNotBlank)
-            ?.let { extra ->
-                append(": ")
-                append(extra)
-            }
     }
 
 internal fun steamAuthenticationResultDescription(resultCode: Int): String? =

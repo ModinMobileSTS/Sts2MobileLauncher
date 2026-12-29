@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="steam_health_saved">已儲存權杖</string>
+    <string name="steam_health_verified">已驗證</string>
+    <string name="steam_health_unavailable">暫時無法連線</string>
+    <string name="steam_health_rejected">需重新登入</string>
+    <string name="steam_health_storage">儲存空間異常</string>
+    <string name="steam_health_signed_out_detail">登入 Steam 後，可在此裝置儲存權杖。</string>
+    <string name="steam_health_saved_detail">權杖已儲存在此裝置，可連線驗證是否仍然有效。</string>
+    <string name="steam_health_verified_detail">上次通過 Steam 驗證權杖：%1$s。</string>
+    <string name="steam_health_unavailable_detail">暫時無法透過 Steam 驗證已儲存的權杖。請檢查網路連線，稍後再試。</string>
+    <string name="steam_health_rejected_detail">Steam 拒絕了已儲存的權杖，可能已過期或已撤銷。請重新登入。</string>
+    <string name="steam_health_storage_detail">暫時無法存取 Steam 加密儲存空間，請解鎖裝置後重試。未刪除已儲存的登入資訊。</string>
+    <string name="steam_health_check_again">無法確認目前的 Steam 帳號，請核對帳號後重試。</string>
+    <string name="steam_health_badge">Steam · %1$s</string>
+    <string name="steam_health_account_badge">%1$s · %2$s</string>
+</resources>

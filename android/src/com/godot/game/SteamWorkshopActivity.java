@@ -58,6 +58,7 @@ import org.json.JSONObject;
 
 import com.godot.game.WorkshopDownloads.WorkshopInstallState;
 import com.godot.game.steam.auth.SteamAuthStore;
+import com.godot.game.steam.auth.SteamLoginCoordinator;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
@@ -195,7 +196,8 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private SteamAuthStore.AuthSnapshot steamStatus;
 	private int accountGeneration;
 	private boolean accountReadInFlight;
-	private boolean notifySteamStatus;
+	private MaterialButton verifySteamButton;
+	private SteamAuthStore.AuthSnapshot verifyingLogin;
 	private boolean reloadSubscriptions;
 	private String subscriptionsAccountKey = "";
 	private String observedSteamAccountKey = "";
@@ -858,7 +860,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		row.addView(ExtraSettingsUi.icon(this, R.drawable.ic_open_in_new_24, ExtraSettingsUi.COLOR_PRIMARY, 20));
 		row.setOnClickListener(v -> {
 			toggleDrawer(false);
-			startActivity(new Intent(this, SteamAccountActivity.class));
+			openSteamAccount();
 		});
 		ExtraSettingsUi.applyRipple(row);
 		header.addView(row);
@@ -910,18 +912,54 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		}
 	}
 
+	private void openSteamAccount() {
+		startActivity(new Intent(this, SteamAccountActivity.class).putExtra(SteamAccountActivity.EXTRA_ACCOUNT_IF_NEEDED, true));
+	}
+
 	private void refreshSteamStatus() {
-		boolean loggedIn = !observedSteamAccountKey.isEmpty();
+		boolean saved = steamStatus != null && steamStatus.canVerify();
+		boolean checking = verifyingLogin != null && verifyingLogin.sameLogin(steamStatus);
 		if (steamStatusText != null) {
-			steamStatusText.setText(steamStatus == null ? "" : loggedIn
-				? getString(R.string.workshop_steam_logged_in_drawer, steamStatus.accountName, emptyToDash(steamStatus.steamId64))
-				: getString(R.string.workshop_steam_not_logged_in_short));
+			String badge = steamStatus == null ? "" : steamStatus.statusLabel(this);
+			steamStatusText.setText(saved ? getString(R.string.steam_health_account_badge, steamStatus.accountName, badge) : badge);
 		}
 		if (settingsSteamStatusText != null) {
-			settingsSteamStatusText.setText(steamStatus == null ? "" : loggedIn
-				? getString(R.string.workshop_steam_logged_in, steamStatus.accountName, emptyToDash(steamStatus.steamId64))
-				: getString(R.string.workshop_steam_not_logged_in));
+			String detail = steamStatus == null ? "" : checking ? getString(R.string.steam_status_verifying) : steamStatus.statusDetail(this);
+			settingsSteamStatusText.setText(saved
+				? getString(R.string.workshop_steam_logged_in, steamStatus.accountName, emptyToDash(steamStatus.steamId64)) + "\n" + detail
+				: steamStatus != null && !steamStatus.storageUnavailable ? getString(R.string.workshop_steam_not_logged_in) : detail);
 		}
+		if (verifySteamButton != null) {
+			verifySteamButton.setVisibility(saved ? View.VISIBLE : View.GONE);
+			verifySteamButton.setEnabled(saved && !checking);
+		}
+	}
+
+	private void verifySteamAccount() {
+		if (!resumed || isUiUnavailable() || steamStatus == null || !steamStatus.canVerify() || verifyingLogin != null) return;
+		SteamAuthStore.AuthSnapshot expected = steamStatus;
+		if (!expected.isCurrentLogin()) {
+			invalidateSteamStatus();
+			refreshSteamAccount();
+			return;
+		}
+		verifyingLogin = expected;
+		refreshSteamStatus();
+		startWorkshopBackgroundThread("sts2-workshop-verify", () -> {
+			try {
+				SteamLoginCoordinator.verifyRefreshToken(getApplicationContext(), expected);
+			} catch (Exception ignored) {
+				// Render only the current account's localized status, never a transport error.
+			}
+			SteamAuthStore.AuthSnapshot checked = SteamAuthStore.readSnapshot(this);
+			runOnUiThreadIfActive(() -> {
+				if (verifyingLogin != expected) return;
+				verifyingLogin = null;
+				if (!resumed) return;
+				accountGeneration++; // Supersede any older local read still queued on the main looper.
+				applySteamStatus(checked);
+			});
+		});
 	}
 
 	private void refreshSettingsSummary() {
@@ -942,7 +980,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	}
 
 	private static String steamAccountKey(SteamAuthStore.AuthSnapshot auth) {
-		return auth.refreshTokenConfigured && !TextUtils.isEmpty(auth.accountName)
+		return auth.canVerify() && !auth.needsLogin() && auth.isCurrentLogin()
 			? auth.accountName + ":" + auth.lastAuthAtMs : "";
 	}
 
@@ -959,8 +997,6 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 					return;
 				}
 				applySteamStatus(status);
-				if (notifySteamStatus) showMessage(getString(R.string.workshop_steam_status_refreshed));
-				notifySteamStatus = false;
 			});
 		});
 	}
@@ -968,7 +1004,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	// Only a worker observation made for this private request can validate its result.
 	private boolean acceptsSteamIdentity(String expected, SteamAuthStore.AuthSnapshot checked) {
 		if (!resumed || !showingSubscriptions || !expected.equals(subscriptionsAccountKey) || !expected.equals(observedSteamAccountKey)) return false;
-		if (expected.equals(steamAccountKey(checked))) return true;
+		if (expected.equals(steamAccountKey(checked)) && checked.sameLogin(steamStatus)) return true;
 		accountGeneration++; // A concurrent, older drawer read must not reinstate this account.
 		applySteamStatus(checked);
 		return false;
@@ -978,7 +1014,6 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		accountGeneration++;
 		steamStatus = null;
 		observedSteamAccountKey = "";
-		notifySteamStatus = false;
 		if (showingSubscriptions) {
 			// Don't display even an already-loaded page while the returning identity is unknown.
 			clearSubscriptionResults();
@@ -1007,9 +1042,16 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	}
 
 	private void applySteamStatus(SteamAuthStore.AuthSnapshot status) {
+		if (!status.isCurrentLogin()) {
+			invalidateSteamStatus();
+			refreshSteamAccount();
+			return;
+		}
+		if (verifyingLogin != null && !verifyingLogin.sameLogin(status)) verifyingLogin = null;
+		boolean changedLogin = steamStatus != null && !status.sameLogin(steamStatus);
 		steamStatus = status; // Display only. The catalog and downloader read their own current credentials.
 		observedSteamAccountKey = steamAccountKey(status);
-		if (showingSubscriptions && !subscriptionsAccountKey.equals(observedSteamAccountKey)) {
+		if (showingSubscriptions && (changedLogin || !subscriptionsAccountKey.equals(observedSteamAccountKey))) {
 			clearSubscriptionResults();
 			showingSubscriptions = false;
 			reloadSubscriptions = false;
@@ -3111,19 +3153,15 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		LinearLayout content = ExtraSettingsUi.cardContent(this, card);
 		content.addView(ExtraSettingsUi.iconTitleRow(this, R.drawable.ic_steam_24, R.string.workshop_steam_title, R.string.workshop_steam_subtitle, null));
 		settingsSteamStatusText = ExtraSettingsUi.body(this, "");
-		refreshSteamStatus();
 		content.addView(settingsSteamStatusText, fullWidthTopMargin(10));
 		LinearLayout row = ExtraSettingsUi.horizontal(this);
 		MaterialButton openSteam = ExtraSettingsUi.filledButton(this, R.string.steam_account_open, R.drawable.ic_steam_24);
-		MaterialButton verify = ExtraSettingsUi.outlineButton(this, R.string.steam_verify_login, R.drawable.ic_check_circle_24);
-		openSteam.setOnClickListener(v -> startActivity(new Intent(this, SteamAccountActivity.class)));
-		verify.setOnClickListener(v -> {
-			notifySteamStatus = true;
-			accountGeneration++; // An explicit verification supersedes a previous observation.
-			refreshSteamAccount();
-		});
+		verifySteamButton = ExtraSettingsUi.outlineButton(this, R.string.steam_verify_login, R.drawable.ic_check_circle_24);
+		openSteam.setOnClickListener(v -> openSteamAccount());
+		verifySteamButton.setOnClickListener(v -> verifySteamAccount());
 		row.addView(openSteam, weightedButtonParams(0));
-		row.addView(verify, weightedButtonParams(10));
+		row.addView(verifySteamButton, weightedButtonParams(10));
+		refreshSteamStatus();
 		content.addView(row, fullWidthTopMargin(12));
 		return card;
 	}

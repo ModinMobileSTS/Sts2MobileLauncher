@@ -54,6 +54,7 @@ dependencies {
     implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1'
     implementation 'com.google.protobuf:protobuf-java:4.31.1'
     implementation 'in.dragonbra:javasteam:1.6.0'
+    implementation 'com.google.zxing:core:3.5.3'
     implementation 'org.bouncycastle:bcprov-jdk18on:1.78.1'
     implementation 'org.slf4j:slf4j-nop:2.0.17'
     implementation 'org.tukaani:xz:1.9'

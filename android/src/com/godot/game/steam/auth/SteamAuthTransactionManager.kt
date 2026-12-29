@@ -1,20 +1,20 @@
 package com.godot.game.steam.auth
 
 import android.content.Context
-import android.util.Log
+import com.godot.game.steam.auth.SteamAuthDiagnostics.Phase
 import com.godot.game.steam.core.SteamClientIdentity
-import com.godot.game.steam.core.SteamNetworkClientFactory
 import java.io.Closeable
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import top.apricityx.workshop.steam.protocol.SteamAuthPollResult
 import top.apricityx.workshop.steam.protocol.SteamAuthSessionDetails
 import top.apricityx.workshop.steam.protocol.SteamAuthTransactionExpiredException
 import top.apricityx.workshop.steam.protocol.SteamAuthTransactionHandle
 import top.apricityx.workshop.steam.protocol.SteamAuthTransientException
-import top.apricityx.workshop.steam.protocol.SteamAuthenticationClient
 import top.apricityx.workshop.steam.protocol.SteamAuthenticationException
 import top.apricityx.workshop.steam.protocol.SteamCredentialAuthSession
-import top.apricityx.workshop.steam.protocol.SteamDirectoryClient
 import top.apricityx.workshop.steam.protocol.SteamGuardChallengeType
 
 /**
@@ -22,18 +22,36 @@ import top.apricityx.workshop.steam.protocol.SteamGuardChallengeType
  * methods from a worker/service thread. Closing releases the current CM connection but deliberately
  * preserves the encrypted pending handle; only [cancel] clears it.
  */
-class SteamAuthTransactionManager @JvmOverloads constructor(
+internal class SteamAuthTransactionManager(
     context: Context,
-    private val debugLogger: DebugLogger? = null,
+    private val diagnostics: SteamAuthDiagnostics,
 ) : Closeable {
     private val appContext = context.applicationContext
     private val stateLock = Any()
-    private val httpClient = SteamNetworkClientFactory.createDefaultClient()
     private val identity = SteamClientIdentity(appContext)
-    private val protocolClient = SteamAuthenticationClient(
-        directoryClient = SteamDirectoryClient(httpClient),
-        sessionFactory = { identity.createSession(httpClient) },
-    )
+    private val protocolClient = SteamAuthNetwork.createClient(appContext, identity, diagnostics::dial)
+    private var inFlight: Job? = null
+
+    // The service serializes calls. Cancellation must also reach a dial before a handle exists.
+    private fun <T> request(generation: Long, block: suspend () -> T): T = runBlocking {
+        synchronized(stateLock) {
+            check(localGeneration == generation)
+            inFlight = coroutineContext.job
+        }
+        try {
+            block()
+        } finally {
+            synchronized(stateLock) { inFlight = null }
+        }
+    }
+
+    fun interrupt() {
+        val job = synchronized(stateLock) {
+            localGeneration++
+            inFlight
+        }
+        job?.cancel()
+    }
 
     @Volatile
     private var activeSession: SteamCredentialAuthSession? = null
@@ -41,45 +59,43 @@ class SteamAuthTransactionManager @JvmOverloads constructor(
     @Volatile
     private var localGeneration: Long = 0L
 
-    fun begin(username: String?, password: String?): SteamAuthTransactionHandle {
-        val normalizedUsername = username.orEmpty().trim()
-        require(normalizedUsername.isNotEmpty()) { "Steam account name is required." }
-        require(!password.isNullOrEmpty()) { "Steam password is required." }
-
-        val generation = synchronized(stateLock) {
-            localGeneration += 1L
-            activeSession?.close()
-            activeSession = null
-            localGeneration
-        }
-        // Starting a new credentials request is an explicit replacement of any older transaction.
+    fun begin(username: String, password: String, qr: Boolean, current: () -> Boolean): SteamAuthTransactionHandle {
+        require(qr || (username.isNotBlank() && password.isNotEmpty()))
+        val generation = synchronized(stateLock) { ++localGeneration }
+        check(current())
         SteamAuthStore.clearPendingAuthTransaction(appContext)
-
-        val saved = SteamAuthStore.readAuthMaterial(appContext)
-        val matchingGuardData = saved
-            ?.takeIf { it.accountName.equals(normalizedUsername, ignoreCase = true) }
-            ?.guardData
-            ?.takeIf(String::isNotBlank)
-
-        val created = runBlocking {
-            protocolClient.beginAuthSession(
-                details = SteamAuthSessionDetails(
-                    username = normalizedUsername,
-                    password = password,
-                    guardData = matchingGuardData,
-                    deviceFriendlyName = identity.machineName,
-                ),
-                debugLogger = ::logProtocol,
-            )
+        val saved = if (qr) null else SteamAuthStore.readAuthMaterial(appContext)
+        val created = request(generation) {
+            withTimeout(45_000L) {
+                if (qr) {
+                    protocolClient.beginQrAuthSession(identity.machineName, diagnostics::protocol)
+                } else {
+                    protocolClient.beginAuthSession(
+                        SteamAuthSessionDetails(
+                            username = username,
+                            password = password,
+                            guardData = saved?.takeIf { it.accountName.equals(username, ignoreCase = true) }
+                                ?.guardData?.takeIf(String::isNotBlank),
+                            deviceFriendlyName = identity.machineName,
+                        ),
+                        diagnostics::protocol,
+                    )
+                }
+            }
         }
         val handle = created.exportHandle()
-        synchronized(stateLock) {
-            if (generation != localGeneration) {
-                created.close()
-                throw SteamAuthTransactionSupersededException(handle.transactionId)
+        try {
+            synchronized(stateLock) {
+                if (generation != localGeneration || !current()) {
+                    throw SteamAuthTransactionSupersededException(handle.transactionId)
+                }
+                diagnostics.step(Phase.STORE)
+                SteamAuthStore.savePendingAuthTransaction(appContext, handle)
+                activeSession = created
             }
-            SteamAuthStore.savePendingAuthTransaction(appContext, handle)
-            activeSession = created
+        } catch (error: Exception) {
+            created.close()
+            throw error
         }
         return handle
     }
@@ -99,7 +115,7 @@ class SteamAuthTransactionManager @JvmOverloads constructor(
 
         val generation = synchronized(stateLock) { localGeneration }
         val resumed = try {
-            runBlocking { protocolClient.resumeAuthSession(persisted, ::logProtocol) }
+            request(generation) { protocolClient.resumeAuthSession(persisted, diagnostics::protocol) }
         } catch (error: SteamAuthTransactionExpiredException) {
             SteamAuthStore.clearPendingAuthTransaction(appContext, persisted.transactionId)
             throw error
@@ -137,7 +153,8 @@ class SteamAuthTransactionManager @JvmOverloads constructor(
         val generation = synchronized(stateLock) { localGeneration }
         val session = requireActiveSession()
         return try {
-            val updated = runBlocking { session.submitGuardCode(type, normalizedCode) }
+            diagnostics.step(Phase.SUBMIT)
+            val updated = request(generation) { session.submitGuardCode(type, normalizedCode) }
             persistUpdatedGeneration(updated, generation)
             updated
         } catch (error: SteamAuthTransactionExpiredException) {
@@ -157,15 +174,18 @@ class SteamAuthTransactionManager @JvmOverloads constructor(
     fun pollOnce(): Completion? {
         val generation = synchronized(stateLock) { localGeneration }
         val session = requireActiveSession()
+        val before = session.exportHandle()
         val result = try {
-            runBlocking { session.pollStatus() }
+            diagnostics.step(Phase.POLL)
+            request(generation) { session.pollStatus() }
         } catch (error: SteamAuthTransactionExpiredException) {
             expireGeneration(session.exportHandle())
             throw error
         }
         val updated = session.exportHandle()
         if (result == null) {
-            persistUpdatedGeneration(updated, generation)
+            // Only a rotation changes the immutable handle during a pending poll.
+            if (updated !== before) persistUpdatedGeneration(updated, generation)
             return null
         }
         return commitCompletion(updated, result, generation)
@@ -185,12 +205,8 @@ class SteamAuthTransactionManager @JvmOverloads constructor(
             current
         }
         val handle = session?.exportHandle() ?: SteamAuthStore.readPendingAuthTransaction(appContext)
-        if (handle == null) {
-            SteamAuthStore.clearPendingAuthTransaction(appContext)
-        } else {
-            SteamAuthStore.clearPendingAuthTransaction(appContext, handle.transactionId)
-        }
         session?.close()
+        if (handle != null) SteamAuthStore.clearPendingAuthTransaction(appContext, handle.transactionId)
     }
 
     /** Releases sockets while keeping the pending transaction available to a new service/UI owner. */
@@ -249,6 +265,7 @@ class SteamAuthTransactionManager @JvmOverloads constructor(
         }
         val effectiveGuardData = result.newGuardData ?: handle.guardData.orEmpty()
         val steamId64 = result.steamId.toString()
+        diagnostics.step(Phase.STORE)
         val committed = SteamAuthStore.recordAuthSuccessIfPendingMatches(
             appContext,
             handle.transactionId,
@@ -286,13 +303,6 @@ class SteamAuthTransactionManager @JvmOverloads constructor(
         session?.close()
     }
 
-    private fun logProtocol(line: String) {
-        debugLogger?.log(line) ?: Log.d(TAG, line)
-    }
-
-    fun interface DebugLogger {
-        fun log(line: String)
-    }
 
     class Completion internal constructor(
         val accountName: String,
@@ -301,7 +311,6 @@ class SteamAuthTransactionManager @JvmOverloads constructor(
     )
 
     companion object {
-        private const val TAG = "Sts2SteamAuthTxn"
 
         @JvmStatic
         fun isExpiredFailure(error: Throwable?): Boolean =
@@ -324,7 +333,7 @@ class SteamAuthTransactionManager @JvmOverloads constructor(
 
 class SteamAuthTransactionSupersededException(
     val transactionId: String,
-) : IllegalStateException("Steam auth transaction was cancelled or replaced: $transactionId")
+) : IllegalStateException("Steam auth transaction was cancelled or replaced")
 
 private inline fun <reified T : Throwable> Throwable?.findCause(): T? {
     var current = this

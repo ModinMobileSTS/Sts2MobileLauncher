@@ -1,6 +1,7 @@
 package com.godot.game;
 
 import android.Manifest;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
@@ -26,7 +27,8 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.EditText;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -67,6 +69,7 @@ import top.apricityx.workshop.steam.protocol.SteamAuthTransactionHandle;
 import top.apricityx.workshop.steam.protocol.SteamGuardChallengeType;
 
 public class SteamAccountActivity extends AppCompatActivity {
+	public static final String EXTRA_ACCOUNT_IF_NEEDED = "steam_account_if_needed";
 	private static final int SAFETY_NOTICE_COUNTDOWN_SECONDS = 5;
 	private static final long SAFETY_NOTICE_COUNTDOWN_INTERVAL_MS = 1000L;
 	private static final int TAB_DOWNLOAD = 0;
@@ -78,7 +81,15 @@ public class SteamAccountActivity extends AppCompatActivity {
 	private static final int REQUEST_POST_NOTIFICATIONS = 4301;
 	private static final String STEAM_ANDROID_PACKAGE = "com.valvesoftware.android.steam.community";
 
-	private LinearLayout tabContent;
+	private ScrollView scroll;
+	private SteamAuthPanel authPanel;
+	private MaterialButton headerLogout;
+	private MaterialButton qrLoginButton;
+	private MaterialButton continueDownload;
+	private Sts2SteamPayloadDownloader.Selection requestedDownload;
+	private View accountIdentity;
+	private View accountFields;
+	private SteamAuthStore.AuthSnapshot displayedAccount;
 	private LinearLayout downloadPage;
 	private LinearLayout cloudPage;
 	private LinearLayout accountPage;
@@ -143,10 +154,8 @@ public class SteamAccountActivity extends AppCompatActivity {
 	private boolean steamAuthActive;
 	private String pendingAuthUsername;
 	private String pendingAuthPassword;
-	private AlertDialog steamAuthDialog;
-	private TextView steamGuardCodeMessage;
-	private String steamAuthDialogKey = "";
-	private String suppressedConfirmationTransactionId = "";
+	private boolean pendingQr;
+	private AlertDialog loginDialog;
 	private IBinder lastHandledAuthTerminalBinder;
 	private long lastHandledAuthTerminalRevision = -1L;
 
@@ -185,10 +194,14 @@ public class SteamAccountActivity extends AppCompatActivity {
 		ExtraSettingsUi.applyPhonePortraitTabletFreeOrientation(this);
 		SystemBarInsetsHelper.enableEdgeToEdge(this);
         if (savedInstanceState != null) {
+            selectedTab = savedInstanceState.getInt("selected_tab", TAB_DOWNLOAD);
+            requestedDownload = Sts2SteamPayloadDownloader.Selection.fromLoginRequest(this, savedInstanceState.getBundle("login_download"));
             selectedBranch = savedInstanceState.getInt("download_branch", BRANCH_PUBLIC);
             customManifestMode = savedInstanceState.getBoolean("custom_manifest");
             manualManifestMode = savedInstanceState.getBoolean("manual_manifest");
             if (savedInstanceState.getBoolean("payload_imported")) recordPayloadImportResult();
+        } else if (getIntent().getBooleanExtra(EXTRA_ACCOUNT_IF_NEEDED, false) && SteamAuthStore.readSnapshot(this).needsLogin()) {
+            selectedTab = TAB_ACCOUNT;
         }
 		buildUi();
         if (savedInstanceState != null) {
@@ -203,6 +216,8 @@ public class SteamAccountActivity extends AppCompatActivity {
     @Override
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
+        state.putInt("selected_tab", selectedTab);
+        if (requestedDownload != null) state.putBundle("login_download", requestedDownload.loginRequest());
         state.putInt("download_branch", selectedBranch);
         state.putBoolean("custom_manifest", customManifestMode);
         state.putBoolean("manual_manifest", manualManifestMode);
@@ -226,7 +241,7 @@ public class SteamAccountActivity extends AppCompatActivity {
 		SteamAuthTransactionHandle pending = SteamAuthStore.readPendingAuthTransaction(this);
 		if (pending != null) {
 			if (pending.isExpired()) {
-				SteamAuthStore.clearPendingAuthTransaction(this, pending.getTransactionId());
+				// readPendingAuthTransaction already removed this expired generation.
 				showMessage(getString(R.string.steam_error_session_expired));
 			} else {
 				SteamAuthForegroundService.resumePending(this);
@@ -241,7 +256,8 @@ public class SteamAccountActivity extends AppCompatActivity {
 		// handle. If they have not reached the binder yet, leaving the Activity drops them.
 		pendingAuthUsername = null;
 		pendingAuthPassword = null;
-		dismissSteamAuthDialog();
+		pendingQr = false;
+		if (authPanel != null) authPanel.clear();
 		if (steamAuthBinder != null) {
 			steamAuthBinder.unregisterListener(steamAuthListener);
 			steamAuthBinder = null;
@@ -257,7 +273,9 @@ public class SteamAccountActivity extends AppCompatActivity {
 	protected void onDestroy() {
 		pendingAuthUsername = null;
 		pendingAuthPassword = null;
-		dismissSteamAuthDialog();
+		pendingQr = false;
+		if (loginDialog != null) loginDialog.dismiss();
+		dismissOperationDialog();
         cancelManifestListRequest();
 		if (downloadProgressPanel != null) {
 			downloadProgressPanel.stopAnimations();
@@ -325,15 +343,15 @@ public class SteamAccountActivity extends AppCompatActivity {
 	private void buildUi() {
 		LinearLayout shell = ExtraSettingsUi.vertical(this);
 		shell.setBackgroundColor(ExtraSettingsUi.COLOR_BACKGROUND);
-		SystemBarInsetsHelper.applySystemBarPadding(shell, true, true, true, true);
+		SystemBarInsetsHelper.applySystemBarPaddingWithIme(shell, true, true, true, true);
 
 		shell.addView(buildProfileHeader(), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 		shell.addView(buildSegmentedTabs(), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-		ScrollView scroll = new ScrollView(this);
+		scroll = new ScrollView(this);
 		scroll.setFillViewport(false);
 		scroll.setBackgroundColor(ExtraSettingsUi.COLOR_BACKGROUND);
-		tabContent = ExtraSettingsUi.vertical(this);
+		LinearLayout tabContent = ExtraSettingsUi.vertical(this);
 		tabContent.setPadding(0, ExtraSettingsUi.dp(this, 12), 0, ExtraSettingsUi.dp(this, 28));
 		downloadPage = ExtraSettingsUi.vertical(this);
 		cloudPage = ExtraSettingsUi.vertical(this);
@@ -341,6 +359,21 @@ public class SteamAccountActivity extends AppCompatActivity {
 		populateDownloadTab(downloadPage);
 		populateCloudTab(cloudPage);
 		populateAccountTab(accountPage);
+		authPanel = new SteamAuthPanel(this, new SteamAuthPanel.Actions() {
+			@Override public void openSteam() { openSteamMobileApp(); }
+			@Override public void cancel() { cancelSteamAuthentication(); }
+			@Override public void retry() { showLoginDialog(); }
+			@Override public void copyDiagnostics() { copyLoginDiagnostics(); }
+			@Override public void select(String transactionId, SteamGuardChallengeType type) {
+				if (steamAuthBinder != null) steamAuthBinder.selectChallenge(transactionId, type);
+				else restoreAuthService();
+			}
+			@Override public void submit(String transactionId, SteamGuardChallengeType type, String code) {
+				if (steamAuthBinder != null) steamAuthBinder.submitGuardCode(transactionId, type, code);
+				else restoreAuthService();
+			}
+		});
+		ExtraSettingsUi.addCardSpacing(tabContent, authPanel.getView());
 		tabContent.addView(downloadPage, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 		tabContent.addView(cloudPage, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 		tabContent.addView(accountPage, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -368,7 +401,9 @@ public class SteamAccountActivity extends AppCompatActivity {
 		LinearLayout nameRow = ExtraSettingsUi.horizontal(this);
 		nameRow.setGravity(Gravity.CENTER_VERTICAL);
 		profileNameView = ExtraSettingsUi.label(this, R.string.steam_not_logged_in);
-		nameRow.addView(profileNameView);
+		profileNameView.setSingleLine(true);
+		profileNameView.setEllipsize(TextUtils.TruncateAt.END);
+		nameRow.addView(profileNameView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 		profileBadgeView = createBadge(getString(R.string.steam_center_offline_badge), false);
 		LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
 		badgeParams.setMarginStart(ExtraSettingsUi.dp(this, 8));
@@ -381,10 +416,10 @@ public class SteamAccountActivity extends AppCompatActivity {
 		idParams.topMargin = ExtraSettingsUi.dp(this, 2);
 		texts.addView(profileIdView, idParams);
 
-		MaterialButton logout = ExtraSettingsUi.iconButton(this, R.drawable.ic_delete_24);
-		logout.setContentDescription(getString(R.string.steam_logout));
-		logout.setOnClickListener(v -> confirmLogout());
-		header.addView(logout);
+		headerLogout = ExtraSettingsUi.iconButton(this, R.drawable.ic_delete_24);
+		headerLogout.setContentDescription(getString(R.string.steam_logout));
+		headerLogout.setOnClickListener(v -> confirmLogout());
+		header.addView(headerLogout);
 		return header;
 	}
 
@@ -454,6 +489,7 @@ public class SteamAccountActivity extends AppCompatActivity {
 
 	private void showTab(int tab) {
 		selectedTab = tab;
+		if (scroll != null) scroll.scrollTo(0, 0);
 		if (downloadPage != null) {
 			downloadPage.setVisibility(tab == TAB_DOWNLOAD ? View.VISIBLE : View.GONE);
 		}
@@ -469,6 +505,11 @@ public class SteamAccountActivity extends AppCompatActivity {
 	private void populateDownloadTab(LinearLayout root) {
 		downloadSetupBlock = ExtraSettingsUi.vertical(this);
 		root.addView(downloadSetupBlock);
+		continueDownload = ExtraSettingsUi.filledButton(this, R.string.steam_payload_resume, R.drawable.ic_download_24);
+		continueDownload.setSingleLine(false);
+		continueDownload.setVisibility(View.GONE);
+		continueDownload.setOnClickListener(v -> startPayloadDownload(requestedDownload));
+		ExtraSettingsUi.addCardSpacing(downloadSetupBlock, continueDownload);
 		resumeDownloads = ExtraSettingsUi.vertical(this);
 		downloadSetupBlock.addView(resumeDownloads);
 		ExtraSettingsUi.addCardSpacing(downloadSetupBlock, buildBranchSection());
@@ -689,7 +730,7 @@ public class SteamAccountActivity extends AppCompatActivity {
             manifestListBlock.addView(manifestChoices);
             manifestRefreshButton = ExtraSettingsUi.outlineButton(this, R.string.steam_manifest_refresh, R.drawable.ic_sync_24);
             manifestRefreshButton.setOnClickListener(v -> {
-                if (!SteamAuthStore.readSnapshot(this).refreshTokenConfigured) showLoginDialog();
+                if (SteamAuthStore.readSnapshot(this).needsLogin()) showLoginDialog();
                 else loadCurrentManifests();
             });
             ExtraSettingsUi.addSmallSpacing(manifestListBlock, manifestRefreshButton);
@@ -779,7 +820,7 @@ public class SteamAccountActivity extends AppCompatActivity {
 
     private void loadCurrentManifests() {
         if (manifestListLoading || busy || steamAuthActive) return;
-        if (!SteamAuthStore.readSnapshot(this).refreshTokenConfigured) {
+        if (SteamAuthStore.readSnapshot(this).needsLogin()) {
             manifestListStatus.setText(R.string.steam_manifest_list_login_required);
             return;
         }
@@ -804,8 +845,8 @@ public class SteamAccountActivity extends AppCompatActivity {
                     if (generation != manifestListGeneration || isDestroyed() || isFinishing()) return;
                     manifestListThread = null;
                     manifestListLoading = false;
+                    refreshStatusOnly();
                     manifestListStatus.setText(getString(R.string.steam_manifest_list_failed, formatOperationError(error)));
-                    updateDownloadUiVisibility();
                 });
             }
         }, "sts2-steam-manifest-list");
@@ -1104,6 +1145,7 @@ public class SteamAccountActivity extends AppCompatActivity {
 		nameRow.addView(accountProfileNameView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 		accountProfileBadgeView = createBadge(getString(R.string.steam_center_offline_badge), false);
 		nameRow.addView(accountProfileBadgeView);
+		accountIdentity = nameRow;
 		body.addView(nameRow);
 
 		accountProfileIdView = ExtraSettingsUi.caption(this, getString(R.string.steam_center_steamid_format, getString(R.string.unknown)));
@@ -1117,10 +1159,13 @@ public class SteamAccountActivity extends AppCompatActivity {
 		fieldsCard.setCardBackgroundColor(ExtraSettingsUi.COLOR_SURFACE);
 		LinearLayout fields = ExtraSettingsUi.cardContent(this, fieldsCard);
 		fields.setPadding(ExtraSettingsUi.dp(this, 14), ExtraSettingsUi.dp(this, 12), ExtraSettingsUi.dp(this, 14), ExtraSettingsUi.dp(this, 12));
-		accountUsernameValueView = addProfileField(fields, R.string.steam_account_profile_username, getString(R.string.steam_not_logged_in), false);
-		fields.addView(ExtraSettingsUi.divider(this), dividerParams());
-		accountSteamIdValueView = addProfileField(fields, R.string.steam_account_profile_steamid, getString(R.string.unknown), true);
-		fields.addView(ExtraSettingsUi.divider(this), dividerParams());
+		LinearLayout identifiers = ExtraSettingsUi.vertical(this);
+		accountFields = identifiers;
+		fields.addView(identifiers);
+		accountUsernameValueView = addProfileField(identifiers, R.string.steam_account_profile_username, getString(R.string.steam_not_logged_in), false);
+		identifiers.addView(ExtraSettingsUi.divider(this), dividerParams());
+		accountSteamIdValueView = addProfileField(identifiers, R.string.steam_account_profile_steamid, getString(R.string.unknown), true);
+		identifiers.addView(ExtraSettingsUi.divider(this), dividerParams());
 		tokenStatusView = addProfileField(fields, R.string.steam_account_profile_token, getString(R.string.steam_account_token_status_empty), false);
 		accountLastErrorRow = ExtraSettingsUi.vertical(this);
 		accountLastErrorRow.setVisibility(View.GONE);
@@ -1132,20 +1177,14 @@ public class SteamAccountActivity extends AppCompatActivity {
 		fieldsParams.topMargin = ExtraSettingsUi.dp(this, 16);
 		body.addView(fieldsCard, fieldsParams);
 
-		LinearLayout actions = ExtraSettingsUi.horizontal(this);
-		loginButton = ExtraSettingsUi.tonalButton(this, R.string.steam_login, R.drawable.ic_badge_24);
-		verifyLoginButton = ExtraSettingsUi.outlineButton(this, R.string.steam_verify_login, R.drawable.ic_check_circle_24);
+		loginButton = ExtraSettingsUi.filledButton(this, R.string.steam_signin_password, R.drawable.ic_badge_24);
 		loginButton.setOnClickListener(v -> showLoginDialog());
-		verifyLoginButton.setOnClickListener(v -> runOperation(getString(R.string.steam_status_verifying), () -> {
-			String steamId = SteamLoginCoordinator.verifyRefreshToken(this);
-			return getString(R.string.steam_status_verified, steamId);
-		}));
-		actions.addView(loginButton, weighted(0));
-		actions.addView(verifyLoginButton, weighted(10));
-		LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-		actionsParams.topMargin = ExtraSettingsUi.dp(this, 14);
-		body.addView(actions, actionsParams);
-
+		ExtraSettingsUi.addSmallSpacing(body, loginButton);
+		qrLoginButton = qrButton();
+		ExtraSettingsUi.addSmallSpacing(body, qrLoginButton);
+		verifyLoginButton = ExtraSettingsUi.outlineButton(this, R.string.steam_verify_login, R.drawable.ic_check_circle_24);
+		verifyLoginButton.setOnClickListener(v -> verifyLogin());
+		ExtraSettingsUi.addSmallSpacing(body, verifyLoginButton);
 		logoutButton = ExtraSettingsUi.outlineButton(this, R.string.steam_logout, R.drawable.ic_delete_24);
 		logoutButton.setOnClickListener(v -> confirmLogout());
 		LinearLayout.LayoutParams logoutParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1153,6 +1192,9 @@ public class SteamAccountActivity extends AppCompatActivity {
 		body.addView(logoutButton, logoutParams);
 
 		ExtraSettingsUi.addCardSpacing(root, profileCard);
+		MaterialButton diagnostics = ExtraSettingsUi.outlineButton(this, R.string.steam_auth_copy_diagnostics, R.drawable.ic_content_copy_24);
+		diagnostics.setOnClickListener(v -> copyLoginDiagnostics());
+		ExtraSettingsUi.addCardSpacing(root, diagnostics);
 
 		MaterialButton openSafety = ExtraSettingsUi.outlineButton(this, R.string.steam_account_safety_notice_open, R.drawable.ic_info_24);
 		openSafety.setOnClickListener(v -> showSafetyNoticeDialog(false));
@@ -1189,12 +1231,15 @@ public class SteamAccountActivity extends AppCompatActivity {
 			.setMessage(R.string.steam_logout_confirm_message)
 			.setNegativeButton(android.R.string.cancel, null)
 			.setPositiveButton(android.R.string.ok, (dialog, which) -> {
-				if (steamAuthBinder != null) {
-					steamAuthBinder.cancel();
-				} else if (steamAuthActive || SteamAuthStore.readPendingAuthTransaction(this) != null) {
-					SteamAuthForegroundService.cancelPending(this);
+				if (busy || steamAuthActive) return;
+				try {
+					SteamAuthStore.clear(this);
+				} catch (SteamAuthStore.StorageException error) {
+					showMessage(getString(R.string.steam_signin_storage_failure));
+					return;
 				}
-				SteamAuthStore.clear(this);
+				requestedDownload = null;
+				authPanel.clear();
 				steamAuthActive = false;
 				updateAuthActionButtons();
 				refreshStatus();
@@ -1307,115 +1352,140 @@ public class SteamAccountActivity extends AppCompatActivity {
 		}
 	}
 
+	private void restoreAuthService() {
+		SteamAuthForegroundService.resumePending(this);
+		bindSteamAuthService();
+		showMessage(getString(R.string.steam_status_auth_resuming));
+	}
+
+	private MaterialButton qrButton() {
+		MaterialButton button = ExtraSettingsUi.outlineButton(this, R.string.steam_signin_qr, R.drawable.ic_steam_24);
+		button.setSingleLine(false);
+		button.setOnClickListener(v -> {
+			if (loginDialog != null) loginDialog.dismiss();
+			startSteamAuthentication(null, null, true);
+		});
+		return button;
+	}
+
 	private void showLoginDialog() {
-		if (busy) {
-			return;
-		}
+		if (busy || loginDialog != null) return;
 		SteamAuthTransactionHandle pending = SteamAuthStore.readPendingAuthTransaction(this);
 		if (pending != null && !pending.isExpired()) {
-			SteamAuthForegroundService.resumePending(this);
-			bindSteamAuthService();
-			showMessage(getString(R.string.steam_status_auth_resuming));
+			restoreAuthService();
 			return;
 		}
-		if (steamAuthActive) {
-			if (steamAuthBinder != null) {
-				renderSteamAuthSnapshot(steamAuthBinder.getSnapshot());
-			}
+		if (steamAuthActive) return;
+		SteamAuthStore.AuthSnapshot snapshot = SteamAuthStore.readSnapshot(this);
+		if (snapshot.storageUnavailable) {
+			showMessage(snapshot.statusDetail(this));
 			return;
 		}
 		LinearLayout content = ExtraSettingsUi.vertical(this);
-
-		TextInputLayout usernameLayout = new TextInputLayout(this);
-		usernameLayout.setHint(getString(R.string.steam_username_hint));
-		usernameLayout.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_OUTLINE);
-		TextInputEditText username = new TextInputEditText(usernameLayout.getContext());
-		username.setSingleLine(true);
-		username.setTextColor(ExtraSettingsUi.COLOR_ON_SURFACE);
-		usernameLayout.addView(username);
+		TextInputLayout usernameLayout = downloadInput(R.string.steam_username_hint);
+		TextInputEditText username = (TextInputEditText) usernameLayout.getEditText();
+		username.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+		username.setImeOptions(EditorInfo.IME_ACTION_NEXT);
+		username.setSaveEnabled(false);
+		usernameLayout.setHelperText(getString(R.string.steam_signin_account_hint));
 		content.addView(usernameLayout);
-
-		TextInputLayout passwordLayout = new TextInputLayout(this);
-		passwordLayout.setHint(getString(R.string.steam_password_hint));
-		passwordLayout.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_OUTLINE);
-		TextInputEditText password = new TextInputEditText(passwordLayout.getContext());
-		password.setSingleLine(true);
+		TextInputLayout passwordLayout = downloadInput(R.string.steam_password_hint);
+		TextInputEditText password = (TextInputEditText) passwordLayout.getEditText();
 		password.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-		password.setTextColor(ExtraSettingsUi.COLOR_ON_SURFACE);
-		passwordLayout.addView(password);
-		LinearLayout.LayoutParams passwordParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-		passwordParams.topMargin = ExtraSettingsUi.dp(this, 10);
-		content.addView(passwordLayout, passwordParams);
-
-		SteamAuthStore.AuthSnapshot snapshot = SteamAuthStore.readSnapshot(this);
+		password.setSaveEnabled(false);
+		password.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+		passwordLayout.setEndIconMode(TextInputLayout.END_ICON_PASSWORD_TOGGLE);
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+			username.setAutofillHints(View.AUTOFILL_HINT_USERNAME);
+			password.setAutofillHints(View.AUTOFILL_HINT_PASSWORD);
+		}
+		ExtraSettingsUi.addSmallSpacing(content, passwordLayout);
+		ExtraSettingsUi.addSmallSpacing(content, qrButton());
 		if (!TextUtils.isEmpty(snapshot.accountName)) {
 			username.setText(snapshot.accountName);
-			username.setSelection(username.getText() == null ? 0 : username.getText().length());
+			username.setSelection(snapshot.accountName.length());
 		}
 		AlertDialog dialog = ExtraSettingsUi.scrollableDialog(this, getString(R.string.steam_login_message), content)
 			.setTitle(R.string.steam_login)
-			.setNegativeButton(android.R.string.cancel, null)
+			.setNegativeButton(android.R.string.cancel, (ignored, which) -> requestedDownload = null)
 			.setPositiveButton(R.string.steam_login, null)
 			.create();
-		dialog.setOnShowListener(shown -> dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(v -> {
-			String user = username.getText() == null ? "" : username.getText().toString().trim();
-			String pass = password.getText() == null ? "" : password.getText().toString();
-			if (TextUtils.isEmpty(user) || TextUtils.isEmpty(pass)) {
-				showMessage(getString(R.string.steam_auth_error_missing_credentials));
-				return;
-			}
+		loginDialog = dialog;
+		dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+		dialog.setOnDismissListener(ignored -> {
 			password.setText("");
-			dialog.dismiss();
-			startSteamAuthentication(user, pass);
-		}));
+			if (loginDialog == dialog) loginDialog = null;
+		});
+		dialog.setOnCancelListener(ignored -> requestedDownload = null);
+		dialog.setOnShowListener(shown -> {
+			View confirm = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
+			password.setOnEditorActionListener((v, action, event) -> action == EditorInfo.IME_ACTION_DONE && confirm.performClick());
+			confirm.setOnClickListener(v -> {
+				String user = inputText(username);
+				boolean missingPassword = TextUtils.isEmpty(password.getText());
+				usernameLayout.setError(user.isEmpty() ? getString(R.string.steam_signin_enter_account) : null);
+				passwordLayout.setError(missingPassword ? getString(R.string.steam_signin_enter_password) : null);
+				if (user.isEmpty() || missingPassword) {
+					(user.isEmpty() ? username : password).requestFocus();
+					return;
+				}
+				String pass = password.getText().toString();
+				password.setText("");
+				dialog.dismiss();
+				startSteamAuthentication(user, pass, false);
+			});
+		});
 		dialog.show();
 	}
 
-	private void startSteamAuthentication(String username, String password) {
+	private void startSteamAuthentication(String username, String password, boolean qr) {
+		if (busy || steamAuthActive) return;
 		pendingAuthUsername = username;
 		pendingAuthPassword = password;
+		pendingQr = qr;
 		steamAuthActive = true;
+		getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
 		updateAuthActionButtons();
+		scroll.scrollTo(0, 0);
 		try {
-			// Start the foreground owner before handing credentials to its local binder. Neither the
-			// password nor the Guard code is ever placed in this Intent.
 			SteamAuthForegroundService.prepare(this);
 			bindSteamAuthService();
 			consumePendingAuthCredentials();
 			requestSteamAuthNotificationPermissionIfNeeded();
-		} catch (RuntimeException error) {
-			pendingAuthUsername = null;
-			pendingAuthPassword = null;
-			steamAuthActive = false;
-			updateAuthActionButtons();
-			showMessage(getString(R.string.error_operation_failed) + ": " + rawErrorMessage(error));
+		} catch (IllegalStateException | SecurityException error) {
+			authStartFailed();
 		}
+	}
+
+	private void authStartFailed() {
+		pendingAuthUsername = null;
+		pendingAuthPassword = null;
+		pendingQr = false;
+		steamAuthActive = false;
+		getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+		updateAuthActionButtons();
+		showMessage(getString(R.string.steam_signin_failed));
 	}
 
 	private void bindSteamAuthService() {
-		if (steamAuthServiceBound) {
-			return;
-		}
+		if (steamAuthServiceBound) return;
 		Intent intent = new Intent(this, SteamAuthForegroundService.class);
 		steamAuthServiceBound = bindService(intent, steamAuthConnection, Context.BIND_AUTO_CREATE);
-		if (!steamAuthServiceBound && pendingAuthPassword != null) {
-			pendingAuthUsername = null;
-			pendingAuthPassword = null;
-			steamAuthActive = false;
-			updateAuthActionButtons();
-			showMessage(getString(R.string.steam_auth_error_missing_credentials));
-		}
+		if (!steamAuthServiceBound && (pendingAuthPassword != null || pendingQr)) authStartFailed();
 	}
 
 	private void consumePendingAuthCredentials() {
-		if (steamAuthBinder == null || pendingAuthUsername == null || pendingAuthPassword == null) {
-			return;
+		if (steamAuthBinder == null) return;
+		if (pendingQr) {
+			pendingQr = false;
+			steamAuthBinder.beginQr();
+		} else if (pendingAuthUsername != null && pendingAuthPassword != null) {
+			String username = pendingAuthUsername;
+			String password = pendingAuthPassword;
+			pendingAuthUsername = null;
+			pendingAuthPassword = null;
+			steamAuthBinder.begin(username, password);
 		}
-		String username = pendingAuthUsername;
-		String password = pendingAuthPassword;
-		pendingAuthUsername = null;
-		pendingAuthPassword = null;
-		steamAuthBinder.begin(username, password);
 	}
 
 	private void requestSteamAuthNotificationPermissionIfNeeded() {
@@ -1432,205 +1502,72 @@ public class SteamAccountActivity extends AppCompatActivity {
 	}
 
 	private void renderSteamAuthSnapshot(SteamAuthForegroundService.Snapshot snapshot) {
-		if (!steamAuthServiceBound || isFinishing() || isDestroyed()) {
-			return;
-		}
+		if (!steamAuthServiceBound || isFinishing() || isDestroyed()) return;
+		if (steamAuthBinder == null || steamAuthBinder.getSnapshot() != snapshot) return;
+		boolean wasActive = steamAuthActive;
 		steamAuthActive = snapshot.isActive();
-		updateAuthActionButtons();
-		switch (snapshot.getStage()) {
-			case IDLE:
-				return;
-			case PREPARING:
-			case STARTING:
-			case RESUMING:
-			case POLLING:
-			case RECONNECTING:
-			case SUBMITTING_CODE:
-				showSteamAuthStatusDialog(snapshot);
-				return;
-			case WAITING_CONFIRMATION:
-				showSteamConfirmationDialog(snapshot);
-				return;
-			case WAITING_CODE:
-				showSteamGuardCodeDialog(snapshot);
-				return;
-			case SUCCESS:
-			case FAILED:
-			case CANCELLED:
-			case EXPIRED:
-			case NEEDS_CREDENTIALS:
-				handleSteamAuthTerminalSnapshot(snapshot);
-				return;
+		if (steamAuthActive && !wasActive) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+		if (authPanel != null) {
+			boolean wasHidden = authPanel.getView().getVisibility() != View.VISIBLE;
+			authPanel.render(snapshot);
+			if (wasHidden && authPanel.getView().getVisibility() == View.VISIBLE) scroll.scrollTo(0, 0);
 		}
-	}
-
-	private void showSteamAuthStatusDialog(SteamAuthForegroundService.Snapshot snapshot) {
-		String key = "status:" + snapshot.getStage().name();
-		if (steamAuthDialog != null && key.equals(steamAuthDialogKey)) {
-			steamAuthDialog.setMessage(snapshot.getMessage());
+		if (!steamAuthActive) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+		if (wasActive != steamAuthActive) updateAuthActionButtons();
+		if (steamAuthActive) return;
+		if (snapshot.getStage() == SteamAuthForegroundService.Stage.IDLE) {
+			if (wasActive) refreshStatusOnly();
 			return;
 		}
-		dismissSteamAuthDialog();
-		AlertDialog dialog = new MaterialAlertDialogBuilder(this)
-			.setTitle(R.string.steam_login)
-			.setMessage(snapshot.getMessage())
-			.setCancelable(false)
-			.setNegativeButton(R.string.steam_guard_cancel_login_button, (ignored, which) -> cancelSteamAuthentication())
-			.create();
-		showSteamAuthDialog(dialog, key);
-	}
-
-	private void showSteamConfirmationDialog(SteamAuthForegroundService.Snapshot snapshot) {
-		String transactionId = snapshot.getTransactionId() == null ? "" : snapshot.getTransactionId();
-		if (transactionId.equals(suppressedConfirmationTransactionId)) {
-			dismissSteamAuthDialog();
-			return;
-		}
-		String key = "confirmation:" + transactionId;
-		if (steamAuthDialog != null && key.equals(steamAuthDialogKey)) {
-			steamAuthDialog.setMessage(snapshot.getMessage());
-			return;
-		}
-		dismissSteamAuthDialog();
-		AlertDialog dialog = new MaterialAlertDialogBuilder(this)
-			.setTitle(R.string.steam_guard_confirmation_title)
-			.setMessage(snapshot.getMessage())
-			.setCancelable(false)
-			.setNegativeButton(R.string.steam_guard_cancel_login_button, (ignored, which) -> cancelSteamAuthentication())
-			.setNeutralButton(R.string.steam_guard_confirmation_wait_button, (ignored, which) -> {
-				suppressedConfirmationTransactionId = transactionId;
-			})
-			.setPositiveButton(R.string.steam_guard_confirmation_open_button, (ignored, which) -> {
-				suppressedConfirmationTransactionId = transactionId;
-				openSteamMobileApp();
-			})
-			.create();
-		showSteamAuthDialog(dialog, key);
-	}
-
-	private void showSteamGuardCodeDialog(SteamAuthForegroundService.Snapshot snapshot) {
-		SteamGuardChallengeType type = snapshot.getChallengeType();
-		if (type == null) {
-			showMessage(getString(R.string.steam_auth_error_unsupported_challenge));
-			return;
-		}
-		String transactionId = snapshot.getTransactionId() == null ? "" : snapshot.getTransactionId();
-		String key = "code:" + transactionId + ":" + type.name() + ":" + snapshot.getPreviousCodeRejected();
-		if (steamAuthDialog != null && key.equals(steamAuthDialogKey)) {
-			steamGuardCodeMessage.setText(snapshot.getMessage());
-			return;
-		}
-		dismissSteamAuthDialog();
-		LinearLayout content = ExtraSettingsUi.vertical(this);
-		steamGuardCodeMessage = new TextView(this, null, com.google.android.material.R.attr.materialAlertDialogBodyTextStyle);
-		steamGuardCodeMessage.setText(snapshot.getMessage());
-		LinearLayout.LayoutParams messageParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-		messageParams.bottomMargin = ExtraSettingsUi.dp(this, 12);
-		content.addView(steamGuardCodeMessage, messageParams);
-		EditText input = new EditText(this);
-		input.setSingleLine(true);
-		input.setHint(R.string.steam_guard_code_hint);
-		input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
-		content.addView(input, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-		AlertDialog dialog = ExtraSettingsUi.scrollableDialog(this, content)
-			.setTitle(R.string.steam_guard_title)
-			.setCancelable(false)
-			.setNegativeButton(R.string.steam_guard_cancel_login_button, (ignored, which) -> cancelSteamAuthentication())
-			.setPositiveButton(android.R.string.ok, null)
-			.create();
-		dialog.setOnShowListener(shown -> dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(v -> {
-			String code = input.getText() == null ? "" : input.getText().toString().trim();
-			if (TextUtils.isEmpty(code)) {
-				input.setError(getString(R.string.steam_guard_code_hint));
-				return;
-			}
-			input.setText("");
-			dialog.dismiss();
-			if (steamAuthBinder != null) {
-				steamAuthBinder.submitGuardCode(transactionId, type, code);
-			} else {
-				SteamAuthForegroundService.resumePending(this);
-				bindSteamAuthService();
-				showMessage(getString(R.string.steam_status_auth_resuming));
-			}
-		}));
-		showSteamAuthDialog(dialog, key);
-	}
-
-	private void showSteamAuthDialog(AlertDialog dialog, String key) {
-		steamAuthDialog = dialog;
-		steamAuthDialogKey = key;
-		dialog.setCanceledOnTouchOutside(false);
-		dialog.setOnDismissListener(ignored -> {
-			if (steamAuthDialog == dialog) {
-				steamAuthDialog = null;
-				steamAuthDialogKey = "";
-				steamGuardCodeMessage = null;
-			}
-		});
-		dialog.show();
-	}
-
-	private void dismissSteamAuthDialog() {
-		AlertDialog dialog = steamAuthDialog;
-		steamAuthDialog = null;
-		steamAuthDialogKey = "";
-		steamGuardCodeMessage = null;
-		if (dialog != null && dialog.isShowing()) {
-			dialog.dismiss();
-		}
-	}
-
-	private void handleSteamAuthTerminalSnapshot(SteamAuthForegroundService.Snapshot snapshot) {
-		dismissSteamAuthDialog();
-		steamAuthActive = false;
-		pendingAuthUsername = null;
-		pendingAuthPassword = null;
-		updateAuthActionButtons();
-		if (lastHandledAuthTerminalBinder == steamAuthBinder && lastHandledAuthTerminalRevision == snapshot.getRevision()) {
-			return;
-		}
+		if (lastHandledAuthTerminalBinder == steamAuthBinder && lastHandledAuthTerminalRevision == snapshot.getRevision()) return;
 		lastHandledAuthTerminalBinder = steamAuthBinder;
 		lastHandledAuthTerminalRevision = snapshot.getRevision();
-		if (
-			snapshot.getStage() == SteamAuthForegroundService.Stage.SUCCESS ||
-			snapshot.getStage() == SteamAuthForegroundService.Stage.FAILED
-		) {
-			suppressedConfirmationTransactionId = "";
-			refreshStatus();
+		if (snapshot.getStage() == SteamAuthForegroundService.Stage.CANCELLED) requestedDownload = null;
+		refreshStatusOnly();
+		if (scroll != null) scroll.scrollTo(0, 0);
+		if (authPanel == null || authPanel.getView().getVisibility() != View.VISIBLE) showMessage(snapshot.getMessage());
+	}
+
+	private void copyLoginDiagnostics() {
+		String report = steamAuthBinder == null ? "" : steamAuthBinder.diagnostics();
+		if (report.isEmpty()) {
+			showMessage(getString(R.string.steam_signin_no_report));
+			return;
 		}
-		showMessage(snapshot.getMessage());
+		getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Steam", report));
+		showMessage(getString(R.string.steam_signin_report_copied));
 	}
 
 	private void cancelSteamAuthentication() {
-		suppressedConfirmationTransactionId = "";
-		if (steamAuthBinder != null) {
-			steamAuthBinder.cancel();
-		} else {
-			SteamAuthForegroundService.cancelPending(this);
-		}
+		if (steamAuthBinder != null) steamAuthBinder.cancel();
+		else SteamAuthForegroundService.cancelPending(this);
 	}
 
 	private void openSteamMobileApp() {
 		Intent launch = getPackageManager().getLaunchIntentForPackage(STEAM_ANDROID_PACKAGE);
-		if (launch == null) {
-			showMessage(getString(R.string.steam_auth_open_steam_unavailable));
-			return;
+		if (launch != null) {
+			try {
+				startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
+				return;
+			} catch (ActivityNotFoundException | SecurityException ignored) {
+				// Keep the waiting card and any alternate Guard methods accessible.
+			}
 		}
-		launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-		startActivity(launch);
+		showMessage(getString(R.string.steam_auth_open_steam_unavailable));
 	}
 
 	private void updateAuthActionButtons() {
 		boolean enabled = !steamAuthActive && !busy;
 		if (loginButton != null) {
-			loginButton.setEnabled(enabled);
-		}
-		if (verifyLoginButton != null) {
-			verifyLoginButton.setEnabled(enabled);
-		}
-		if (logoutButton != null) {
+			boolean writable = displayedAccount != null && !displayedAccount.storageUnavailable;
+			loginButton.setEnabled(enabled && writable);
+			qrLoginButton.setEnabled(enabled && writable);
+			verifyLoginButton.setEnabled(enabled && displayedAccount != null && displayedAccount.canVerify());
 			logoutButton.setEnabled(enabled);
+			headerLogout.setEnabled(enabled);
+			continueDownload.setEnabled(enabled);
+			profileBadgeView.setText(steamAuthActive ? getString(R.string.steam_auth_notification_title) : displayedAccount.statusLabel(this));
+			styleBadge(profileBadgeView, !steamAuthActive && displayedAccount.isVerified());
 		}
 		updateDownloadUiVisibility();
 	}
@@ -1664,11 +1601,18 @@ public class SteamAccountActivity extends AppCompatActivity {
 
 	private void startPayloadDownload(Sts2SteamPayloadDownloader.Selection selection) {
 		if (selection == null || busy || steamAuthActive) return;
-		if (!SteamAuthStore.readSnapshot(this).refreshTokenConfigured) {
-			showMessage(getString(R.string.steam_download_login_required));
+		SteamAuthStore.AuthSnapshot account = SteamAuthStore.readSnapshot(this);
+		if (account.storageUnavailable) {
+			showMessage(account.statusDetail(this));
+			return;
+		}
+		if (account.needsLogin()) {
+			requestedDownload = selection;
 			showLoginDialog();
 			return;
 		}
+		requestedDownload = null;
+		continueDownload.setVisibility(View.GONE);
 		if (PayloadDownload.running == null) {
 			PayloadDownload.running = new PayloadDownload(selection);
 			PayloadDownload.running.start(getApplicationContext());
@@ -1812,42 +1756,52 @@ public class SteamAccountActivity extends AppCompatActivity {
 
 	private void sync(CloudSyncQueue.Action action, boolean force) {
 		if (busy || steamAuthActive) return;
-		new CloudSaveDialog.Operation(this, CloudSaveSession.Provider.STEAM, value -> busy = value, result -> {
+		if (displayedAccount.needsLogin()) {
+			showLoginDialog();
+			return;
+		}
+		new CloudSaveDialog.Operation(this, CloudSaveSession.Provider.STEAM, value -> {
+			busy = value;
+			updateAuthActionButtons();
+		}, result -> {
 			refreshStatus();
 			showMessage(result.message);
 		}).run(action, force);
 	}
 
-	private void runOperation(String busyMessage, ThrowingSupplier operation) {
-		if (busy || steamAuthActive) {
-			return;
-		}
+	private void verifyLogin() {
+		if (busy || steamAuthActive || !displayedAccount.canVerify()) return;
+		SteamAuthStore.AuthSnapshot expected = displayedAccount;
 		busy = true;
-		showOperationDialog(busyMessage);
-		setProgress(0, busyMessage);
+		updateAuthActionButtons();
+		String message = getString(R.string.steam_status_verifying);
+		showOperationDialog(message);
+		operationDialog.setProgress(0, message);
 		new Thread(() -> {
+			String result;
 			try {
-				String result = operation.run();
-				runOnUiThread(() -> {
-					busy = false;
-					setProgress(100, result);
-					dismissOperationDialog();
-					refreshStatus();
-					showMessage(result);
-				});
-			} catch (Exception exception) {
-				runOnUiThread(() -> {
-					busy = false;
-					dismissOperationDialog();
-					String message = formatOperationError(exception);
-					refreshStatusOnly();
-					showMessage(getString(R.string.error_operation_failed) + ": " + message);
-				});
+				String id = SteamLoginCoordinator.verifyRefreshToken(getApplicationContext(), expected);
+				result = getString(R.string.steam_status_verified, id);
+			} catch (Exception error) {
+				result = null;
 			}
-		}, "sts2-steam-operation").start();
+			String confirmed = result;
+			runOnUiThread(() -> {
+				if (isFinishing() || isDestroyed()) return;
+				busy = false;
+				dismissOperationDialog();
+				refreshStatusOnly();
+				if (displayedAccount.sameLogin(expected)) {
+					showMessage(confirmed != null ? confirmed : displayedAccount.statusDetail(this));
+				}
+			});
+		}, "sts2-steam-verify").start();
 	}
 
 	private String formatOperationError(Throwable error) {
+		if (findCause(error, top.apricityx.workshop.steam.protocol.SteamAuthenticationException.class) != null) {
+			return SteamAuthStore.readSnapshot(this).statusDetail(this);
+		}
 		String raw = rawErrorMessage(error);
 		String readable = formatRawOperationError(raw);
 		if (!readable.equals(raw)) {
@@ -1873,13 +1827,6 @@ public class SteamAccountActivity extends AppCompatActivity {
 			}
 		}
 		return raw.isEmpty() ? getString(R.string.steam_error_unknown) : raw;
-	}
-
-	private String formatStoredError(String raw) {
-		if (TextUtils.isEmpty(raw)) {
-			return "";
-		}
-		return formatRawOperationError(raw);
 	}
 
 	private String formatRawOperationError(String raw) {
@@ -2016,22 +1963,15 @@ public class SteamAccountActivity extends AppCompatActivity {
 		}
 	}
 
-	private void setProgress(int percent, String message) {
-		runOnUiThread(() -> {
-			if (operationDialog != null) {
-				operationDialog.setProgress(percent, message);
-			}
-		});
-	}
-
 	private void refreshStatus() {
 		refreshStatusOnly();
 	}
 
 	private void refreshStatusOnly() {
 		SteamAuthStore.AuthSnapshot snapshot = SteamAuthStore.readSnapshot(this);
+		displayedAccount = snapshot;
 		boolean loggedIn = snapshot.refreshTokenConfigured;
-        String accountKey = loggedIn ? snapshot.accountName + ":" + snapshot.steamId64 : "";
+        String accountKey = loggedIn ? snapshot.accountName + ":" + snapshot.steamId64 + ":" + snapshot.lastAuthAtMs : "";
         if (!manifestAccountKey.equals(accountKey)) {
             cancelManifestListRequest();
             manifestAccountKey = accountKey;
@@ -2045,14 +1985,23 @@ public class SteamAccountActivity extends AppCompatActivity {
 			: getString(R.string.steam_not_logged_in);
 		String steamId = TextUtils.isEmpty(snapshot.steamId64) ? getString(R.string.unknown) : snapshot.steamId64;
 		if (profileNameView != null) {
-			profileNameView.setText(account);
+			profileNameView.setText(loggedIn ? account : getString(R.string.steam_account_title));
 		}
 		if (profileIdView != null) {
 			profileIdView.setText(getString(R.string.steam_center_steamid_format, steamId));
 		}
-		if (profileBadgeView != null) {
-			profileBadgeView.setText(loggedIn ? R.string.steam_center_online_badge : R.string.steam_center_offline_badge);
-			styleBadge(profileBadgeView, loggedIn);
+		if (headerLogout != null) {
+			int visible = loggedIn ? View.VISIBLE : View.GONE;
+			headerLogout.setVisibility(visible);
+			profileIdView.setVisibility(visible);
+			accountIdentity.setVisibility(visible);
+			accountFields.setVisibility(visible);
+			accountProfileIdView.setVisibility(visible);
+			logoutButton.setVisibility(visible);
+			verifyLoginButton.setVisibility(snapshot.canVerify() ? View.VISIBLE : View.GONE);
+			boolean offer = requestedDownload != null && loggedIn && !snapshot.needsLogin();
+			continueDownload.setVisibility(offer ? View.VISIBLE : View.GONE);
+			if (offer) continueDownload.setText(getString(R.string.steam_signin_continue, downloadLabel(requestedDownload)));
 		}
 		if (accountProfileNameView != null) {
 			accountProfileNameView.setText(account);
@@ -2061,8 +2010,8 @@ public class SteamAccountActivity extends AppCompatActivity {
 			accountProfileIdView.setText(getString(R.string.steam_center_steamid_format, steamId));
 		}
 		if (accountProfileBadgeView != null) {
-			accountProfileBadgeView.setText(loggedIn ? R.string.steam_center_online_badge : R.string.steam_center_offline_badge);
-			styleBadge(accountProfileBadgeView, loggedIn);
+			accountProfileBadgeView.setText(snapshot.statusLabel(this));
+			styleBadge(accountProfileBadgeView, snapshot.isVerified());
 		}
 		if (accountUsernameValueView != null) {
 			accountUsernameValueView.setText(account);
@@ -2071,11 +2020,11 @@ public class SteamAccountActivity extends AppCompatActivity {
 			accountSteamIdValueView.setText(steamId);
 		}
 		if (tokenStatusView != null) {
-			tokenStatusView.setText(loggedIn ? R.string.steam_account_token_status_ready : R.string.steam_account_token_status_empty);
+			tokenStatusView.setText(snapshot.statusDetail(this));
 		}
 		updatePayloadConcurrentChunksValue();
 		if (accountLastErrorView != null && accountLastErrorRow != null) {
-			String error = formatStoredError(snapshot.lastError);
+			String error = snapshot.lastError;
 			if (TextUtils.isEmpty(error)) {
 				accountLastErrorRow.setVisibility(View.GONE);
 				accountLastErrorView.setText("");
@@ -2149,11 +2098,4 @@ public class SteamAccountActivity extends AppCompatActivity {
 		}
 	}
 
-	private LinearLayout.LayoutParams weighted(int marginStartDp) {
-		LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-		params.setMarginStart(ExtraSettingsUi.dp(this, marginStartDp));
-		return params;
-	}
-
-	private interface ThrowingSupplier { String run() throws Exception; }
 }

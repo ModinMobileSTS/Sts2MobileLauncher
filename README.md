@@ -207,6 +207,8 @@ The creation of this project relies heavily on the explorations of the open-sour
   Provides Java 8+ library API compatibility (including `java.time`) for Android 7.x devices.
 - **[libarchive-android / libarchive](https://github.com/zhanghai/libarchive-android)**
   Reads non-ZIP archives for local game and MOD imports. Encrypted non-ZIP entries, links and special files are rejected.
+- **[ZXing Core](https://github.com/zxing/zxing/tree/zxing-3.5.3/core)**
+  Renders the Steam sign-in QR code on your device. The Steam authentication flow references [SteamTracking](https://github.com/SteamTracking/Protobufs), [SteamKit](https://github.com/SteamRE/SteamKit) and [steam-session](https://github.com/DoctorMcKay/node-steam-session).
 - **[Zip4j](https://github.com/srikanth-lingala/zip4j)**
   Detects encrypted ZIP entries and reads ZipCrypto and AES data for local imports. It does not change background downloads or signed updates.
 - **[Godot Engine / Godot.NET.Sdk](https://github.com/godotengine/godot)**
@@ -233,7 +235,9 @@ For the safety of your device and accounts, please pay strict attention to the f
    The current default release build configuration **keeps `debuggable=true`** (to facilitate log capture in case of crashes). This means any computer or malicious software connected to your phone with `ADB` permissions can extract data from this app (including encrypted Steam credentials). **NEVER grant ADB debugging permissions to untrusted computers or third-party app stores.**
 2. **Steam Account Security:**
    - This app will **NEVER** upload your Steam account password to any third-party server. The password and the Steam Guard code entered for the current login remain in memory only; they are not written to disk, an Android service intent, or logs.
-   - After Steam accepts the initial credential request, the launcher temporarily stores only an encrypted, short-lived authentication transaction handle so an interrupted login can resume. The handle expires automatically and contains Steam routing/status data, not the password or one-time Guard code.
+   - Choose **Sign in with password** (account name, not your nickname) or scan the on-screen QR code using Steam Guard on **another device**. Never share that code or approve an unfamiliar device or location. If the notification does not arrive, choose another verification method when Steam offers one. Switching methods keeps the original countdown.
+   - A pending request, including the current QR challenge when applicable, is encrypted locally for up to four minutes. If the original response is lost, the launcher does not automatically resubmit your password or one-time code.
+   - A saved login does not guarantee connectivity. **Verify token** in Steam Center or Workshop checks with Steam. A network failure does not sign you out. To report a problem, use **Copy sign-in diagnostics** instead of sending account details or screenshots of your QR code.
    - The `Refresh Token` is encrypted and stored locally via Android's `EncryptedSharedPreferences`.
    - For Steam mobile confirmation, polling starts immediately. You can switch to the Steam app, approve the request, and return normally; keeping this launcher in a floating window or split screen is not required. A foreground authentication service keeps the transaction alive and reconnects to Steam CM when possible, while cancel or expiry removes the pending transaction.
    - **Strongly Recommended:** Only log into Steam using an APK compiled by yourself from trusted source code or obtained from a highly trusted channel.

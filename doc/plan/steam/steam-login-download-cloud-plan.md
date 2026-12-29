@@ -10,7 +10,7 @@
 
 本启动器可以实现类似 `../ref/SlayTheAmethystModded/` 的三项 Steam 能力：
 
-1. **Steam 登录**：Android launcher 侧完成账号密码登录、Steam Guard、refresh token 持久化；未完成的认证由 `dataSync` 前台服务作为可恢复事务持有，切到 Steam App 批准时不依赖 Activity 存活、小窗或分屏。
+1. **Steam 登录**：Android 启动器支持账号密码与另一台设备扫码登录、Steam Guard 和本机加密保存登录信息。切到 Steam App 确认后可直接返回，不需要小窗或分屏。
 2. **从 Steam 下载 STS2 游戏本体**：用用户自己的 Steam 账号通过 SteamPipe 下载 AppID `2868840` 对应 depot，并安装到当前 payload store：`<files>/payloads/<payload_id>/game/`，随后创建/选择 launch profile。
 3. **Steam 云存档**：由 launcher 侧同步 Steam Cloud 文件到当前 launch profile 解析出的 account root（全局 `<files>/default/<account>/` 或隔离 `<files>/instances/<profile_id>/default/<account>/`），不要在 Android 游戏进程里恢复桌面 Steamworks。
 
@@ -458,7 +458,8 @@ pending_auth_transaction
 - 使用 `EncryptedSharedPreferences`。
 - `pending_auth_transaction` 是默认 4 分钟有效的短期 handle，保存 transaction generation、账号名、Steam `client_id` / `request_id` / SteamID、poll interval、challenge 列表、已选择 challenge、phase、`new_client_id`、创建/截止时间，以及 Steam 已返回的 reusable `guard_data`。它不得包含账号密码、加密密码、用户本次输入的 Guard code、refresh token 或 access token。
 - 这里的 `guard_data` 是 Steam 返回、可随下一次 BeginAuth 复用的设备数据，不是用户看到或输入的一次性 Guard 动态码；动态码始终只驻留内存。
-- 读写失败时清理损坏的 encrypted prefs 并提示重新登录。
+- 扫码请求在确认前没有账号名或 SteamID，新增的二维码信息与轮换后的客户端 ID 一起保存在短期加密请求中。扫码完成后再确认账号身份。不得向第三方制码服务、剪贴板、通知、日志或页面状态传递挑战地址。
+- 加密存储暂时不可用时保留旧凭据，提示解锁设备并检查存储。区分已保存、近期已验证、网络不可用和要求重新登录；Steam 中心和工坊的「验证令牌」都向 Steam 发起在线检查，旧账号的迟到结果不影响当前账号。
 - 任何日志不得输出 token 明文。
 - 提供 `clear()` 清除账号。
 - 成功时只有当前 pending transaction id 仍匹配，才能在一次同步 commit 中写入 refresh token 并删除 handle；旧 generation 的迟到轮询不得覆盖新登录。
@@ -481,7 +482,7 @@ SteamAccountActivity
   - 显示已登录账号 / SteamID64 / 最近同步时间
   - 收集账号密码或 Guard code，并仅通过进程内 LocalBinder 交给 service
   - 绑定观察事务快照；onStop 只注销 observer / unbind
-  - 提供打开 Steam App、继续等待和显式取消
+  - 常驻状态卡显示倒计时、打开 Steam、切换本次允许的验证方式、显式取消和复制脱敏诊断；邮箱确认单独引导查收邮件
 
 SteamAuthForegroundService (foregroundServiceType=dataSync)
   - transaction 的唯一网络 owner
@@ -499,7 +500,7 @@ SteamAuthTransactionManager
 ```text
 IDLE
   -> PREPARING_FOREGROUND
-  -> BEGIN_AUTH (password only in binder/service memory)
+  -> BEGIN_AUTH (QR or credentials, single submission)
   -> PERSIST_HANDLE
   -> WAITING_GUARD_CODE --submit in memory--> POLLING
   -> WAITING_REMOTE_CONFIRMATION ---------> POLLING immediately
@@ -515,6 +516,7 @@ IDLE
 6. 普通后台期间由 `dataSync` 前台服务及低重要度 ongoing 通知承载事务。服务被系统按可恢复路径重建或 Activity 再次进入时，以 encrypted handle 为状态事实来源；Android 的用户显式 force-stop 不保证即时自动重启，但重新打开应用后仍可恢复未过期 handle。
 7. 成功返回 token 时以 transaction id compare-and-commit：同一次持久化提交写入账号/SteamID/refresh token/新 guard data 并删除 pending handle。若用户已取消或开始了新 generation，旧轮询结果必须作为 superseded 丢弃。
 8. 用户取消、默认 4 分钟 deadline 到期、handle 损坏或明确 fatal failure 会停止通知/网络并清理对应 pending handle；transport 短暂失败应优先进入 reconnect/backoff，不立刻清事务。取消 pending 登录不等于退出已登录账号。
+9. 登录发现和握手共用 25 秒预算，目录与单节点各限 5 秒，优先可用的 Steam 官方端点；创建请求整体限 45 秒。开始登录与提交验证码不可自动重放。若创建结果未知，提示玩家等待并忽略迟到请求；若动态码结果未知，先轮询原事务。切换验证方式不重置有效期，已成功的确认优先于迟到切换。
 
 Service 为等待验证码等无网络轮询阶段独立安排原 handle 的 deadline，并绑定任务、事务 ID 与 generation；恢复服务不延长四分钟期限。即使过期 handle 已被其它读取删除，取消/到期仍能清理活动任务；成功 token 与完成事务 ID 在同次 CAS 提交，已成功提交的事务不被迟到取消覆盖，也不清除既有账号。
 
@@ -1211,6 +1213,8 @@ adb shell run-as com.megacrit.sts2re cat files/steam/diagnostics/cloud-list.tsv
 8. **generation 竞争**：取消事务 A 后立刻开始事务 B，让 A 的 poll 尽量迟到；A 不得提交 token 或清掉 B。成功事务 B 应在一次原子 commit 中保存 token 并删除自身 handle。
 9. **通知权限**：Android 13+ 允许和拒绝 `POST_NOTIFICATIONS` 各测一次；拒绝权限不得破坏 service/handle 状态，返回 Activity 后仍可观察和取消。
 10. **失败分类**：错误 Guard code 保留当前事务并允许重输；短暂网络错误进入 reconnect/backoff；fatal auth error 清 pending 并给出可理解提示。
+11. **扫码与切换**：另一台设备扫码、二维码轮换、取消及恢复；手机批准与动态码并存时切换后仅应有一次初始登录请求。仅邮箱确认时不提示打开手机应用。
+12. **排障**：复制登录诊断只包含版本、网络类别、验证方式、阶段、耗时、计数与返回码。提交登录后断网不得自动再发；云同步失败不应覆盖账号认证结果。
 
 辅助检查：
 
