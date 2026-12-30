@@ -2,7 +2,7 @@
 
 本文记录 Android 兼容包、`STS2Mobile.dll`、`port_compat.pck`、原版 payload 和普通用户 MOD 的加载顺序。各正式版和 beta target 见[版本矩阵](../architecture/project-structure.md#4-版本矩阵)；当前 stable 为 `v0.111.1`，当前 public-beta 为 `v0.115.0`，保留 `v0.114.0` 与共享 `v0.113.x`。
 
-默认内置官方 full family `v0.8.4`（revision 804）包含 12 个 target，支持 CoreCLR 和 Mono。`v0.115.0` 使用独立 DLL SHA、版本及 `original-v0.115.0` compile gate。v0.111.1 stable / `public` 与 v0.111.0 beta / `public-beta` 保留独立记录，仍共享 `original-v0.111.0`、V1110 引用与 `STS2_TARGET_1110`；共享实现不保证跨版本联机。
+默认发行构建内置的官方 full family `v0.8.5`（revision 805）包含 12 个 target，支持 CoreCLR 和 Mono。`v0.115.0` 使用独立 DLL SHA、版本及 `original-v0.115.0` compile gate。v0.111.1 stable / `public` 与 v0.111.0 beta / `public-beta` 保留独立记录，仍共享 `original-v0.111.0`、V1110 引用与 `STS2_TARGET_1110`；共享实现不保证跨版本联机。
 
 ## 1. 术语
 
@@ -105,6 +105,7 @@ offline bootstrap:
 - 缺包 Bottom Sheet 和离线兜底弹窗打开时，如果没有本地 full 命中，也没有可安装的缓存推荐，就强制重查索引，即使启动检查刚因断网失败或静默检查仍在冷却期。已有检查在进行、已知未配置公钥或有可安装缓存推荐时不重查。同一 Activity 的弹窗强查用单调时钟限制为每 45 秒最多一次，不影响管理页手动刷新。
 - 安装要求签名索引中的大小与整包 SHA-256、ZIP 内 `SHA256SUMS`、manifest 家族/版本/revision/schema/最低启动器版本和 target 匹配字段一致。下载写入私有 `.part`，校验通过后用 staging 目录替换正式目录；取消或检验失败不破坏已装包。`installed_source.kind=github_release` 同时记录 tag、revision、URL、签名 key id 与 ZIP SHA。安装后保留旧迁移与 `auto` offline 重查，并同步 `selected_instance.json`、`selected_compat_pack.json`。
 - 首发 [兼容包 v0.8.0](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.0)（revision 800）供 OTA 联调；要求启动器 versionCode ≥ 115 **且**内置 `sts2-compat-release-v1` 公钥。首发不包含启动器 APK；使用带公钥的本地 importer 构建验证，原有无公钥 APK 仍拒绝在线安装。
+- 使用已发布的 v0.1.16 或 v0.1.16-fix 时，退出游戏，在“版本 → 兼容包 → 在线更新”刷新并安装 [v0.8.5](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.5)，无需重装 APK 或重新导入游戏。此版本修复 CoreCLR 下部分语言的单复数显示和横屏低缩放时先古事件背景露边；战斗预热线程无法启动时改用单线程或跳过预热。
 
 发布和首次信任配置见[本地签名与发布官方兼容包](../build/building-and-packaging.md#61-本地签名与发布官方兼容包)。
 

@@ -500,7 +500,7 @@ android/assets/compat_packs/sts2-android-compat.zip
 android/assets/compat_packs/sts2-android-offline-bootstrap.zip
 ```
 
-默认 `COMPAT_PACK_BUILD_MODE=release`。启动器 `v0.1.16-fix` 从 [官方 Release](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.4) 验签后原样内置 `sts2-android-compat.zip`，固定为 `v0.8.4`（schema 2 full family，revision 804，12 个 target，支持 CoreCLR 和 Mono）。启动器 v0.1.16 内置 v0.8.2，可在“版本 → 兼容包 → 在线更新”安装新版兼容包；完整的手柄修复还需要更新 APK。`matrix` 本地模式生成相同结构的开发包：
+默认 `COMPAT_PACK_BUILD_MODE=release`。当前构建从 [官方 Release](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.5) 验签后原样内置 `sts2-android-compat.zip`，固定为 `v0.8.5`（schema 2 full family，revision 805，12 个 target，支持 CoreCLR 和 Mono）。已发布的启动器 v0.1.16-fix 内置 v0.8.4，v0.1.16 内置 v0.8.2，均可在“版本 → 兼容包 → 在线更新”安装 v0.8.5；完整的手柄修复仍需 v0.1.16-fix 或更新的 APK。`matrix` 本地模式生成相同结构的开发包：
 
 ```text
 android/assets/compat_packs/sts2-android-compat.zip
@@ -622,7 +622,7 @@ python3 port-mod/tools/test-compat-release-signing.py
 
 ```bash
 port-mod/tools/publish-compat-release.sh \
-  --tag v0.8.4 --version 0.8.4 --revision 804 \
+  --tag v0.8.5 --version 0.8.5 --revision 805 \
   --min-launcher-version-code 115 --min-launcher-version-name v0.1.13 \
   --notes-file /path/to/release-notes.md
 ```

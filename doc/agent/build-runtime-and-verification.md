@@ -170,7 +170,7 @@ adb shell run-as com.megacrit.sts2re cat files/launcher/selected_instance.json
 ### 重点 Smoke Test（11 项）
 
 1. **首次入口**：首次打开进入欢迎向导/附加设置，而非直接进游戏。
-2. **内置包与 OTA 防降级**：断网新装 v0.1.16-fix，“版本”页显示内置官方 full family `v0.8.4` 的 12 个 target（含 v0.115.0），核对 `installed_source.kind=bundled_asset` 与 ZIP SHA；联网同 SHA 显示已安装。另用 v0.1.16 从内置 v0.8.2 或已更新的 v0.8.3 在线升级到 v0.8.4，核对 `github_release`/tag/ZIP SHA，冷启动与默认“安装内置”不降级。
+2. **内置包与 OTA 防降级**：断网新装按当前 pin 构建的发行 APK，“版本”页显示内置官方 full family `v0.8.5` 的 12 个 target（含 v0.115.0），核对 `installed_source.kind=bundled_asset` 与 ZIP SHA；联网同 SHA 显示已安装。另用已发布的 v0.1.16（内置 v0.8.2）和 v0.1.16-fix（内置 v0.8.4）在线升级到 v0.8.5，核对 `github_release`/tag/ZIP SHA，冷启动与默认“安装内置”不降级。
 3. **Payload 导入与多配置**：本地 PC zip 或 Steam 下载后 `files/payloads/<id>/game/.payload_manifest.json`（Steam 含 `source.kind=steam_depot`）与 `SlayTheSpire2.pck` 存在并创建 `instance.json`；切换版本不复制回 `files/game/`。
 4. **兼容包推荐与在线切换**：新建配置按版本填推荐包，无全局选中包；删 payload 或 compat 后配置保留并标缺失；缺包 Sheet 优先 full 再 offline；移除本地 full 包后，手动绑定 offline 的配置在风险弹窗可见在线匹配，点“下载、切换并启动”后才改写该 profile，核对两份 selected JSON 与 staging 文件。
 5. **启动与日志采集**：`files/instances/<profile_id>/logs/android-launch.log` 可见 selected compat pack 与 `Loading imported game PCK`；全局 `files/logs/sts2.log` 含应用内采集 logcat（`Sts2Re`/`GODOT`/`[STS2Mobile]`）。
