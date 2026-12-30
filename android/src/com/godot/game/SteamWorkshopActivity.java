@@ -3818,8 +3818,11 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		}
 		WorkshopTransfers.Notice notice = transfers.notices.peekFirst();
 		if (notice != null) {
-			String text = notice.error == null ? notice.text : isCancelled(notice.error)
-				? getString(R.string.workshop_download_cancelled) : userFacingErrorMessage(notice.error);
+			String text;
+			if (notice.error == null) text = notice.text;
+			else if (isCancelled(notice.error)) text = getString(R.string.workshop_download_cancelled);
+			else if (!notice.text.isEmpty()) text = notice.text + "\n" + emptyToDash(notice.error.getMessage());
+			else text = userFacingErrorMessage(notice.error);
 			Runnable acknowledge = () -> {
 				if (!localSessionReady(session) || transfers.notices.peekFirst() != notice) return;
 				transfers.notices.removeFirst();
@@ -3865,7 +3868,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			if (showLibraryWhenDone && libraryVisible) {
 				if (summary != null) showMessage(getString(R.string.workshop_update_summary, summary.availableCount, summary.currentCount, summary.failedCount));
 			}
-		}, this::showError, false);
+		}, error -> showErrorMessage(getString(R.string.workshop_update_failed, emptyToDash(error.getMessage()))), false);
 	}
 
 	private void maybeAutoCheckTrackedUpdates() {
@@ -4213,10 +4216,13 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	}
 
 	private void showError(Exception exception) {
+		showErrorMessage(userFacingErrorMessage(exception));
+	}
+
+	private void showErrorMessage(String message) {
 		if (isUiUnavailable()) {
 			return;
 		}
-		String message = userFacingErrorMessage(exception);
 		new MaterialAlertDialogBuilder(this)
 			.setTitle(R.string.error_operation_failed)
 			.setMessage(message)

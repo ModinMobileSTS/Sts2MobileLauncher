@@ -295,8 +295,12 @@ final class WorkshopTransfers {
 
 	private void failed(DownloadTask task, Exception error) {
 		if (!tasks.remove(task.publishedFileId, task)) return;
-		if (task.pendingImport != null) discard(task.pendingImport);
-		fail(task.item, error);
+		if (task.pendingImport != null) {
+			discard(task.pendingImport);
+			notices.addLast(new Notice(task.item.getTitle(), app.getString(R.string.workshop_import_failed), error));
+		} else {
+			fail(task.item, error);
+		}
 		advance();
 	}
 

@@ -96,7 +96,7 @@
     <string name="workshop_supply_station_copyright_body">MOD content and attribution belong to their respective authors. Website names, pages and software belong to their rights holders. Steam / Valve and Mega Crit names and trademarks belong to their respective owners; neither this launcher nor the third-party service implies official authorization or affiliation.\n\nThis feature does not provide the game, grant a game or MOD license, or guarantee file safety or compatibility. Follow Steam and service terms and author licenses, preserve attribution, and do not bypass access restrictions or redistribute or sell content without permission. See the service links for its full statements and rights-holder contact information.</string>
     <string name="workshop_supply_station_visit">Visit Spire Supply Station</string>
     <string name="workshop_supply_station_terms">Terms of use</string>
-    <string name="workshop_supply_station_failure">Spire Supply Station download failed: %1$s\n\nTry again later, or turn off Download with Spire Supply Station to use Steam. This error does not mean you need to sign in to Steam on the service.</string>
+    <string name="workshop_supply_station_failure">Spire Supply Station download failed (Workshop #%2$s)\n%1$s\n\nTry again later. To use Steam instead, turn off Download with Spire Supply Station and download again from the item page. Do not enter your Steam credentials on the site.</string>
     <string name="workshop_supply_station_auth_hint">If you do not have a Steam account, or your account does not own the game, you can enable Download with Spire Supply Station in Workshop → Settings to try anonymous downloads through apricityx’s third-party service. Some items may remain unavailable. Read the About information and copyright statement beside the switch first.</string>
     <string name="workshop_supply_station_prerequisites_title">Prerequisite check incomplete</string>
     <string name="workshop_prerequisites_retry">Steam could not confirm the required MODs. Check your connection or enable compatible Workshop access, then retry.</string>
@@ -152,6 +152,7 @@
     <string name="workshop_download_progress_title">Workshop download</string>
     <string name="workshop_import_progress_title">Workshop import</string>
     <string name="workshop_import_done">Workshop MOD imported: %1$s</string>
+    <string name="workshop_import_failed">Download complete. Local MOD import failed.</string>
     <string name="workshop_download_login_hint">Steam download authorization failed. This item may require a Steam account that owns the game.</string>
     <string name="workshop_download_network_hint">Check your network connection or enable a Steam network accelerator.</string>
     <string name="workshop_download_missing_directory">Downloaded Workshop directory is missing.</string>
@@ -167,7 +168,7 @@
     <string name="workshop_update_unknown">Not checked yet.</string>
     <string name="workshop_update_available">Update available · remote updated %1$s</string>
     <string name="workshop_update_current">Up to date · checked %1$s</string>
-    <string name="workshop_update_failed">Update check failed: %1$s</string>
+    <string name="workshop_update_failed">Steam update check failed: %1$s</string>
     <string name="workshop_update_missing_detail">Steam did not return this item in the detail response.</string>
     <string name="workshop_update_summary">Workshop update check: %1$d update(s), %2$d current, %3$d failed.</string>
     <string name="workshop_menu">Menu</string>

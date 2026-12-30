@@ -67,6 +67,7 @@ public class SteamWorkshopTransferServiceTest {
 	private static volatile CountDownLatch allowCheck;
 	private static volatile CountDownLatch allowProgress;
 	private static volatile CountDownLatch allowDownload;
+	private static volatile boolean missingDownload;
 	private Application app;
 	private WorkshopTransfers work;
 	private SteamWorkshopLibrary library;
@@ -114,7 +115,8 @@ public class SteamWorkshopTransferServiceTest {
 				File root = new File(RuntimeEnvironment.getApplication().getFilesDir(), "workshop/downloads");
 				Files.createDirectories(root.toPath());
 				File output = Files.createTempDirectory(root.toPath(), item.getPublishedFileId() + "-").toFile();
-				writeMod(output, item.getPublishedFileId(), "2");
+				if (missingDownload) Files.delete(output.toPath());
+				else writeMod(output, item.getPublishedFileId(), "2");
 				return new SteamWorkshopDownloader.Result(item, output, option.getBranch(), "21", "", option.getSource(), "", "", "");
 			} finally {
 				exits.incrementAndGet();
@@ -128,6 +130,7 @@ public class SteamWorkshopTransferServiceTest {
 		allowCheck = new CountDownLatch(1);
 		allowProgress = new CountDownLatch(0);
 		allowDownload = new CountDownLatch(1);
+		missingDownload = false;
 		app = RuntimeEnvironment.getApplication();
 		shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS);
 		SteamWorkshopPreferences.setDownloadBranchMode(app, SteamWorkshopPreferences.BRANCH_MODE_PUBLIC);
@@ -245,6 +248,21 @@ public class SteamWorkshopTransferServiceTest {
 			assertEquals("2", repository.listInstalledModManifestsUnder(new File(entry.installedRootPath)).get(0).version);
 		}
 		assertTrue(shadowOf(service.get()).isStoppedBySelf());
+	}
+
+	@Test @Config(qualifiers = "en-rUS-w360dp-h800dp-mdpi") @GraphicsMode(GraphicsMode.Mode.NATIVE)
+	public void missingStationPayloadAfterTransferReportsLocalImportNotAuthorization() throws Exception {
+		SteamWorkshopPreferences.setSupplyStationEnabled(app, true);
+		missingDownload = true;
+		enqueue(request(ID, "public-beta", SpireSupplyStationClient.SOURCE));
+		startService();
+		allowDownload.countDown();
+		await(() -> dialog() != null && !work.hasService());
+		View message = dialog().getWindow().getDecorView();
+		assertNotNull(find(message, app.getString(R.string.workshop_import_failed)));
+		assertNotNull(find(message, app.getString(R.string.workshop_download_missing_directory)));
+		assertNull(find(message, app.getString(R.string.workshop_download_login_hint)));
+		assertTrue(library.listEntries().isEmpty());
 	}
 
 	@Test public void missingRecordNeverApprovesAConflictAndChangedApprovalIsShownAgain() throws Exception {

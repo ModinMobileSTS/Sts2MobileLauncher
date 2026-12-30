@@ -127,12 +127,14 @@ class SteamWorkshopDownloader(private val context: Context) {
         try {
             SpireSupplyStationClient(metadataClient).loadBranchOptions(resolveAppId(item), publishedFileId).map { it.toBranchOption() }
         } catch (error: IOException) {
-            throw supplyStationFailure(error.message.orEmpty())
+            throw supplyStationFailure(publishedFileId, error.message.orEmpty())
         }
     }
 
-    private fun supplyStationFailure(message: String) =
-        SupplyStationDownloadException(context.getString(R.string.workshop_supply_station_failure, message))
+    private fun supplyStationFailure(id: ULong, detail: String): SupplyStationDownloadException {
+        Log.w("STS2Workshop", "Supply station item=$id: $detail")
+        return SupplyStationDownloadException(context.getString(R.string.workshop_supply_station_failure, detail, id.toString()))
+    }
 
     fun loadBranchOption(item: SteamWorkshopCatalog.Item, branch: String): BranchOption = runBlocking {
         val normalizedBranch = normalizeWorkshopBranch(branch).ifBlank { "public" }
@@ -287,7 +289,7 @@ class SteamWorkshopDownloader(private val context: Context) {
                     emit(listener, Progress(100, "Workshop download complete."))
                 }
                 is DownloadEvent.Failed -> {
-                    if (useSupplyStation) throw supplyStationFailure(event.message)
+                    if (useSupplyStation) throw supplyStationFailure(publishedFileId, event.message)
                     throw IOException(event.message)
                 }
                 is DownloadEvent.LogAppended -> Unit

@@ -100,6 +100,8 @@
   - 后台传输由 `dataSync` 前台服务持有（不把 Activity、令牌或冲突审批交给通知）；UGC 分块非计费网络默认 6、计费/未知默认 2（手动 1–8 优先），进程内共享 8 分块预算。元数据超时与大文件分开；CM 失败走公开 CDN 时不再逐项重连请求 code/key/token。导入成功即刻静默删 staging，每天最多一次清理残留 `downloads/`；下载管理按当前 MOD 根、工坊 ID、分支和安装身份选中，不能按标题或单独 ID 批删；默认只删记录，勾选才按事务删本地条目，清理缺失记录须后台重排除其他作用域/未解析路径/非空异常目录/已恢复文件。回归：`SteamWorkshopManagementTest`、`SteamWorkshopReadinessTest`、`SteamWorkshopDownloadQueueTest`、`WorkshopUnsignedManifestTest`、`ModImportSafetyTest`。
 - **尖塔补给站（`SpireSupplyStationClient`）**：
   - 开关 `sts2_steam_workshop.supply_station_enabled`（默认 `false`，非 `settings.save`/C# 协议），排队时锁定下载源和分支推断结果。
+  - 授权刷新后以新描述的节点和主机凭证为准，旧节点全部撤销也能重选；每轮有限次刷新，内容身份变化立即拒绝。站点 401/403 处理、跨主机凭证隔离与站点请求超时不得改动普通 Steam 下载策略。回归：`SpireSupplyStationClientTest`、`SteamCdnTransportTest`。
+  - 下载失败时区分 Steam 检查、补给站请求阶段和本地导入；站点失败摘要写入任务 `download.log`。重试行、最终提示和日志均不能拼接原始网络异常、响应或签名链接。回归：`WorkshopDownloadFailureTest`、`SteamWorkshopManagementTest`、`SteamWorkshopTransferServiceTest`。
   - 用 `/api/workshop/versions` 的 `MATCH` 候选支持询问；条目未启用多分支匹配（`enabled=false`）时回退提供 `public`/`public-beta` 默认分支选项并记录 `fallbackReason`（`enabled=true` 但无 `MATCH` 不回退）；用 `gameBranch` 请求 descriptor/CDN 授权，拒绝分支或 manifest 不符的响应，不回退未验证默认内容或 Steam。
   - **禁止**读 Steam refresh token 或先走 CM 分支解析；复用 `UgcWorkshopDownloader.downloadAuthorized` 与现有导入流程。新记录用实际分支和 `resolution_source=spire_supply_station`（`supply-station-default` 只留给旧记录）。仅 Steam 授权失败才提示开启站点（普通网络/权限失败不提示）；关于图标保留在开关左侧含说明/鸣谢/版权/外链；浏览/前置/更新元数据仍用 Steam，前置失败须显式确认才可只下当前项；凭证不写日志/metadata。回归：`SpireSupplyStationClientTest`、`SteamWorkshopDownloadQueueTest`。
 - **工坊性能与图片取消护栏**：

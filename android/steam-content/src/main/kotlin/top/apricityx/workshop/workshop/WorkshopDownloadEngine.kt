@@ -13,6 +13,7 @@ import okhttp3.OkHttpClient
 import top.apricityx.workshop.steam.protocol.newDefaultOkHttpClient
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.time.Instant
@@ -31,16 +32,17 @@ class WorkshopDownloadEngine(
             throw WorkshopDownloadException("Unable to create workshop download directory: ${request.outputDir.absolutePath}")
         }
         request.outputDir.setLastModified(System.currentTimeMillis())
-        val logFile = File(request.outputDir, "download.log").apply {
-            parentFile?.mkdirs()
-            writeText("")
-        }
+        val logFile = File(request.outputDir, "download.log")
         val metadataFile = File(request.outputDir, "metadata.json")
+        var stage = "Local files"
         val completedFiles = linkedMapOf<String, DownloadedFileInfo>()
 
         suspend fun emitEvent(event: DownloadEvent) {
             if (event is DownloadEvent.FileCompleted) {
                 completedFiles[event.file.relativePath] = event.file
+            } else if (event is DownloadEvent.StateChanged && event.state == DownloadState.Downloading) {
+                // UGC only enters Downloading after the manifest was fetched and decoded.
+                stage = "Chunk"
             }
             request.outputDir.setLastModified(System.currentTimeMillis())
             send(event)
@@ -52,9 +54,15 @@ class WorkshopDownloadEngine(
         }
 
         try {
+            logFile.writeText("")
             send(DownloadEvent.StateChanged(DownloadState.Resolving))
-            emitLog("Resolving workshop metadata for app=${request.appId} publishedFileId=${request.publishedFileId} branch=${request.branch}")
+            val branch = if (!request.useSupplyStation) request.branch else when (request.branch) {
+                "public", "public-beta", SpireSupplyStationClient.LEGACY_DEFAULT_BRANCH -> request.branch
+                else -> "custom"
+            }
+            emitLog("Resolving workshop metadata for app=${request.appId} publishedFileId=${request.publishedFileId} branch=$branch")
 
+            stage = "Descriptor"
             val stationDownload = if (request.useSupplyStation) supplyStationClient.resolve(request) else null
             val resolved = stationDownload?.item
                 ?: resolver.resolve(
@@ -64,6 +72,7 @@ class WorkshopDownloadEngine(
                     request.selectedVariant,
                     knownDetails,
                 )
+            stage = "Local files"
             prepareOutputForResolvedItem(request, resolved)
             send(DownloadEvent.Resolved(resolved.resolution))
             metadataFile.writeText(resolved.metadataJson)
@@ -71,22 +80,23 @@ class WorkshopDownloadEngine(
 
             when (resolved) {
                 is ResolvedWorkshopItem.DirectUrlItem -> {
+                    stage = "Direct file"
                     send(DownloadEvent.StateChanged(DownloadState.Downloading))
-                    emitLog("Using file_url direct download path source=${resolved.resolution.source} fallback=${resolved.resolution.fallbackReason}")
+                    emitLog("Using file_url direct download path source=${resolved.resolution.source}")
                     directDownloader.download(request, resolved, ::emitEvent, ::emitLog)
                 }
 
                 is ResolvedWorkshopItem.UgcManifestItem -> {
                     send(DownloadEvent.StateChanged(DownloadState.Connecting))
-                    emitLog(
-                        "Using UGC manifest path manifest=${resolved.manifestId} depot=${resolved.depotId} " +
-                            "branch=${request.branch} source=${resolved.resolution.source} " +
-                            "matched=${resolved.resolution.matchedBranchMin}..${resolved.resolution.matchedBranchMax} " +
-                            "fallback=${resolved.resolution.fallbackReason}",
-                    )
+                    val identity = "Using UGC manifest path manifest=${resolved.manifestId} depot=${resolved.depotId} " +
+                        "branch=$branch source=${resolved.resolution.source}"
                     if (stationDownload != null) {
+                        stage = "Manifest"
+                        emitLog(identity)
                         stationDownload.downloadUgc(ugcWorkshopDownloader, ::emitEvent, ::emitLog)
                     } else {
+                        emitLog("$identity matched=${resolved.resolution.matchedBranchMin}..${resolved.resolution.matchedBranchMax} " +
+                            "fallback=${resolved.resolution.fallbackReason}")
                         ugcWorkshopDownloader.download(request, resolved, ::emitEvent, ::emitLog)
                     }
                 }
@@ -102,11 +112,20 @@ class WorkshopDownloadEngine(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
-            val failureMessage = if (request.useSupplyStation &&
-                (error is kotlinx.serialization.SerializationException || error.message.orEmpty().contains("://"))) {
-                "Invalid supply station response or download address"
+            val failureMessage = if (request.useSupplyStation) {
+                val detail = error.transferFailureDetail()
+                if (error is StationRequestFailure) detail else "$stage: $detail"
             } else error.userVisibleDownloadFailureMessage()
-            send(DownloadEvent.LogAppended("Download failed: $failureMessage"))
+            if (request.useSupplyStation) {
+                try {
+                    emitLog("Download failed: $failureMessage")
+                } catch (_: IOException) {
+                    // A full/unwritable staging directory must not hide the original failure.
+                    send(DownloadEvent.LogAppended("Could not save download log: $failureMessage"))
+                }
+            } else {
+                send(DownloadEvent.LogAppended("Download failed: $failureMessage"))
+            }
             send(DownloadEvent.StateChanged(DownloadState.Failed))
             send(DownloadEvent.Failed(failureMessage))
         }

@@ -134,6 +134,26 @@ public class SteamWorkshopManagementTest {
 		assertNull(find(screen, retry));
 	}
 
+	@Test public void missingSteamDetailsAreReportedSeparatelyFromAStationDownloadFailure() throws Exception {
+		SteamWorkshopPreferences.setSupplyStationEnabled(activity, true);
+		Entry entry = Entry.fromJson(record("90003", "public-beta", 100).toJson().put("resolution_source", "spire_supply_station"));
+		installAtlas(entry, "1.0");
+		seed(entry);
+		library.updateCheckResults(Map.of());
+		activity.setIntent(new Intent().putExtra(SteamWorkshopActivity.EXTRA_SHOW_DOWNLOADS, true));
+		host.setup();
+		View list = field("downloadsList");
+		String status = activity.getString(R.string.workshop_check_failed);
+		await(() -> find(list, status) != null);
+		find(list, status).performClick();
+		AlertDialog info = (AlertDialog) ShadowDialog.getLatestDialog();
+		String message = ((TextView) info.findViewById(android.R.id.message)).getText().toString();
+		assertTrue(message.contains(activity.getString(R.string.workshop_update_missing_detail)));
+		assertTrue(message.contains("public-beta"));
+		assertTrue(message.contains(entry.publishedFileId));
+		assertFalse(message.contains(activity.getString(R.string.workshop_download_login_hint)));
+	}
+
 	@Test public void retryAfterFailedPreflightStillChecksMissingLocalManifestBeforeQueuing() throws Exception {
 		seed(record("90032", "public", 100)); // A record is not proof the dependency still exists.
 		failFirstCheck = true;

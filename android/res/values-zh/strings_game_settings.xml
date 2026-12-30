@@ -96,7 +96,7 @@
     <string name="workshop_supply_station_copyright_body">MOD 内容及署名归各自原作者所有，网站名称、页面与程序权利归其权利人所有。Steam / Valve 与 Mega Crit 的名称及商标归各自所有者所有；本启动器与第三方站点不代表官方授权或关联。\n\n此功能不提供游戏本体，不授予游戏或 MOD 的使用许可，也不保证文件安全或版本兼容性。请遵守 Steam、站点用户协议及原作者授权，保留署名，不绕过访问限制，不将内容用于未经授权的分发或销售。完整声明及权利人联系方式请查看站点链接。</string>
     <string name="workshop_supply_station_visit">访问尖塔补给站</string>
     <string name="workshop_supply_station_terms">用户协议</string>
-    <string name="workshop_supply_station_failure">尖塔补给站下载失败：%1$s\n\n请稍后重试，或关闭“使用尖塔补给站下载”后尝试 Steam 下载。此错误不代表需要向站点登录 Steam。</string>
+    <string name="workshop_supply_station_failure">尖塔补给站下载失败（工坊 #%2$s）\n%1$s\n\n请稍后重试。若要改用 Steam，请关闭“使用尖塔补给站下载”，再从条目详情页重新下载。请勿在补给站输入 Steam 账号密码。</string>
     <string name="workshop_supply_station_auth_hint">没有 Steam 账号，或当前账号未购买游戏时，也可以在“创意工坊 → 设置”开启“使用尖塔补给站下载”，尝试通过 apricityx 的第三方服务匿名下载。部分条目仍可能不可用，请先阅读开关左侧“关于”中的说明和版权声明。</string>
     <string name="workshop_supply_station_prerequisites_title">前置 MOD 检查未完成</string>
     <string name="workshop_prerequisites_retry">未能从 Steam 确认完整的前置列表。请检查网络或开启创意工坊兼容访问后重试。</string>
@@ -152,6 +152,7 @@
     <string name="workshop_download_progress_title">创意工坊下载</string>
     <string name="workshop_import_progress_title">创意工坊导入</string>
     <string name="workshop_import_done">已导入创意工坊 MOD：%1$s</string>
+    <string name="workshop_import_failed">下载已完成，本地 MOD 导入失败。</string>
     <string name="workshop_download_login_hint">Steam 下载授权失败，该内容可能需要登录购买过游戏的 Steam 账号才能下载。</string>
     <string name="workshop_download_network_hint">请检查网络连接情况或开启 Steam 加速器。</string>
     <string name="workshop_download_missing_directory">创意工坊下载目录不存在。</string>
@@ -167,7 +168,7 @@
     <string name="workshop_update_unknown">尚未检查。</string>
     <string name="workshop_update_available">发现更新 · 远端更新于 %1$s</string>
     <string name="workshop_update_current">已是最新 · 检查于 %1$s</string>
-    <string name="workshop_update_failed">检查更新失败：%1$s</string>
+    <string name="workshop_update_failed">Steam 更新检查失败：%1$s</string>
     <string name="workshop_update_missing_detail">Steam 详情接口没有返回这个条目。</string>
     <string name="workshop_update_summary">创意工坊更新检查：%1$d 个可更新，%2$d 个已最新，%3$d 个失败。</string>
     <string name="workshop_menu">菜单</string>

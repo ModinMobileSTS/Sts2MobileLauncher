@@ -36,7 +36,7 @@
     <string name="workshop_missing">Files missing</string>
     <string name="workshop_other_scope">Other MOD folder</string>
     <string name="workshop_incomplete">Incomplete install</string>
-    <string name="workshop_check_failed">Check failed</string>
+    <string name="workshop_check_failed">Steam check failed</string>
     <string name="workshop_select">Bulk download or delete</string>
     <string name="workshop_waiting">Queued · %1$s · %2$s</string>
     <string name="workshop_download_selected">Download selected</string>
