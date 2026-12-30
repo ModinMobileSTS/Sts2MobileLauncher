@@ -67,7 +67,7 @@ Scenario options:
   --payload ZIP             Push and import a PC payload zip.
   --compat ZIP              Push and import a compat-pack zip.
   --mod ZIP_OR_FILE         Push and import a MOD. Repeatable.
-  --profile ID              Select launch profile.
+  --profile ID              Select an existing profile before settings/MOD changes.
   --payload-id ID           Select/create a profile for an existing payload id.
   --profile-name NAME       Name used when creating/updating a profile.
   --save-mode global|isolated
@@ -96,7 +96,7 @@ Scenario options:
   --display-preset original|mobile|custom
   --operation-preset touch|original
   --aspect-ratio VALUE
-  --settings-json JSON      Merge raw keys into settings.save.
+  --settings-json JSON      Merge one JSON object into the selected settings.save.
   --query TEXT              Workshop diagnostics/search query.
   --page N                  Workshop diagnostics page. Default: 1.
   --page-size N             Workshop diagnostics page size. Default: 30.
@@ -132,8 +132,11 @@ info() {
 }
 
 remote_quote() {
-  local value="$1"
-  printf "'%s'" "${value//\'/\'\\\'\'}"
+  local value separator=''
+  for value in "$@"; do
+    printf "%s'%s'" "$separator" "${value//\'/\'\\\'\'}"
+    separator=' '
+  done
 }
 
 sanitize_name() {
@@ -156,15 +159,9 @@ setup_adb() {
 }
 
 adb_shell() {
-  "${ADB[@]}" shell "$@"
-}
-
-adb_exec_out() {
-  "${ADB[@]}" exec-out "$@"
-}
-
-adb_exec_in() {
-  "${ADB[@]}" exec-in "$@"
+  # adb joins argv with spaces. Quote each word; -T keeps pipes binary-safe
+  # and, unlike exec-out, propagates failure from the remote command.
+  "${ADB[@]}" shell -T "$(remote_quote "$@")"
 }
 
 maybe_root() {
@@ -185,6 +182,8 @@ ensure_run_id() {
   if [[ -z "$RUN_ID" ]]; then
     RUN_ID="$(now_run_id)"
   fi
+  # This component also names the inbox removed on completion. Match normalizeRunId.
+  [[ "$RUN_ID" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]*$ && "$RUN_ID" != *[.-] && ${#RUN_ID} -le 96 ]] || die "invalid run id: $RUN_ID"
 }
 
 run_dir() {
@@ -220,7 +219,7 @@ write_private_text() {
   local dir
   dir="$(dirname "$relative")"
   local cmd="mkdir -p $(remote_quote "$dir") && cat > $(remote_quote "$relative")"
-  printf '%s' "$text" | adb_exec_in run-as "$PACKAGE" sh -c "$cmd"
+  printf '%s' "$text" | adb_shell run-as "$PACKAGE" sh -c "$cmd"
 }
 
 seed_token() {
@@ -264,7 +263,7 @@ push_private_file() {
   dest_abs="$app_data/$dest_rel"
   cmd="mkdir -p $(remote_quote "$dest_dir") && cat > $(remote_quote "$dest_rel")"
   info "pushing $(basename "$source") -> $dest_abs"
-  adb_exec_in run-as "$PACKAGE" sh -c "$cmd" < "$source"
+  adb_shell run-as "$PACKAGE" sh -c "$cmd" < "$source"
   printf '%s\n' "$dest_abs"
 }
 
@@ -272,7 +271,7 @@ pull_private_file() {
   local relative="$1"
   local dest="$2"
   mkdir -p "$(dirname "$dest")"
-  adb_exec_out run-as "$PACKAGE" cat "$relative" > "$dest"
+  adb_shell run-as "$PACKAGE" cat "$relative" > "$dest"
 }
 
 pull_private_abs_tree() {
@@ -280,7 +279,7 @@ pull_private_abs_tree() {
   local dest="$2"
   mkdir -p "$dest"
   local cmd="if [ -d $(remote_quote "$abs_path") ]; then tar -C $(remote_quote "$abs_path") -cf - .; fi"
-  adb_exec_out run-as "$PACKAGE" sh -c "$cmd" | tar -C "$dest" -xf - 2>/dev/null || true
+  adb_shell run-as "$PACKAGE" sh -c "$cmd" | tar -C "$dest" -xf - 2>/dev/null || true
 }
 
 pull_private_tree() {
@@ -288,7 +287,7 @@ pull_private_tree() {
   local dest="$2"
   mkdir -p "$dest"
   local cmd="if [ -d $(remote_quote "$relative") ]; then tar -C $(remote_quote "$relative") -cf - .; fi"
-  adb_exec_out run-as "$PACKAGE" sh -c "$cmd" | tar -C "$dest" -xf - 2>/dev/null || true
+  adb_shell run-as "$PACKAGE" sh -c "$cmd" | tar -C "$dest" -xf - 2>/dev/null || true
 }
 
 append_extra() {
@@ -386,14 +385,16 @@ start_live_logcat() {
   info "capturing live logcat for ${duration}s"
   "${ADB[@]}" logcat -v threadtime > "$out/logcat-live.txt" 2>&1 &
   LOGCAT_PID=$!
+  trap 'stop_live_logcat 0' EXIT
 }
 
 stop_live_logcat() {
   local duration="$1"
   if [[ -n "${LOGCAT_PID:-}" ]]; then
-    sleep "$duration" || true
+    if (( duration > 0 )); then sleep "$duration"; fi
     kill "$LOGCAT_PID" >/dev/null 2>&1 || true
     wait "$LOGCAT_PID" >/dev/null 2>&1 || true
+    LOGCAT_PID=''
   fi
 }
 
@@ -437,7 +438,7 @@ start_automation_command() {
   start_perfetto "$out" "$PERFETTO_DURATION"
 
   info "start automation $app_command run_id=$RUN_ID"
-  adb_shell am start -W \
+  adb_shell am start -W --activity-multiple-task \
     -n "$PACKAGE/com.godot.game.DebugAutomationActivity" \
     --es token "$token" \
     --es run_id "$RUN_ID" \
@@ -508,7 +509,8 @@ pull_artifacts() {
 import json, sys
 try:
     data = json.load(open(sys.argv[1], encoding="utf-8"))
-    status = data.get("details", {}).get("status", {})
+    details = data.get("details", {})
+    status = details.get("status", details)
     print(status.get("paths", {}).get("selected_logs_root", ""))
 except Exception:
     print("")

@@ -53,7 +53,7 @@ trap 'phone shell "run-as $pkg rm -f files/automation/gameplay-probe.once"' EXIT
 launch() {
     debug --run-id "$id" run --profile "$profile" --launch --mods-only GameplayProbe --renderer opengl_es3 \
         --performance-overlay-mode off --log-level info --settings-json \
-        "'{\"fps_limit\":120,\"vsync\":\"off\",\"skip_intro_logo\":true,\"mobile_selection_confirmation\":false,\"preload_enabled\":true,\"preload_combat_code_enabled\":true}'" > "$out/launch.log"
+        '{"fps_limit":120,"vsync":"off","skip_intro_logo":true,"mobile_selection_confirmation":false,"preload_enabled":true,"preload_combat_code_enabled":true}' > "$out/launch.log"
 }
 if [[ -z $actor ]]; then launch; fi
 trace="/data/misc/perfetto-traces/$id.pftrace"
