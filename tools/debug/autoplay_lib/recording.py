@@ -1,9 +1,11 @@
 """Bounded, serial-specific capture for one Android foreground epoch."""
 from itertools import islice
 import json
+import os
 from pathlib import Path
 import re
 import secrets
+import select
 import shlex
 import subprocess
 import threading
@@ -159,20 +161,28 @@ max_file_size_bytes: 268435456
         self.started = False
 
 
+_HISTORY = Path(__file__).resolve().parents[1] / 'surface-history.sh'
+
+
+def _history_command(package, mode, *args):
+    return shlex.join(['sh', '-c', _HISTORY.read_text(), 'surface-history', package, mode, *args])
+
+
 def _layers(device):
-    component = re.escape(f'{device.package}/com.godot.game.GodotApp')
-    pattern = rf'^(?:RequestedLayerState\{{)?(SurfaceView\[{component}\]\(BLAST\)#[0-9]+)(?: .*|$)'
-    return set(re.findall(pattern, device.shell('dumpsys SurfaceFlinger --list', timeout=5), re.M))
+    command = 'dumpsys SurfaceFlinger --list | ' + _history_command(device.package, 'list')
+    return set(device.shell(command, timeout=5).splitlines())
 
 
 class _Light:
-    def __init__(self, device, folder):
+    def __init__(self, device, folder, timeout):
+        self.timeout = timeout
         self.device, self.folder = device, folder
         self.stop = threading.Event()
         self.thread = None
         self.failure = None
         self.layer = None
         self.newest = self.holes = 0
+        self.first_count = self.widest = 0
         self.updated = None
         self.gaps = Intervals()
         self.system = []
@@ -183,40 +193,63 @@ class _Light:
         self.thread.start()
 
     def _sample(self, baseline):
-        # 128 presentations can roll over in under one second. Never block this
-        # sampler on the watchdog, log transfers or telemetry polling.
         try:
-            with (self.folder / 'present_ns.txt').open('w') as output:
-                while not self.stop.is_set():
-                    if not self.layer:
-                        layers = _layers(self.device) - baseline
-                        if len(layers) > 1:
-                            raise ValueError('ambiguous GodotApp BLAST layers')
-                        if layers:
-                            self.layer = layers.pop()
-                    if self.layer:
-                        dump = self.device.shell('dumpsys SurfaceFlinger --latency ' + shlex.quote(self.layer), timeout=5)
-                        self._fences(dump, output)
-                    self.stop.wait(0.25)
+            command = _history_command(self.device.package, 'light', str(self.timeout), *baseline)
+            with (self.folder / 'present_ns.txt').open('w') as output, subprocess.Popen(
+                    [*self.device.adb, 'shell', '-T', command], stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as adb:
+                try:
+                    self._read_history(adb.stdout, output)
+                finally:
+                    # Closing this ADB channel stops only our sampler. The device
+                    # deadline also bounds it if the tunnel disappears.
+                    adb.kill()
         except (DeviceError, ValueError, OSError) as exc:
             self.failure = exc
 
+    def _read_history(self, stream, output):
+        pending = b''
+        while not self.stop.is_set():
+            if not select.select([stream], [], [], 5)[0]:
+                raise DeviceError('SurfaceFlinger stream timed out')
+            chunk = os.read(stream.fileno(), 16384)
+            if not chunk:
+                raise DeviceError('SurfaceFlinger stream ended before capture finished')
+            # A read can split one history or coalesce several. Only compare
+            # overlaps between complete dumps, never between ADB packets.
+            *dumps, pending = (pending + chunk).split(b'END\n')
+            for data in dumps:
+                if not data:  # keepalive while waiting for the new layer
+                    continue
+                dump = data.decode('utf-8', errors='replace')
+                if self.layer is None:
+                    name, _, dump = dump.partition('\n')
+                    if not name.startswith('SurfaceView[') and ' SurfaceView[' not in name:
+                        raise ValueError(name[:120])
+                    self.layer = name
+                self._fences(dump, output)
+
     def _fences(self, dump, output):
         times = set()
+        slots = 0
         for line in dump.splitlines():
             if line.strip().isdigit() or not line.strip():
                 continue  # refresh period, not a presentation
             if not re.fullmatch(r'\s*-?\d+\s+-?\d+\s+-?\d+\s*', line):
                 raise ValueError(f'unrecognized SurfaceFlinger output: {line[:120]}')
+            slots += 1
             present = int(line.split()[1])
             if 0 < present < (1 << 63) - 1:
                 times.add(present)
-        if not times:
+        # Some ROMs pad unused slots with zeros. Android 17 returns only the
+        # rows in use, so a short first dump can grow as presentations arrive.
+        self.widest = max(self.widest, slots)
+        if not times or max(times) <= self.newest:
             return
-        if max(times) <= self.newest:
-            return
+        if not self.newest:
+            self.first_count = len(times)
         self.updated = time.monotonic()
-        hole = min(times) > self.newest if self.newest else len(times) >= 127
+        hole = self.newest > 0 and min(times) > self.newest
         self.holes += int(hole)
         if hole:
             output.write('GAP\n')
@@ -258,8 +291,11 @@ class _Light:
             errors.append('no new GodotApp BLAST SurfaceView')
         if self.holes:
             errors.append(f'{self.holes} gaps in SurfaceFlinger history')
+        full_start = self.first_count > 0 and self.first_count == self.widest
+        if full_start:
+            errors.append('SurfaceFlinger history already full at first sample')
         return {**self.gaps.report(), **system_stats(self.system), 'measurement': 'surfaceflinger_actual_present',
-                'layer': self.layer, 'history_gaps': self.holes}
+                'layer': self.layer, 'history_gaps': self.holes + int(full_start)}
 
 
 def _save(directory, mode, stats, errors):
@@ -280,7 +316,7 @@ class Recording:
         self.folder = directory / 'performance'
         self.segments = _Segments(device, self.folder)
         self.trace = _Trace(device, self.folder, timeout) if mode == 'deep' else None
-        self.light = _Light(device, self.folder) if mode == 'light' else None
+        self.light = _Light(device, self.folder, timeout) if mode == 'light' else None
 
     def start(self):
         self.folder.mkdir(parents=True, exist_ok=True)

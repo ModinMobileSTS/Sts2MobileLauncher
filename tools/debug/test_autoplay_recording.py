@@ -9,7 +9,8 @@ import tempfile
 import time
 import unittest
 
-from autoplay_lib.recording import Recording, _Light, pull_latest
+from autoplay_lib.device import DeviceError
+from autoplay_lib.recording import Recording, _Light, _history_command, pull_latest
 from autoplay_lib.runner import pull
 
 
@@ -205,8 +206,62 @@ class Capture(unittest.TestCase):
         self.assertFalse(stats['complete'])
         self.assertEqual(stats['segments'], 0)
 
+    def test_blast_latency_uses_view_id_but_not_dump_wrapper_or_sibling_layers(self):
+        app = self.phone.package
+        surface = f'SurfaceView[{app}/com.godot.game.GodotApp]'
+        target = f'4cb9a24 {surface}(BLAST)#37145'
+        listing = '\n'.join([
+            'RequestedLayerState{' + target + ' parentId=37144}',
+            'RequestedLayerState{4cb9a24 ' + surface + '#37144 parentId=37143}',
+            'RequestedLayerState{Background for ' + target + ' parentId=37144}',
+            target.replace(app, app + '.perf'), target.replace('GodotApp', 'GameSettingsActivity'),
+            target.replace(app, app.replace('.', 'x')), target + 'invalid',
+        ])
+        def layers(text, *baseline):
+            command = _history_command(app, 'list', *baseline)
+            return subprocess.check_output(['sh', '-c', command], input=text + '\n', text=True).splitlines()
+
+        legacy = f'{surface}(BLAST)#52'
+        wrapped = 'RequestedLayerState{' + legacy + ' parentId=51}'
+        self.assertEqual(layers(listing), [target])
+        self.assertEqual(layers(legacy), [legacy])
+        self.assertEqual(layers(wrapped), [legacy])
+        self.assertEqual(layers(wrapped + '\n' + listing), [legacy, target])
+        self.assertEqual(layers(wrapped + '\n' + listing, legacy), [target])
+        self.assertEqual(layers(listing, target), [])
+
+    def test_forwarded_stream_preserves_history_boundaries_and_rejects_disconnect(self):
+        capture = _Light(self.phone, self.directory, 60)
+        output = io.StringIO()
+        name = '4cb9a24 SurfaceView[com.megacrit.sts2re/com.godot.game.GodotApp](BLAST)#37145'
+        with tempfile.TemporaryFile() as stream:
+            # The second history crosses the 16 KiB transport read boundary.
+            stream.write(f'END\n{name}\n8333333\n0 0 0\n1 10000000 3\n1 20000000 3\nEND\n'.encode())
+            stream.write(b'8333333\n' + b'0 0 0\n' * 2800 + b'1 20000000 3\n1 40000000 3\nEND\n')
+            stream.write(b'1 90000000 3\n')  # interrupted dump, not a new frame
+            stream.seek(0)
+            with self.assertRaises(DeviceError):
+                capture._read_history(stream, output)
+        self.assertEqual(capture.layer, name)
+        self.assertEqual(output.getvalue().splitlines(), ['10000000', '20000000', '40000000'])
+        self.assertEqual(capture.gaps.report()['max_ms'], 20)
+
+    def test_unpadded_start_can_grow_but_a_full_first_window_is_incomplete(self):
+        for first in (2, 63):
+            with self.subTest(first=first):
+                capture = _Light(self.phone, self.directory, 60)
+                capture.layer = 'SurfaceView[com.megacrit.sts2re/com.godot.game.GodotApp](BLAST)#52'
+                output = io.StringIO()
+                for times in (range(1, first + 1), range(1, 64), range(20, 83)):
+                    capture._fences('8333333\n' + ''.join(f'1 {t * MS} 3\n' for t in times), output)
+                errors = []
+                stats = capture.finish(errors)
+                self.assertEqual(stats['intervals'], 81)
+                self.assertEqual(stats['history_gaps'], int(first == 63))
+                self.assertEqual(bool(errors), first == 63)
+
     def test_history_hole_is_not_a_stall(self):
-        capture = _Light(self.phone, self.directory)
+        capture = _Light(self.phone, self.directory, 60)
         output = io.StringIO()
         for times in [(0, 10, 20), (20, 30, 40), (340, 360)]:
             capture._fences('8333333\n0 9223372036854775807 0\n' + ''.join(f'1 {t * MS} 3\n' for t in times), output)

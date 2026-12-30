@@ -77,21 +77,8 @@ if [[ -n $actor ]]; then
     phone shell cat /proc/uptime > "$out/game.start"
     launch
 fi
-# Sample on the device: a forwarded ADB round trip can exceed the 128-frame
-# history. Exact BLAST layer identity prevents counting launcher/compositor frames.
-phone shell -T "sh -s $pkg $seconds" > "$out/game.surf" <<'DEVICE'
-set -e
-layer=$(dumpsys SurfaceFlinger --list | grep -F "SurfaceView[$1/com.godot.game.GodotApp](BLAST)#" | sed -n 's/^RequestedLayerState{\(.*(BLAST)#[0-9]*\) .*/\1/; /^.*(BLAST)#[0-9]*$/p' | head -1)
-[ -n "$layer" ] || { echo 'No game SurfaceView' >&2; exit 1; }
-echo "$layer"
-end=$(($(date +%s) + $2))
-while [ "$(date +%s)" -lt "$end" ]; do
-    busy=$(cat /sys/class/kgsl/kgsl-3d0/gpubusy 2>/dev/null || echo '0 0')
-    echo BEGIN $(cat /proc/uptime) $busy
-    dumpsys SurfaceFlinger --latency "$layer"
-    sleep 0.27
-done
-DEVICE
+# Sample on the device before the rolling history expires, even over forwarded ADB.
+phone shell -T "sh -s -- $pkg benchmark $seconds" < "$ROOT/tools/debug/surface-history.sh" > "$out/game.surf"
 wait "$tracing"
 battery >> "$out/game.power"
 phone pull "$trace" "$out/game.pftrace"

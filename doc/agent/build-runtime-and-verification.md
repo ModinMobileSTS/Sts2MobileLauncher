@@ -162,8 +162,8 @@ adb shell run-as com.megacrit.sts2re cat files/launcher/selected_instance.json
 
 - 专用测试机可在本地登记 `android.autoplay.sync_compat_serial`。只允许精确匹配的 `autoplay.py run` 在双隔离选定后逐局导入 APK 自带的同名 full family；不可借场景文件开启、顺带重绑 target 或削弱启动器自动安装防降级。导入保留，临时 ZIP 随事务清除；核对已安装 ZIP SHA 和实际发布的 DLL、PCK，不能只看版本名或 MOD 勾选。
 
-- [整局工具](../build/adb-automation-debugging.md#autoplay) 使用普通 importer、专用双隔离配置和独立普通 MOD；保留 `benchmark-gameplay.sh` 的 `.perf` 双战基准隔离限制。不能以启动 Activity 成功替代局内握手、动作进展、终态和录制完整性。`run` 在选择 profile **之前**应用设置：先单独选中，再带 `require_isolated_profile` 配置和启动。`performance_recording` 只改设备偏好，不是存档字段或 `--mode perf`。
-- 断线/异常恢复必须校验事务归属，保留应用私有目录中的存档原件，不能清除应用数据或解锁安全锁屏。结束时先切后台，等 `paused` 尾标，不把 `rotated` 当整局结束；长局边跑边拉取，不能假定设备上还留有全部分段。实显与 swap/step 必须分开统计。
+- [整局工具](../build/adb-automation-debugging.md#autoplay) 使用普通 importer、专用双隔离配置和独立普通 MOD；保留 `benchmark-gameplay.sh` 的 `.perf` 双战基准隔离限制。不能以启动 Activity 成功替代局内握手、动作进展、终态和录制完整性。调试命令须先选档、切换存档/MOD 模式，再写入设置或清理目标 MOD。旧 APK 的 `run` 顺序相反，自动游玩仍先单独选中并核对路径，再带 `require_isolated_profile` 配置和启动；断言不能用于切档或清理。`performance_recording` 只改设备偏好，不是存档字段或 `--mode perf`。
+- 断线/异常恢复必须校验事务归属，保留应用私有目录中的存档原件，不能清除应用数据或解锁安全锁屏。结束时先切后台，等 `paused` 尾标，不把 `rotated` 当整局结束；长局边跑边拉取，不能假定设备上还留有全部分段。实显与 swap/step 必须分开统计。`light` 只跟踪本轮新增的唯一游戏 BLAST 图层，Android 17 的十六进制前缀和空格属于 `--latency` 参数。历史可能只有 63 帧，采样循环留在设备端，每份完整记录单独去重、检测断档；不能把背景层、其它包或历史断档算成游戏帧。
 - 回归：`python3 -m unittest discover -s tools/debug -p 'test_autoplay*.py'`，`python3 tools/debug/autoplay.py build-mod`，Android `OptimizationSettingsTest`、`PerformanceRecordingSettingsTest`。按需在授权专用真机跑一次 `--goal first-fight`，核对 MOD 集合、首张牌完成、奖励推进、性能尾标、熄屏和恢复，再测整局、连续两局及断线恢复。
 - 自动游玩场景：`--goal card-screens` 要区分删牌、锻造与奖励选牌，验证触屏二次确认、首次取消未消费、重开后游戏回报购买成功；`first-upgrade` 需要实际升级。`isolated` 模式逐轮回滚学习文件及着色器目录，已存在和原缺失两种状态都要覆盖；`repeat` 模式不能让完全相同的自动游玩 MOD 因重新部署丢失学习上下文。更新驱动时用 `tools/debug/AutoPlayMod/check` 校验本地各版本引用，真机只用指定的双隔离配置。
 
