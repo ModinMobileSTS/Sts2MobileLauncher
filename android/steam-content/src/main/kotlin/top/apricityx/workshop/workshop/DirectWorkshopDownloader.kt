@@ -13,6 +13,8 @@ import kotlinx.coroutines.yield
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
+internal class DirectHttpFailure(val status: Int) : java.io.IOException("Direct download failed: $status")
+
 class DirectWorkshopDownloader(private val client: OkHttpClient) {
     suspend fun download(
         request: WorkshopDownloadRequest,
@@ -26,7 +28,7 @@ class DirectWorkshopDownloader(private val client: OkHttpClient) {
             outputFile.parentFile?.mkdirs()
             if (outputFile.isFile()) {
                 if (item.size == null || outputFile.length() == item.size) {
-                    log("Reusing completed direct download ${outputFile.name}")
+                    log("Reusing completed direct download")
                     emit(
                         DownloadEvent.Progress(
                             writtenBytes = outputFile.length(),
@@ -88,9 +90,7 @@ class DirectWorkshopDownloader(private val client: OkHttpClient) {
                                 }
 
                                 if (!response.isSuccessful) {
-                                    throw WorkshopDownloadException(
-                                        "Direct download failed: ${response.code}"
-                                    )
+                                    throw DirectHttpFailure(response.code)
                                 }
 
                                 val append = existingBytes > 0L && response.code == 206
@@ -161,7 +161,7 @@ class DirectWorkshopDownloader(private val client: OkHttpClient) {
                         throw error
                     lastError = error
                     log(
-                        "Direct download attempt $attempt/$MAX_DIRECT_DOWNLOAD_ATTEMPTS failed: ${error.message}"
+                        "Direct download attempt $attempt/$MAX_DIRECT_DOWNLOAD_ATTEMPTS failed: ${error.transferFailureDetail()}"
                     )
                 }
             }

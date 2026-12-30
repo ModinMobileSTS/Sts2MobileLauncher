@@ -1,11 +1,15 @@
 package top.apricityx.workshop.workshop
 
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.UnknownHostException
+import java.time.DateTimeException
 import java.time.Instant
 import java.util.Base64
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -22,20 +26,51 @@ import okhttp3.Request
 import okhttp3.Response
 import top.apricityx.workshop.steam.protocol.CdnAuthToken
 import top.apricityx.workshop.steam.protocol.CdnServer
+import top.apricityx.workshop.workshop.StationRequestFailure.Reason
+import top.apricityx.workshop.workshop.StationRequestFailure.Stage
+
+/** Only these messages may leave the station API boundary. Never attach a raw response or cause. */
+internal class StationRequestFailure(
+    val stage: Stage,
+    reason: Reason = Reason.INVALID_RESPONSE,
+    val status: Int? = null,
+) : IOException("$stage: ${if (status != null) "HTTP $status" else reason.label}") {
+    enum class Stage { Versions, Descriptor, Token }
+
+    enum class Reason(val label: String) {
+        INVALID_RESPONSE("invalid response"),
+        TOO_LARGE("response too large"),
+        TIMEOUT("timeout"),
+        DNS("DNS failure"),
+        TLS("TLS failure"),
+        NETWORK("network error"),
+        ITEM("item mismatch"),
+        BRANCH("branch mismatch"),
+        CONTENT("content changed"),
+        ORIGIN("origin mismatch"),
+        EXPIRED("authorization expired"),
+    }
+}
+
+/** The caller must restart its candidate loop, including manifest parsing, on the new list. */
+internal class StationEndpointsChanged : IOException("Supply station CDN endpoints changed")
 
 /** Native client for the public download protocol; never receives Steam account credentials. */
 class SpireSupplyStationClient(private val client: OkHttpClient, metadataClient: OkHttpClient = client) {
     private val apiClient =
-        metadataClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        metadataClient.newBuilder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun loadBranchOptions(appId: UInt, publishedFileId: ULong): List<WorkshopVariantCandidate> {
         val url = itemUrl("/api/workshop/versions", appId, publishedFileId).build()
-        val versions = try {
-            json.decodeFromString<BranchVersions>(getJson(url))
-        } catch (_: kotlinx.serialization.SerializationException) {
-            throw IOException("Invalid supply station version list")
-        }
+        val versions = requestJson(Stage.Versions, url) { json.decodeFromString<BranchVersions>(it) }
         if (!versions.enabled) {
             return DEFAULT_FALLBACK_BRANCHES.map { branch ->
                 WorkshopVariantCandidate(
@@ -68,28 +103,58 @@ class SpireSupplyStationClient(private val client: OkHttpClient, metadataClient:
     }
 
     internal suspend fun resolve(request: WorkshopDownloadRequest): Download {
-        var descriptor = loadDescriptor(request, refresh = false)
-        if (!Instant.parse(descriptor.expiresAt).isAfter(Instant.now())) {
-            descriptor = loadDescriptor(request, refresh = true, versionId = descriptor.versionId)
+        val initial = loadDescriptor(request)
+        val refreshed = !initial.expiresAt.isAfter(Instant.now())
+        val active = if (refreshed) loadDescriptor(request, initial) else initial
+        return Download(request, active, refreshed)
+    }
+
+    internal class AuthorizedEndpoint(val server: CdnServer, val query: String?)
+
+    /** A refresh replaces even same-host server instances and their host-scoped token cache. */
+    internal inner class Authorization(val descriptor: Descriptor) {
+        val expiresAt: Instant = Instant.parse(descriptor.expiresAt)
+        val endpoints = descriptor.endpoints.associate { endpoint ->
+            val host = checkedOrigin(endpoint.origin).host
+            host to AuthorizedEndpoint(toServer(host), endpoint.query?.let(::checkedQuery))
         }
-        require(Instant.parse(descriptor.expiresAt).isAfter(Instant.now())) {
-            "Supply station authorization has expired"
+        val servers = endpoints.values.map { it.server }
+        val tokens = SteamCdnAuthTokenCache()
+        val depotKey: ByteArray?
+        val directUrl: HttpUrl?
+
+        init {
+            when (descriptor.mode) {
+                "UGC" -> {
+                    require(servers.isNotEmpty() && descriptor.requestCode?.toULongOrNull() != null)
+                    require(descriptor.manifestId?.toULongOrNull() != null && descriptor.depotId != null)
+                    depotKey = Base64.getDecoder().decode(requireNotNull(descriptor.depotKeyBase64))
+                    require(depotKey.size == 32)
+                    directUrl = null
+                }
+                "DIRECT" -> {
+                    directUrl = requireNotNull(descriptor.directUrl).toHttpUrl()
+                    require(directUrl.isHttps && directUrl.username.isEmpty() && directUrl.password.isEmpty())
+                    depotKey = null
+                }
+                else -> throw StationRequestFailure(Stage.Descriptor)
+            }
         }
-        return Download(request, descriptor)
     }
 
     internal inner class Download(
         private val request: WorkshopDownloadRequest,
-        private val original: Descriptor,
+        initial: Authorization,
+        private var refreshed: Boolean,
     ) {
-        private var current = original
+        @Volatile private var current = initial
         private val refreshLock = Mutex()
-        private val tokens = SteamCdnAuthTokenCache()
-        private val transport = SteamCdnTransport.shared(client, followSslRedirects = false)
-        private val endpoints = original.endpoints.associateBy { checkedOrigin(it.origin).host }
+        private var refreshFailure: StationRequestFailure? = null
+        private val transport = SteamCdnTransport.shared(client, supplyStation = true)
         val item: ResolvedWorkshopItem
 
         init {
+            val original = initial.descriptor
             val selected = request.selectedVariant?.takeIf { it.source == SOURCE }
             val resolution =
                 WorkshopItemResolution(
@@ -118,31 +183,18 @@ class SpireSupplyStationClient(private val client: OkHttpClient, metadataClient:
             item =
                 when (original.mode) {
                     "UGC" -> {
-                        require(endpoints.isNotEmpty()) {
-                            "Supply station returned no CDN endpoints"
-                        }
-                        require(original.requestCode?.toULongOrNull() != null) {
-                            "Invalid manifest request code"
-                        }
-                        require(depotKey(original).size == 32) { "Invalid depot key" }
                         ResolvedWorkshopItem.UgcManifestItem(
-                            requireNotNull(original.manifestId?.toULongOrNull()) {
-                                "Invalid manifest ID"
-                            },
-                            requireNotNull(original.depotId) { "Missing depot ID" },
+                            original.manifestId!!.toULong(),
+                            original.depotId!!,
                             original.title,
                             metadata,
                             resolution,
                         )
                     }
                     "DIRECT" -> {
-                        val url = requireNotNull(original.directUrl).toHttpUrl()
-                        require(url.isHttps && url.username.isEmpty() && url.password.isEmpty()) {
-                            "Unsafe direct download URL"
-                        }
                         ResolvedWorkshopItem.DirectUrlItem(
                             original.fileName,
-                            url.toString(),
+                            initial.directUrl.toString(),
                             original.fileSizeBytes,
                             original.title,
                             metadata,
@@ -159,134 +211,125 @@ class SpireSupplyStationClient(private val client: OkHttpClient, metadataClient:
             log: suspend (String) -> Unit,
         ) {
             val ugc = item as ResolvedWorkshopItem.UgcManifestItem
-            val servers = endpoints.values.map { toServer(it.origin) }
+            val active = current
             downloader.downloadAuthorized(
                 request = request,
                 item = ugc,
-                servers = servers,
-                depotKey = depotKey(original),
-                manifestRequestCode = original.requestCode!!.toULong(),
-                serverRanker = transport::rankServers,
+                servers = active.servers,
+                depotKey = active.depotKey,
+                manifestRequestCode = active.descriptor.requestCode!!.toULong(),
+                serverRanker = { transport.rankServers(current.servers) },
                 fetchBytes = ::fetchBytes,
                 emit = emit,
                 log = log,
             )
         }
 
-        private suspend fun refreshDescriptor(observed: Descriptor): Descriptor =
-            refreshLock.withLock {
-                if (current !== observed) return@withLock current
-                val replacement = loadDescriptor(request, refresh = true, versionId = original.versionId)
-                require(
-                    replacement.mode == original.mode &&
-                        replacement.manifestId == original.manifestId &&
-                        replacement.depotId == original.depotId &&
-                        replacement.contentVersion == original.contentVersion &&
-                        replacement.versionId == original.versionId &&
-                        replacement.depotKeyBase64 == original.depotKeyBase64
-                ) {
-                    "Supply station content changed during download; start a new download"
-                }
-                require(Instant.parse(replacement.expiresAt).isAfter(Instant.now())) {
-                    "Supply station authorization has expired"
-                }
-                current = replacement
-                current
-            }
-
-        private suspend fun fetchBytes(
-            server: CdnServer,
-            path: String,
-            expectedLength: Long?,
-        ): ByteArray {
-            var descriptor = refreshLock.withLock { current }
-            if (!Instant.parse(descriptor.expiresAt).isAfter(Instant.now()))
-                descriptor = refreshDescriptor(descriptor)
-            val manifest = path.startsWith("depot/${original.depotId}/manifest/")
-            repeat(2) { attempt ->
-                val actualPath =
-                    if (manifest) {
-                        "depot/${descriptor.depotId}/manifest/${descriptor.manifestId}/5/${descriptor.requestCode}"
-                    } else path
-                val endpoint =
-                    descriptor.endpoints.firstOrNull {
-                        checkedOrigin(it.origin).host == server.host
-                    } ?: throw IOException("CDN endpoint no longer authorized by supply station")
-                try {
-                    return transport.requestBytes(
-                        server,
-                        actualPath,
-                        tokens.cached(server.host) ?: endpoint.query,
-                        null,
-                        expectedLength = expectedLength,
-                        resolveAuthToken = { host -> resolveToken(host, null) },
-                        resolveRejectedAuthToken = { host, rejected ->
-                            resolveToken(host, rejected)
-                        },
-                    )
-                } catch (error: Exception) {
-                    if (error is CancellationException || error is InterruptedException) throw error
-                    if (!manifest || attempt != 0 || !error.isAuthorizationFailure()) throw error
-                    descriptor = refreshDescriptor(descriptor)
-                }
-            }
-            throw IOException("Supply station manifest authorization failed")
+        private suspend fun activeAuthorization(): Authorization = refreshLock.withLock {
+            refreshFailure?.let { throw it }
+            current
         }
 
-        private suspend fun resolveToken(host: String, rejected: String?): String =
-            tokens.resolve(host, rejected) {
-                val endpoint =
-                    requireNotNull(endpoints[host]) { "Unrecognized supply station CDN host" }
-                val url =
-                    browserApiUrl("cdn/token", request, original.versionId)
-                        .addQueryParameter("host", host)
-                        .apply { if (rejected != null) addQueryParameter("refresh", "true") }
-                        .build()
-                val response = json.decodeFromString<Token>(getJson(url))
-                require(checkedOrigin(response.origin) == checkedOrigin(endpoint.origin)) {
-                    "CDN token origin mismatch"
+        // One rejection-driven refresh per download, shared by all candidates and workers.
+        // A genuine expiry during a long transfer can still renew the authorization.
+        private suspend fun refreshDescriptor(observed: Authorization, denial: WorkshopDownloadException? = null): Nothing =
+            refreshLock.withLock {
+                refreshFailure?.let { throw it }
+                if (current !== observed) throw StationEndpointsChanged()
+                if (denial != null && refreshed) throw denial
+                current = try {
+                    loadDescriptor(request, observed)
+                } catch (failure: StationRequestFailure) {
+                    refreshFailure = failure
+                    throw failure
                 }
-                val query = response.query.trim().removePrefix("?")
-                require(query.isNotEmpty() && '\r' !in query && '\n' !in query) {
-                    "Invalid CDN token"
-                }
-                val expiration =
-                    checkedOrigin(response.origin)
-                        .newBuilder()
-                        .encodedQuery(query)
-                        .build()
-                        .queryParameter("expiration_time")
-                        ?.toLongOrNull()
-                        ?.let(Instant::ofEpochSecond) ?: Instant.now().plusSeconds(300)
-                CdnAuthToken(query, expiration)
+                refreshed = true
+                throw StationEndpointsChanged()
             }
+
+        private suspend fun fetchBytes(server: CdnServer, path: String, expectedLength: Long?): ByteArray {
+            val active = activeAuthorization()
+            val endpoint = active.endpoints[server.host]
+            if (endpoint == null || endpoint.server !== server) throw StationEndpointsChanged()
+            if (!active.expiresAt.isAfter(Instant.now())) refreshDescriptor(active)
+            val descriptor = active.descriptor
+            val actualPath = if (path.startsWith("depot/${descriptor.depotId}/manifest/")) {
+                "depot/${descriptor.depotId}/manifest/${descriptor.manifestId}/5/${descriptor.requestCode}"
+            } else path
+            try {
+                return transport.requestBytes(
+                    server = server,
+                    path = actualPath,
+                    query = active.tokens.cached(server.host) ?: endpoint.query,
+                    proxyServer = null,
+                    expectedLength = expectedLength,
+                    resolveRejectedAuthToken = { host, rejected -> resolveToken(active, host, rejected) },
+                )
+            } catch (error: WorkshopDownloadException) {
+                if (current !== active) throw StationEndpointsChanged()
+                val status = when (val cause = error.cause) {
+                    is CdnHttpFailure -> cause.status
+                    is StationRequestFailure -> cause.status.takeIf { cause.stage == Stage.Token }
+                    else -> null
+                }
+                if (status != 401 && status != 403) throw error
+                refreshDescriptor(active, error)
+            }
+        }
+
+        private suspend fun resolveToken(active: Authorization, host: String, rejected: String?): String {
+            val token = active.tokens.resolve(host, rejected) {
+                if (activeAuthorization() !== active) throw StationEndpointsChanged()
+                val url = browserApiUrl("cdn/token", request, active.descriptor.versionId)
+                    .addQueryParameter("host", host)
+                    .apply { if (rejected != null) addQueryParameter("refresh", "true") }
+                    .build()
+                requestJson(Stage.Token, url) { body ->
+                    val response = json.decodeFromString<Token>(body)
+                    val origin = checkedOrigin(response.origin)
+                    if (origin.host != host) throw StationRequestFailure(Stage.Token, Reason.ORIGIN)
+                    val query = requireNotNull(checkedQuery(response.query))
+                    val expiration = origin.newBuilder().encodedQuery(query).build()
+                        .queryParameter("expiration_time")?.toLong()?.let(Instant::ofEpochSecond)
+                        ?: Instant.now().plusSeconds(300)
+                    if (!expiration.isAfter(Instant.now())) throw StationRequestFailure(Stage.Token, Reason.EXPIRED)
+                    CdnAuthToken(query, expiration)
+                }
+            }
+            if (activeAuthorization() !== active) throw StationEndpointsChanged()
+            return token
+        }
     }
 
-    private suspend fun loadDescriptor(
-        request: WorkshopDownloadRequest,
-        refresh: Boolean,
-        versionId: String? = null,
-    ): Descriptor {
-        val url =
-            browserApiUrl("descriptor", request, versionId)
-                .apply { if (refresh) addQueryParameter("refresh", "true") }
-                .build()
-        val descriptor = json.decodeFromString<Descriptor>(getJson(url))
-        require(
-            descriptor.appId == request.appId &&
-                descriptor.publishedFileId.toULongOrNull() == request.publishedFileId
-        ) {
-            "Supply station returned a different Workshop item"
+    private suspend fun loadDescriptor(request: WorkshopDownloadRequest, previous: Authorization? = null): Authorization {
+        val original = previous?.descriptor
+        val url = browserApiUrl("descriptor", request, original?.versionId)
+            .apply { if (previous != null) addQueryParameter("refresh", "true") }
+            .build()
+        return requestJson(Stage.Descriptor, url) { body ->
+            val descriptor = json.decodeFromString<Descriptor>(body)
+            if (descriptor.appId != request.appId || descriptor.publishedFileId.toULongOrNull() != request.publishedFileId) {
+                throw StationRequestFailure(Stage.Descriptor, Reason.ITEM)
+            }
+            if (descriptor.gameBranch != request.gameBranch()) {
+                throw StationRequestFailure(Stage.Descriptor, Reason.BRANCH)
+            }
+            val selectedManifest = request.selectedVariant?.takeIf { it.source == SOURCE }?.manifestId
+            if (selectedManifest != null && descriptor.manifestId?.toULongOrNull() != selectedManifest) {
+                throw StationRequestFailure(Stage.Descriptor, Reason.CONTENT)
+            }
+            if (original != null && (descriptor.mode != original.mode ||
+                    descriptor.manifestId != original.manifestId || descriptor.depotId != original.depotId ||
+                    descriptor.contentVersion != original.contentVersion || descriptor.versionId != original.versionId ||
+                    descriptor.depotKeyBase64 != original.depotKeyBase64)) {
+                throw StationRequestFailure(Stage.Descriptor, Reason.CONTENT)
+            }
+            val active = Authorization(descriptor)
+            if (previous != null && !active.expiresAt.isAfter(Instant.now())) {
+                throw StationRequestFailure(Stage.Descriptor, Reason.EXPIRED)
+            }
+            active
         }
-        require(descriptor.gameBranch == request.gameBranch()) {
-            "Supply station did not return content for the requested branch"
-        }
-        val selectedManifest = request.selectedVariant?.takeIf { it.source == SOURCE }?.manifestId
-        require(selectedManifest == null || descriptor.manifestId?.toULongOrNull() == selectedManifest) {
-            "Supply station version changed; select a branch again"
-        }
-        descriptor.endpoints.forEach { checkedOrigin(it.origin) }
-        return descriptor
     }
 
     private fun WorkshopDownloadRequest.gameBranch(): String? = branch.takeUnless { it == LEGACY_DEFAULT_BRANCH }
@@ -305,19 +348,33 @@ class SpireSupplyStationClient(private val client: OkHttpClient, metadataClient:
             .addQueryParameter("appId", appId.toString())
             .addQueryParameter("publishedFileId", publishedFileId.toString())
 
-    private suspend fun getJson(url: HttpUrl): String =
+    private suspend inline fun <T> requestJson(stage: Stage, url: HttpUrl, decode: (String) -> T): T = try {
+        decode(getJson(stage, url))
+    } catch (failure: StationRequestFailure) {
+        throw failure
+    } catch (error: IOException) {
+        val reason = when (error) {
+            is InterruptedIOException -> Reason.TIMEOUT
+            is UnknownHostException -> Reason.DNS
+            is SSLException -> Reason.TLS
+            else -> Reason.NETWORK
+        }
+        throw StationRequestFailure(stage, reason)
+    } catch (_: IllegalArgumentException) {
+        // Includes JSON decoding, malformed URLs, numbers and Base64.
+        throw StationRequestFailure(stage)
+    } catch (_: DateTimeException) {
+        throw StationRequestFailure(stage)
+    }
+
+    private suspend fun getJson(stage: Stage, url: HttpUrl): String =
         suspendCancellableCoroutine { continuation ->
             val call = apiClient.newCall(Request.Builder().url(url).build())
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(
                 object : Callback {
                     override fun onFailure(call: Call, e: IOException) {
-                        if (!continuation.isCancelled)
-                            continuation.resumeWithException(
-                                IOException(
-                                    "Supply station request failed (${e.javaClass.simpleName})"
-                                )
-                            )
+                        if (!continuation.isCancelled) continuation.resumeWithException(e)
                     }
 
                     override fun onResponse(call: Call, response: Response) {
@@ -325,12 +382,10 @@ class SpireSupplyStationClient(private val client: OkHttpClient, metadataClient:
                             val text =
                                 response.use {
                                     if (!it.isSuccessful)
-                                        throw IOException("Supply station HTTP ${it.code}")
-                                    val source =
-                                        requireNotNull(it.body) { "Empty supply station response" }
-                                            .source()
-                                    require(!source.request(MAX_JSON_BYTES + 1)) {
-                                        "Supply station response is too large"
+                                        throw StationRequestFailure(stage, status = it.code)
+                                    val source = requireNotNull(it.body).source()
+                                    if (source.request(MAX_JSON_BYTES + 1)) {
+                                        throw StationRequestFailure(stage, Reason.TOO_LARGE)
                                     }
                                     source.readUtf8()
                                 }
@@ -342,6 +397,13 @@ class SpireSupplyStationClient(private val client: OkHttpClient, metadataClient:
                 }
             )
         }
+
+    private fun checkedQuery(value: String): String? {
+        require('\r' !in value && '\n' !in value)
+        val query = value.trim().removePrefix("?").trim()
+        require(!query.startsWith('?'))
+        return query.takeIf(String::isNotEmpty)
+    }
 
     private fun checkedOrigin(value: String): HttpUrl =
         value.toHttpUrl().let { origin ->
@@ -359,8 +421,7 @@ class SpireSupplyStationClient(private val client: OkHttpClient, metadataClient:
             if (origin.isHttps) origin else origin.newBuilder().scheme("https").port(443).build()
         }
 
-    private fun toServer(origin: String): CdnServer {
-        val url = checkedOrigin(origin)
+    private fun toServer(host: String): CdnServer {
         return CdnServer(
             "CDN",
             0,
@@ -369,8 +430,8 @@ class SpireSupplyStationClient(private val client: OkHttpClient, metadataClient:
             0f,
             1,
             false,
-            url.host,
-            url.host,
+            host,
+            host,
             false,
             null,
             "mandatory",
@@ -378,16 +439,6 @@ class SpireSupplyStationClient(private val client: OkHttpClient, metadataClient:
             0u,
         )
     }
-
-    private fun depotKey(descriptor: Descriptor): ByteArray =
-        Base64.getDecoder()
-            .decode(requireNotNull(descriptor.depotKeyBase64) { "Missing depot key" })
-
-    private fun Throwable.isAuthorizationFailure(): Boolean =
-        generateSequence(this) { it.cause }
-            .any { error ->
-                error.message?.let { it.contains(": 401") || it.contains(": 403") } == true
-            }
 
     @Serializable
     private data class BranchVersions(val enabled: Boolean, val choices: List<BranchChoice> = emptyList())

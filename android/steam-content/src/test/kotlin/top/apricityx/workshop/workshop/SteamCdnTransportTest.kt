@@ -186,6 +186,47 @@ class SteamCdnTransportTest {
     }
 
     @Test
+    fun ordinarySteam401DoesNotTriggerATokenRefresh() = runBlocking {
+        val client = OkHttpClient.Builder().addInterceptor { response(it, 401, "denied") }.build()
+        var refreshes = 0
+        val failure = assertFailsWith<WorkshopDownloadException> {
+            SteamCdnTransport(client).requestBytes(
+                server("ordinary.example", "CDN"), "manifest", null, null,
+                resolveRejectedAuthToken = { _, _ -> refreshes++; "token=not-authorized" },
+            )
+        }
+        assertEquals(401, (failure.cause as CdnHttpFailure).status)
+        assertEquals(0, refreshes)
+    }
+
+    @Test
+    fun stationRedirectsStayOnTheAuthorizedTlsOrigin() = runBlocking {
+        val requests = mutableListOf<String>()
+        var target = "/regional?token=bound"
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val url = chain.request().url
+            requests += url.toString()
+            if (url.encodedPath == "/manifest") {
+                response(chain, 302, "").newBuilder().header("Location", target).build()
+            } else response(chain, 200, "data")
+        }.build()
+        val transport = SteamCdnTransport(client, supplyStation = true)
+        val server = server("bound.example", "CDN")
+        val bytes = transport.requestBytes(server, "manifest", "token=bound", null)
+        assertContentEquals("data".encodeToByteArray(), bytes)
+        assertEquals("https://bound.example/regional?token=bound", requests.last())
+        for (authority in listOf("https://other.example", "http://bound.example", "https://bound.example:8443", "https://user@bound.example")) {
+            requests.clear()
+            target = "$authority/regional?token=bound"
+            val failure = assertFailsWith<WorkshopDownloadException> {
+                transport.requestBytes(server, "manifest", "token=bound", null)
+            }
+            assertEquals(302, (failure.cause as CdnHttpFailure).status)
+            assertEquals(listOf("https://bound.example/manifest?token=bound"), requests)
+        }
+    }
+
+    @Test
     fun bypassProxyTypeUsesOnlyOriginRoutes() {
         val transport = SteamCdnTransport(OkHttpClient())
         val origin = server(

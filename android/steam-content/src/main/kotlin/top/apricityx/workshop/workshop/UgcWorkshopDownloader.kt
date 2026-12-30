@@ -174,6 +174,36 @@ class UgcWorkshopDownloader(
         assembleFiles(preparedManifest, request.outputDir, stageDir, totalBytes, chunks.size, totalFiles, emit, log)
     }
 
+    // A station refresh can replace every CDN origin, including the one we were trying.
+    // Re-rank once per pass, keeping decoding/verification inside the per-server attempt.
+    private inline fun tryServers(
+        servers: List<CdnServer>,
+        rank: (List<CdnServer>) -> List<CdnServer>,
+        failure: (CdnServer, Throwable) -> Unit,
+        attempt: (CdnServer) -> Nothing,
+    ): Throwable? {
+        var lastError: Throwable? = null
+        var refreshed = false
+        retry@ while (true) {
+            for (server in rank(servers)) {
+                try {
+                    attempt(server) // Returns from the caller on success.
+                } catch (error: Throwable) {
+                    error.throwIfCancellation()
+                    // A failed descriptor renewal invalidates the entire set, not one origin.
+                    if (error is StationRequestFailure && error.stage == StationRequestFailure.Stage.Descriptor) throw error
+                    if (!refreshed && error is StationEndpointsChanged) {
+                        refreshed = true
+                        continue@retry
+                    }
+                    lastError = error
+                    failure(server, error)
+                }
+            }
+            return lastError
+        }
+    }
+
     private suspend fun downloadManifest(
         item: ResolvedWorkshopItem.UgcManifestItem,
         contentServers: List<CdnServer>,
@@ -182,23 +212,16 @@ class UgcWorkshopDownloader(
         fetchBytes: suspend (CdnServer, String, Long?) -> ByteArray,
         log: suspend (String) -> Unit,
     ): DepotManifest {
-        var lastError: Throwable? = null
-        for (server in serverRanker(contentServers)) {
-            try {
-                log("Trying manifest download from ${server.host}")
-                val path = buildString {
-                    append("depot/${item.depotId}/manifest/${item.manifestId}/5")
-                    if (manifestRequestCode > 0uL) {
-                        append("/$manifestRequestCode")
-                    }
-                }
-                val bytes = fetchBytes(server, path, null)
-                return DepotManifestParser.parse(unzipSingleEntry(bytes))
-            } catch (error: Throwable) {
-                error.throwIfCancellation()
-                lastError = error
-                log("Manifest download failed from ${server.host}: ${error.message}")
-            }
+        val path = buildString {
+            append("depot/${item.depotId}/manifest/${item.manifestId}/5")
+            if (manifestRequestCode > 0uL) append("/$manifestRequestCode")
+        }
+        val lastError = tryServers(contentServers, serverRanker, failure = { server, error ->
+            log("Manifest download failed from ${server.host}: ${error.transferFailureDetail()}")
+        }) { server ->
+            log("Trying manifest download from ${server.host}")
+            val bytes = fetchBytes(server, path, null)
+            return DepotManifestParser.parse(unzipSingleEntry(bytes))
         }
         throw WorkshopDownloadException("Unable to download UGC manifest", lastError)
     }
@@ -315,17 +338,14 @@ class UgcWorkshopDownloader(
     ): ByteArray {
         var lastError: Throwable? = null
 
+        val path = "depot/$depotId/chunk/${chunk.idHex}"
+        val length = chunk.compressedLength.toLong().takeIf { it > 0L }
         for (attempt in 1..MAX_CHUNK_DOWNLOAD_ATTEMPTS) {
-            for (server in serverRanker(contentServers)) {
-                try {
-                    val path = "depot/$depotId/chunk/${chunk.idHex}"
-                    val raw = fetchBytes(server, path, chunk.compressedLength.toLong().takeIf { it > 0L })
-                    return ChunkProcessor.process(raw, chunk, depotKey)
-                } catch (error: Throwable) {
-                    error.throwIfCancellation()
-                    lastError = error
-                    log("Chunk ${chunk.idHex} failed from ${server.host}: ${error.message}")
-                }
+            lastError = tryServers(contentServers, serverRanker, failure = { server, error ->
+                log("Chunk ${chunk.idHex} failed from ${server.host}: ${error.transferFailureDetail()}")
+            }) { server ->
+                val raw = fetchBytes(server, path, length)
+                return ChunkProcessor.process(raw, chunk, depotKey)
             }
 
             if (attempt < MAX_CHUNK_DOWNLOAD_ATTEMPTS) {
