@@ -385,6 +385,10 @@ on a 2400×1080 attachment). Android Surface size and the high-refresh request a
 left untouched; aspect-ratio, UI-scale, global-scale, and font-scale settings
 continue to apply independently.
 
+In landscape, the updated full compatibility pack fills gaps around original
+Ancient event backgrounds when **Game Scale** is below 100%. Dialogue and
+buttons stay at the chosen scale.
+
 Extra Settings → Graphics → Graphics parameters → Rotation mode also offers
 **Portrait (requires portrait UI MOD)**. It is opt-in; the default remains
 **Follow system**, limited to landscape. Install and enable a compatible portrait

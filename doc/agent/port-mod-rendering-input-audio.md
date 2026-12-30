@@ -34,6 +34,7 @@
 - **快速重开（`QuickRestartPatches`）**：等待当前 run save，淡出后调原版恢复入口（`SetUpSavedSinglePlayer()` / v0.107.0+ `SetUpSavedSingleplayer()`，返回 `Task` 时 await）完整初始化 `NetService`/`MapSelectionSynchronizer` 等再 `NGame.LoadRun()`；淡出后失败尝试 `FadeIn()` 防黑屏。
 - **商店布局与确认（`MerchantLayoutPatches` / `MerchantSelectionConfirmationPatches`）**：打开动画按商品面板 `AnchorTop` 与商店当前 Control 高度插值锚点偏移，**禁止**用根窗口 `ContentScaleSize.Y` 或恢复固定绝对 Y；v0.113+ 沿用可取消 tween 等待，确认按钮仅在商店打开可操作且在树中时提交，同商店 `OnSelected()` Task 完成前阻断再提交（关重开或输入模式切换不解除）。回归：`MobileHotPath.Tests -- --merchant-only`（`MerchantV113=true` 与旧版形状）。
 - **低游戏缩放修正（`BackdropLayoutPatches` / `CardViewLayoutPatches`）**：横屏 `global_scale < 1` 时主菜单/选角/先古按原版窗口回调后的逻辑可见区域等比覆盖，只变换背景层（切角色沿用同动画父层，不改根窗口/对话选项/全局触控）；牌组/选牌/图鉴返回按钮沿用父容器底边，单卡详情缓存及动画以当前中心定位，不移动已锚定的“查看升级”。回归：`FramePreparation.Tests`。
+  - 先古背景在 `NAncientEventLayout.InitializeVisuals` 挂载后和首次绘制前补查，不能仅依赖 `NAncientBgContainer.OnWindowChange` 首次命中。已覆盖不得二次放大，不接管未知场景，不逐帧纠偏。`FramePreparation.Tests -- --scale-only` 用真实 GLES 覆盖 16:10 Auto、80% 首进、重复挂载和恢复正常缩放。
 
 ## 3. 预加载、热身、VFX 池与资源生命周期
 
