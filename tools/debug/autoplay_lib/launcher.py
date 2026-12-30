@@ -209,8 +209,8 @@ class Launcher:
         raise TimeoutError(f'Timed out waiting for launcher {command}')
 
     def configure(self, args, directory: Path) -> str:
-        # This first request must contain NO settings: runScenario configures
-        # before it selects a profile. Never patch the user's previous profile.
+        # Validate the isolated paths before sending overrides. Older APKs
+        # also applied settings before selecting a profile in the same request.
         base = self.command('run', '-select', profile_id=self.profile)['status']
         version = base['selected_payload']['version']
         if 'selected_compat_matches' not in base:

@@ -146,8 +146,9 @@ adb shell dumpsys display > .agent/debug/runs/issue31-current-dumpsys-display.tx
 - `--payload <zip>`：推送并导入 PC payload zip。
 - `--compat <zip>`：推送并导入兼容包 zip。
 - `--mod <zip-or-file>`：推送并导入 MOD，可重复。
-- `--profile <id>` / `--payload-id <id>`：选择特定启动配置或 payload。
-- `--save-mode global|isolated`、`--mods-mode global|isolated`：调整当前 profile。
+- `--profile <id>` / `--payload-id <id>`：二选一。新版 APK 的 `configure`、`prepare`、`launch`、`run` 和 `open-settings` 先选档，再按指定的存档和 MOD 模式写入。找不到目标时失败，不回退到原配置。普通调试命令会保留选档；旧 APK 请先单独执行 `run --profile <id>`，核对 `details.status.selected_profile_id`，再发设置命令。
+- `--save-mode global|isolated`、`--mods-mode global|isolated`：调整所选配置。使用 `global` 仍会影响共用该目录的其他配置。`--clear mods` 清理目标 MOD 目录，而 `--clear payloads` 会删除全部配置，不可与 `--profile` 混用。
+- `--settings-json '{"fps_limit":60,"vsync":"off"}'`：只在本机 Shell 引用一次，整个对象作为一个参数传入。不要在 JSON 外再嵌入给手机 Shell 的引号。空格、中文和引号按原值传递。
 - `--mods-only`、`--mods-enable`、`--mods-disable`：精确控制 MOD 启用状态。
 - `--preload default|off|aggressive|tree_warmup|vfx_full_tree|animation_full|runtime_only|startup_only`：快速切换预加载组合；`aggressive` / `tree_warmup` 会打开保护 warm cache、实战资源补全包、VFX retain cache、漏载学习、实际播放 VFX 预热、当前房间安全战斗动画预热、战斗命中特效/受击音效预热，适合“尽量全热完”的高内存测试。`vfx_full_tree` 会把 VFX 播放范围切到 `all`，逐个尝试让 `res://scenes/vfx/**/*.tscn` 全部临时进树跑帧，单项失败会记录并跳过；`animation_full` 在此基础上进一步对当前战斗房间先走原版 `SetAnimationTrigger()` 路径，再做所有 Spine clip 短帧采样，并跳过死亡、复活、逃跑、睡眠/醒来等危险 trigger。日志中的 `resource_only` / `tree_warmed` / `tree_ineligible` / `tree_failed` 可区分这些路径；战斗房间日志中的 `hit_effects` / `hit_audio` 可确认伤害数字、命中火花和 FMOD 受击事件是否已预热。VFX warmup 完成日志还会输出 `<files>/shader_cache` 前后文件数和字节数；miss 学习文件写入 `<files>/launcher/preload-learned-assets.json`。需要逐资源 miss 分类、phase enter/leave 或逐动画明细时，可额外用 `--settings-json '{"preload_debug_enabled":true}'` 打开隐藏诊断。
 - `--renderer opengl_es3|vulkan`、`--log-level info|debug|very_debug|off`、`--performance-overlay true|false`：调整运行诊断开关。

@@ -231,46 +231,10 @@ final class DebugAutomationRunner {
 		if ("create_autoplay_profile".equals(normalized)) {
 			return createAutoplayProfile();
 		}
-		if ("configure".equals(normalized)) {
-			configureFromExtras();
-			return buildStatus();
-		}
-		if ("clear".equals(normalized)) {
-			JSONObject details = new JSONObject();
-			clearRequestedState(details);
-			details.put("status", buildStatus());
-			return details;
-		}
-		if ("prepare".equals(normalized)) {
-			configureFromExtras();
-			JSONObject details = new JSONObject();
-			clearRequestedState(details);
-			prepareLaunch(details);
-			details.put("status", buildStatus());
-			return details;
-		}
-		if ("launch".equals(normalized)) {
-			configureFromExtras();
-			JSONObject details = new JSONObject();
-			clearRequestedState(details);
-			if (booleanExtra("prepare", true)) {
-				prepareLaunch(details);
-			}
-			startGameActivity(details, booleanExtra("prepare", true));
-			details.put("status", buildStatus());
-			return details;
-		}
-		if ("open_settings".equals(normalized) || "settings".equals(normalized)) {
-			configureFromExtras();
-			JSONObject details = new JSONObject();
-			startSettingsActivity(details);
-			details.put("status", buildStatus());
-			return details;
-		}
 		if ("workshop_diagnostics".equals(normalized) || "workshop".equals(normalized)) {
 			return runWorkshopDiagnostics();
 		}
-		return runScenario();
+		return runScenario(normalized);
 	}
 
 	// No selection change and no copying saves, MOD lists, private IDs or pending actions.
@@ -310,49 +274,80 @@ final class DebugAutomationRunner {
 		return details;
 	}
 
-	private JSONObject runScenario() throws Exception {
+	private JSONObject runScenario(String command) throws Exception {
+		boolean run = "run".equals(command);
+		boolean configure = "configure".equals(command);
+		boolean openSettings = "open_settings".equals(command) || "settings".equals(command);
+		boolean launch = "launch".equals(command) || (run && booleanExtra("launch", false));
+		boolean prepare = "prepare".equals(command) || ((run || launch) && booleanExtra("prepare", launch));
+		Set<String> clearItems = requestedClearItems();
+		validateProfileRequest(clearItems);
+		if ((configure || openSettings) && !clearItems.isEmpty()) {
+			throw new IOException("Use run, prepare or launch to clear state");
+		}
+		String settingsJson = normalizedExtra("settings_json", "");
+		JSONObject patch = settingsJson.isEmpty() ? null : new JSONObject(settingsJson);
 		JSONObject details = new JSONObject();
-		configureFromExtras();
-		clearRequestedState(details);
-		importPayloadIfRequested(details);
+		// A payload reset invalidates every profile. Other clears (especially MODs)
+		// must run only after resolving the destination and its storage modes.
+		if (clearItems.contains("payloads")) {
+			clearPayloads();
+		}
+		boolean clearOnly = "clear".equals(command);
+		if (!clearOnly) importPayloadIfRequested(details);
 		selectAndUpdateProfile(details);
-		importCompatIfRequested(details);
-		selectCompatIfRequested(details);
-		importModsIfRequested(details);
-		applyModSelectionIfRequested(details);
-		if (booleanExtra("prepare", booleanExtra("launch", false))) {
-			prepareLaunch(details);
+		clearRequestedState(details, clearItems);
+		if (!clearOnly) {
+			configureFromExtras(patch);
+			importCompatIfRequested(details);
+			selectCompatIfRequested(details);
+			importModsIfRequested(details);
+			applyModSelectionIfRequested(details);
 		}
-		if (booleanExtra("open_settings", false)) {
-			startSettingsActivity(details);
-		}
-		if (booleanExtra("launch", false)) {
-			startGameActivity(details, booleanExtra("prepare", true));
-		}
+		if (configure) return buildStatus();
+		if (prepare) prepareLaunch(details);
+		if (openSettings || (run && booleanExtra("open_settings", false))) startSettingsActivity(details);
+		if (launch) startGameActivity(details, prepare);
 		details.put("status", buildStatus());
 		return details;
 	}
 
-	private void configureFromExtras() throws Exception {
-		ExtraSettingsRepository repository = new ExtraSettingsRepository(context);
-		LaunchProfileManager profiles = new LaunchProfileManager(context);
-		profiles.bootstrapIfNeeded();
-		// A run applies settings before profile selection. Never let an unattended
-		// request change the previously selected save, even if selection raced.
-		if (hasExtra("require_isolated_profile")) {
-			LaunchProfileManager.LaunchProfile profile = profiles.getSelectedProfile();
-			if (profile == null || !profile.id.equals(extra(intent, "require_isolated_profile"))
-					|| !LaunchProfileManager.SAVE_MODE_ISOLATED.equals(profile.saveMode)
-					|| !LaunchProfileManager.MODS_MODE_ISOLATED.equals(profile.modsMode)
-					|| hasExtra("profile_id") || hasExtra("payload_id") || hasExtra("payload_path")
-					|| hasExtra("save_mode") || hasExtra("mods_mode") || hasExtra("clear")) {
-				throw new IOException("Select the isolated test profile before configuring or launching it");
-			}
-			if (ExtraSettingsPreferences.getBionicSteamId(context, profile.id) != null
-					|| SteamSettings.shouldPullBeforeLaunch(context) || WebDavSettings.shouldPullBeforeLaunch(context)) {
-				throw new IOException("Disable Steam multiplayer and automatic cloud synchronization before autoplay");
-			}
+	private void validateProfileRequest(Set<String> clearItems) throws IOException {
+		if (hasExtra("profile_id") && (normalizedExtra("profile_id", "").isEmpty()
+				|| hasExtra("payload_id") || clearItems.contains("payloads"))) {
+			throw new IOException("Specify one existing profile without a payload selector or payload reset");
 		}
+		if (hasExtra("payload_id") && normalizedExtra("payload_id", "").isEmpty()) {
+			throw new IOException("Missing payload ID");
+		}
+		validateStorageMode("save_mode");
+		validateStorageMode("mods_mode");
+		// Unattended requests assert the existing selection; never switch to satisfy the assertion.
+		if (!hasExtra("require_isolated_profile")) return;
+		LaunchProfileManager.LaunchProfile profile = new LaunchProfileManager(context).getSelectedProfile();
+		if (profile == null || !profile.id.equals(extra(intent, "require_isolated_profile"))
+				|| !LaunchProfileManager.SAVE_MODE_ISOLATED.equals(profile.saveMode)
+				|| !LaunchProfileManager.MODS_MODE_ISOLATED.equals(profile.modsMode)
+				|| hasExtra("profile_id") || hasExtra("payload_id") || hasExtra("payload_path")
+				|| hasExtra("save_mode") || hasExtra("mods_mode") || hasExtra("profile_name") || !clearItems.isEmpty()) {
+			throw new IOException("Select the isolated test profile before configuring or launching it");
+		}
+		if (ExtraSettingsPreferences.getBionicSteamId(context, profile.id) != null
+				|| SteamSettings.shouldPullBeforeLaunch(context) || WebDavSettings.shouldPullBeforeLaunch(context)) {
+			throw new IOException("Disable Steam multiplayer and automatic cloud synchronization before autoplay");
+		}
+	}
+
+	private void validateStorageMode(String key) throws IOException {
+		if (!hasExtra(key)) return;
+		String mode = normalizedExtra(key, "");
+		if (!"global".equalsIgnoreCase(mode) && !"isolated".equalsIgnoreCase(mode)) {
+			throw new IOException(key + " must be global or isolated");
+		}
+	}
+
+	private void configureFromExtras(JSONObject patch) throws Exception {
+		ExtraSettingsRepository repository = new ExtraSettingsRepository(context);
 		if (hasExtra("performance_recording")) {
 			String value = normalizedExtra("performance_recording", "");
 			if (!"true".equals(value) && !"false".equals(value)) {
@@ -429,9 +424,8 @@ final class DebugAutomationRunner {
 		if (!aspectRatio.isEmpty()) {
 			repository.applyAspectRatio(aspectRatio);
 		}
-		String settingsJson = extra(intent, "settings_json").trim();
-		if (!settingsJson.isEmpty()) {
-			mergeSettingsJson(repository, settingsJson);
+		if (patch != null) {
+			mergeSettingsJson(repository, patch);
 		}
 		if (hasExtra("install_bundled_compat")) {
 			int installed = new CompatPackManager(context).installBundledCompatPacks();
@@ -578,8 +572,7 @@ final class DebugAutomationRunner {
 		settings.put("preload_learned_assets_enabled", true);
 	}
 
-	private void mergeSettingsJson(ExtraSettingsRepository repository, String settingsJson) throws Exception {
-		JSONObject patch = new JSONObject(settingsJson);
+	private void mergeSettingsJson(ExtraSettingsRepository repository, JSONObject patch) throws Exception {
 		if (patch.has(ExtraSettingsRepository.LEGACY_KEY_PERFORMANCE_OVERLAY_ENABLED)) {
 			if (!patch.has(ExtraSettingsRepository.KEY_PERFORMANCE_OVERLAY_MODE)) {
 				patch.put(ExtraSettingsRepository.KEY_PERFORMANCE_OVERLAY_MODE, repository.getPerformanceOverlayMode(patch));
@@ -629,44 +622,51 @@ final class DebugAutomationRunner {
 
 	private void selectAndUpdateProfile(JSONObject details) throws Exception {
 		LaunchProfileManager manager = new LaunchProfileManager(context);
-		manager.bootstrapIfNeeded();
 		String profileId = normalizedExtra("profile_id", "");
+		String payloadId = normalizedExtra("payload_id", "");
+		LaunchProfileManager.LaunchProfile target;
 		if (!profileId.isEmpty()) {
-			manager.selectProfile(profileId);
-			putEvent("profile_selected", profileId);
-		} else {
-			String payloadId = normalizedExtra("payload_id", "");
-			if (!payloadId.isEmpty()) {
-				LaunchProfileManager.LaunchProfile profile = findProfileForPayload(manager, payloadId);
-				if (profile == null && booleanExtra("create_profile", true)) {
-					LaunchProfileManager.GamePayload payload = manager.readPayload(payloadId);
-					if (payload != null && payload.ready) {
-						profile = manager.createProfile(payload.id, normalizedExtra("profile_name", payload.label), valueOrDefault(normalizedExtra("save_mode", ""), LaunchProfileManager.SAVE_MODE_GLOBAL), valueOrDefault(normalizedExtra("mods_mode", ""), LaunchProfileManager.MODS_MODE_GLOBAL), true);
-					}
-				}
-				if (profile != null) {
-					manager.selectProfile(profile.id);
-					putEvent("profile_selected_for_payload", profile.id);
+			target = manager.readProfile(profileId);
+			if (target == null || !profileId.equals(target.id)) {
+				throw new IOException("Launch profile not found: " + profileId);
+			}
+		} else if (!payloadId.isEmpty()) {
+			target = findProfileForPayload(manager, payloadId);
+			if (target == null && booleanExtra("create_profile", true)) {
+				LaunchProfileManager.GamePayload payload = manager.readPayload(payloadId);
+				if (payload != null && payloadId.equals(payload.id) && payload.ready) {
+					target = manager.createProfile(payload.id, normalizedExtra("profile_name", payload.label),
+						normalizedExtra("save_mode", LaunchProfileManager.SAVE_MODE_GLOBAL),
+						normalizedExtra("mods_mode", LaunchProfileManager.MODS_MODE_GLOBAL), false);
 				}
 			}
+			if (target == null) throw new IOException("No launch profile for payload: " + payloadId);
+		} else {
+			target = manager.getSelectedProfile();
+			if (target == null) {
+				if (hasExtra("save_mode") || hasExtra("mods_mode") || hasExtra("profile_name")) {
+					throw new IOException("No launch profile to update");
+				}
+				return;
+			}
 		}
-		LaunchProfileManager.LaunchProfile selected = manager.getSelectedProfile();
-		if (selected != null && (hasExtra("save_mode") || hasExtra("mods_mode") || hasExtra("profile_name"))) {
-			String displayName = valueOrDefault(normalizedExtra("profile_name", ""), selected.displayName);
-			String saveMode = valueOrDefault(normalizedExtra("save_mode", ""), selected.saveMode);
-			String modsMode = valueOrDefault(normalizedExtra("mods_mode", ""), selected.modsMode);
-			manager.updateProfile(selected.id, selected.payloadId, displayName, saveMode, modsMode, selected.compatPackId, selected.compatTargetId, null);
-			putEvent("profile_updated", selected.id);
+		// Publishing the selection reads the compatibility toggle, which can create
+		// or migrate settings.save. Resolve storage before that first read.
+		String displayName = normalizedExtra("profile_name", target.displayName);
+		String saveMode = normalizedExtra("save_mode", target.saveMode);
+		String modsMode = normalizedExtra("mods_mode", target.modsMode);
+		if (!displayName.equals(target.displayName) || !saveMode.equalsIgnoreCase(target.saveMode)
+				|| !modsMode.equalsIgnoreCase(target.modsMode)) {
+			target = manager.updateProfile(target.id, target.payloadId, displayName, saveMode, modsMode,
+				target.compatPackId, target.compatTargetId, null);
+			putEvent("profile_updated", target.id);
 		}
-		LaunchProfileManager.LaunchProfile updated = manager.getSelectedProfile();
-		if (updated != null) {
-			JSONObject profile = new JSONObject();
-			profile.put("id", updated.id);
-			profile.put("payload_id", updated.payloadId);
-			profile.put("save_mode", updated.saveMode);
-			profile.put("mods_mode", updated.modsMode);
-			details.put("selected_profile", profile);
+		if (!profileId.isEmpty() || !payloadId.isEmpty()) {
+			manager.selectProfile(target.id);
+			putEvent(profileId.isEmpty() ? "profile_selected_for_payload" : "profile_selected", target.id);
 		}
+		details.put("selected_profile", new JSONObject().put("id", target.id).put("payload_id", target.payloadId)
+			.put("save_mode", target.saveMode).put("mods_mode", target.modsMode));
 	}
 
 	private LaunchProfileManager.LaunchProfile findProfileForPayload(LaunchProfileManager manager, String payloadId) {
@@ -832,8 +832,7 @@ final class DebugAutomationRunner {
 		return candidates.contains(entry.modId) || candidates.contains(entry.pckName) || candidates.contains(entry.displayName);
 	}
 
-	private void clearRequestedState(JSONObject details) throws Exception {
-		JSONArray cleared = new JSONArray();
+	private Set<String> requestedClearItems() {
 		Set<String> clearItems = new LinkedHashSet<>(splitList(normalizedExtra("clear", "")));
 		addBooleanClear(clearItems, "texture", "clear_texture_cache");
 		addBooleanClear(clearItems, "publish", "clear_publish");
@@ -842,6 +841,24 @@ final class DebugAutomationRunner {
 		addBooleanClear(clearItems, "compat", "clear_compat");
 		addBooleanClear(clearItems, "payloads", "clear_payloads");
 		addBooleanClear(clearItems, "automation", "clear_automation");
+		return clearItems;
+	}
+
+	private void clearPayloads() {
+		LaunchProfileManager manager = new LaunchProfileManager(context);
+		FileBrowserSupport.deleteRecursively(manager.getPayloadsRootDir());
+		File profiles = manager.getProfilesRootDir();
+		try {
+			FileBrowserSupport.deleteRecursively(profiles);
+		} finally {
+			ModManifestCache.invalidatePath(profiles);
+		}
+		manager.bootstrapIfNeeded();
+	}
+
+	private void clearRequestedState(JSONObject details, Set<String> clearItems) throws Exception {
+		if (clearItems.isEmpty()) return;
+		JSONArray cleared = new JSONArray();
 		if (clearItems.contains("texture") || clearItems.contains("texture_cache")) {
 			new GameLaunchPreparationManager(context).clearTextureCacheForNextLaunch();
 			cleared.put("texture_cache");
@@ -870,18 +887,7 @@ final class DebugAutomationRunner {
 			FileBrowserSupport.ensureDirectory(new CompatPackManager(context).getCompatPacksRootDir());
 			cleared.put("compat");
 		}
-		if (clearItems.contains("payloads")) {
-			LaunchProfileManager manager = new LaunchProfileManager(context);
-			FileBrowserSupport.deleteRecursively(manager.getPayloadsRootDir());
-			File profiles = manager.getProfilesRootDir();
-			try {
-				FileBrowserSupport.deleteRecursively(profiles);
-			} finally {
-				ModManifestCache.invalidatePath(profiles);
-			}
-			manager.bootstrapIfNeeded();
-			cleared.put("payloads");
-		}
+		if (clearItems.contains("payloads")) cleared.put("payloads");
 		if (clearItems.contains("automation")) {
 			clearOldAutomationRuns();
 			cleared.put("automation");
@@ -1193,10 +1199,6 @@ final class DebugAutomationRunner {
 			return fallback;
 		}
 		return value.trim();
-	}
-
-	private String valueOrDefault(String value, String fallback) {
-		return TextUtils.isEmpty(value) ? fallback : value;
 	}
 
 	private JSONObject sanitizedExtras() throws Exception {

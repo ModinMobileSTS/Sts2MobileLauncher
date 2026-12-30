@@ -409,7 +409,7 @@ tools/debug/sts2-adb-debug.sh build-install
 tools/debug/sts2-adb-debug.sh status --pull
 tools/debug/sts2-adb-debug.sh launch --mode perf --preload aggressive --logcat-duration 45 --perfetto 45 --pull
 ```
-See [`doc/build/adb-automation-debugging.md`](doc/build/adb-automation-debugging.md) for targeted MOD/compat/preload scenarios.
+With the updated APK, `configure`, `prepare`, `launch` and `run` select `--profile PROFILE_ID` before changing settings or MODs. Pass JSON as one argument, e.g. `--settings-json '{"fps_limit":60}'`. For an older APK, select the profile in a separate `run --profile PROFILE_ID` request and verify it before sending overrides. See [`doc/build/adb-automation-debugging.md`](doc/build/adb-automation-debugging.md) for targeted MOD/compat/preload scenarios.
 
 For [unattended gameplay profiling](doc/build/adb-automation-debugging.md#autoplay), use a dedicated, already initialized **isolated save + isolated MOD** profile on an authorized physical phone without a secure lock. `python3 tools/debug/autoplay.py -s SERIAL --profile PROFILE_ID --goal first-fight` verifies one fight and retrieves the frame records and logs. Omit `--goal first-fight` for a full run. It installs the existing importer only when its hash changes, and builds the ordinary test MOD separately. `python3 tools/debug/autoplay.py pull -s SERIAL` only reads existing records and logs.
 

@@ -155,6 +155,96 @@ public class OptimizationSettingsTest {
 	}
 
 	@Test
+	public void profileOptionsRoutePresetsJsonAndModsToTheNewSaveBeforeLaunch() throws Exception {
+		LaunchProfileManager profiles = fixtureProfiles();
+		LaunchProfileManager.LaunchProfile daily = createProfile(profiles, "daily");
+		repository.saveSetting(root -> root.put("fps_limit", 60));
+		File dailySave = repository.getSettingsFile();
+		String before = FileBrowserSupport.readTextFile(dailySave);
+		for (String command : new String[]{"configure", "run", "launch", "open_settings"}) {
+			LaunchProfileManager.LaunchProfile bench = profiles.createProfile("optimization-fixture", command,
+				LaunchProfileManager.SAVE_MODE_GLOBAL, LaunchProfileManager.MODS_MODE_GLOBAL, false);
+			JSONObject details = dispatch(command, new Intent().putExtra("profile_id", bench.id)
+				.putExtra("save_mode", "isolated").putExtra("mods_mode", "isolated").putExtra("mods_enabled", "false")
+				.putExtra("prepare", "false").putExtra("preload", "off")
+				.putExtra("settings_json", "{\"fps_limit\":120,\"preload_enabled\":true}"));
+			JSONObject status = command.equals("configure") ? details : details.getJSONObject("status");
+			assertEquals(bench.id, status.getString("selected_profile_id"));
+			assertEquals(new File(bench.dir, "default/1/settings.save"), repository.getSettingsFile());
+			assertEquals(new File(bench.dir, "mods"), repository.getModsRootDir());
+			JSONObject saved = persistedSettings();
+			assertEquals(120, saved.getInt("fps_limit"));
+			assertFalse(saved.getBoolean(KEY_LOW_LEVEL_OPTIMIZATION_ENABLED));
+			assertTrue(saved.getBoolean("preload_enabled"));
+			assertFalse(saved.getJSONObject("mod_settings").getBoolean("mods_enabled"));
+			assertEquals(before, FileBrowserSupport.readTextFile(dailySave));
+			assertFalse(new File(context.getFilesDir(), "default/1/settings.save").exists());
+			profiles.selectProfile(daily.id);
+		}
+	}
+
+	@Test
+	public void payloadSelectionDoesNotMigrateTheFormerGlobalSettings() throws Exception {
+		LaunchProfileManager profiles = fixtureProfiles();
+		LaunchProfileManager.LaunchProfile target = profiles.createProfile("optimization-fixture", "bench",
+			LaunchProfileManager.SAVE_MODE_GLOBAL, LaunchProfileManager.MODS_MODE_GLOBAL, false);
+		createProfile(profiles, "daily");
+		File global = new File(context.getFilesDir(), "default/1/settings.save");
+		String legacy = "{\"fps_limit\":30}";
+		FileBrowserSupport.writeTextFile(global, legacy);
+		configure(new Intent().putExtra("payload_id", target.payloadId).putExtra("save_mode", "isolated")
+			.putExtra("settings_json", "{\"fps_limit\":120}"));
+		assertEquals(target.id, profiles.getSelectedProfileId());
+		assertEquals(120, persistedSettings().getInt("fps_limit"));
+		assertEquals(legacy, FileBrowserSupport.readTextFile(global));
+	}
+
+	@Test
+	public void badTargetOrJsonCannotClearOrReconfigurePreviousProfile() throws Exception {
+		LaunchProfileManager profiles = fixtureProfiles();
+		LaunchProfileManager.LaunchProfile daily = createProfile(profiles, "daily");
+		File mod = new File(repository.getModsRootDir(), "keep.txt");
+		FileBrowserSupport.writeTextFile(mod, "daily mod");
+		repository.saveSetting(root -> root.put("fps_limit", 60));
+		File dailySave = repository.getSettingsFile();
+		String before = FileBrowserSupport.readTextFile(dailySave);
+		for (String command : new String[]{"configure", "prepare", "launch", "run"}) {
+			Intent request = new Intent().putExtra("preload", "off").putExtra("performance_recording", "true");
+			if (!command.equals("configure")) request.putExtra("clear", "mods");
+			for (Intent invalid : new Intent[]{new Intent(request).putExtra("profile_id", "missing"),
+					new Intent(request).putExtra("payload_id", "missing"), new Intent(request).putExtra("save_mode", "typo"),
+					new Intent(request).putExtra("settings_json", "not an object")}) {
+				assertThrows(RuntimeException.class, () -> dispatch(command, invalid));
+				assertEquals(daily.id, profiles.getSelectedProfileId());
+				assertEquals(before, FileBrowserSupport.readTextFile(dailySave));
+				assertEquals("daily mod", FileBrowserSupport.readTextFile(mod));
+				assertFalse(ExtraSettingsPreferences.isPerformanceRecordingEnabled(context));
+			}
+		}
+	}
+
+	@Test
+	public void isolatedGuardRejectsReselectionAndClearFlagsBeforeTouchingEitherProfile() throws Exception {
+		LaunchProfileManager profiles = fixtureProfiles();
+		LaunchProfileManager.LaunchProfile daily = createProfile(profiles, "daily");
+		LaunchProfileManager.LaunchProfile bench = profiles.createProfile("optimization-fixture", "bench",
+			LaunchProfileManager.SAVE_MODE_ISOLATED, LaunchProfileManager.MODS_MODE_ISOLATED, true);
+		File mod = new File(repository.getModsRootDir(), "keep.txt");
+		FileBrowserSupport.writeTextFile(mod, "bench mod");
+		Intent guarded = new Intent().putExtra("require_isolated_profile", bench.id);
+		assertThrows(RuntimeException.class, () -> dispatch("run", new Intent(guarded).putExtra("clear_mods", "true")));
+		assertEquals("bench mod", FileBrowserSupport.readTextFile(mod));
+		profiles.selectProfile(daily.id);
+		assertThrows(RuntimeException.class, () -> dispatch("prepare", guarded.putExtra("profile_id", bench.id)));
+		assertEquals(daily.id, profiles.getSelectedProfileId());
+		File dailyMod = new File(repository.getModsRootDir(), "keep.txt");
+		FileBrowserSupport.writeTextFile(dailyMod, "daily mod");
+		dispatch("run", new Intent().putExtra("profile_id", bench.id).putExtra("clear", "mods"));
+		assertFalse(mod.exists());
+		assertEquals("daily mod", FileBrowserSupport.readTextFile(dailyMod));
+	}
+
+	@Test
 	public void unattendedSettingsRejectAnotherProfileOrSharedModsBeforeAnyWrite() throws Exception {
 		LaunchProfileManager profiles = fixtureProfiles();
 		LaunchProfileManager.LaunchProfile sharedMods = createProfile(profiles, "shared mods");
@@ -180,10 +270,7 @@ public class OptimizationSettingsTest {
 		Intent intent = new Intent().putExtra("require_isolated_profile", bench.id)
 			.putExtra("performance_recording", "true").putExtra("mods_only", "Sts2AutoPlay")
 			.putExtra("settings_json", "{\"fps_limit\":120,\"android_power_saving_mode\":false}");
-		DebugAutomationRunner runner = ReflectionHelpers.callConstructor(DebugAutomationRunner.class,
-			ClassParameter.from(Context.class, context), ClassParameter.from(Intent.class, intent),
-			ClassParameter.from(String.class, "trial"), ClassParameter.from(Runnable.class, null));
-		JSONObject result = ReflectionHelpers.callInstanceMethod(runner, "runScenario");
+		JSONObject result = dispatch("run", intent);
 		assertTrue(result.getJSONObject("status").getBoolean("performance_recording"));
 		assertFalse(result.getJSONObject("status").getJSONObject("settings").getBoolean("android_power_saving_mode"));
 		JSONObject settings = persistedSettings();
@@ -235,10 +322,14 @@ public class OptimizationSettingsTest {
 	}
 
 	private void configure(Intent intent) {
+		dispatch("configure", intent);
+	}
+
+	private JSONObject dispatch(String command, Intent intent) {
 		DebugAutomationRunner runner = ReflectionHelpers.callConstructor(DebugAutomationRunner.class,
 			ClassParameter.from(Context.class, context), ClassParameter.from(Intent.class, intent),
 			ClassParameter.from(String.class, "optimization-test"), ClassParameter.from(Runnable.class, null));
-		ReflectionHelpers.callInstanceMethod(runner, "configureFromExtras");
+		return ReflectionHelpers.callInstanceMethod(runner, "dispatch", ClassParameter.from(String.class, command));
 	}
 
 	private LaunchProfileManager.LaunchProfile createProfile(LaunchProfileManager profiles, String name) throws Exception {
