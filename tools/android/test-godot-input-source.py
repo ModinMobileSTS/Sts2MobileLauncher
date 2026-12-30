@@ -27,13 +27,16 @@ def replace_classes(aar, destination, classes):
             output.writestr(info, classes if info.filename == "classes.jar" else source.read(info.filename))
 
 
-def mutate_jar(classes, *, rename_setter=False, rename_axis_hook=False, remove_manifest=False):
+def mutate_jar(classes, *, rename_setter=False, rename_axis_hook=False, rename_keyboard=False, remove_manifest=False):
     result = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(classes)) as source, zipfile.ZipFile(result, "w") as output:
         for info in source.infolist():
             if remove_manifest and info.filename == patch.PATCH_ENTRY:
                 continue
             value = source.read(info.filename)
+            if rename_keyboard and info.filename == patch.IO_ENTRY:
+                require(b"showKeyboard" in value, "fixture GodotIO has no keyboard request")
+                value = value.replace(b"showKeyboard", b"sendKeyboard")
             if rename_axis_hook and info.filename == patch.HANDLER_ENTRY:
                 require(b"handleJoystickAxisEvent" in value, "fixture handler has no joystick axis hook")
                 value = value.replace(b"handleJoystickAxisEvent", b"rejectJoystickAxisEvent")
@@ -73,7 +76,7 @@ def exercise(source, javac, android_jar, root):
                     require(staged.read(info.filename) == original.read(info.filename), "non-Java AAR content changed")
             patched_classes = staged.read("classes.jar")
         with zipfile.ZipFile(io.BytesIO(original_classes)) as original, zipfile.ZipFile(io.BytesIO(patched_classes)) as staged:
-            changed = {patch.HANDLER_ENTRY, patch.GESTURE_ENTRY, patch.RUNNABLE_ENTRY}
+            changed = {patch.HANDLER_ENTRY, patch.GESTURE_ENTRY, patch.RUNNABLE_ENTRY, patch.IO_ENTRY}
             for entry in original.namelist():
                 if entry not in changed:
                     require(staged.read(entry) == original.read(entry), f"unrelated/pool bytecode changed: {entry}")
@@ -92,6 +95,8 @@ def exercise(source, javac, android_jar, root):
         replace_classes(source, unknown, mutate_jar(original_classes, rename_setter=True))
         rejected_without_writing(unknown, javac, android_jar)
         replace_classes(source, unknown, mutate_jar(original_classes, rename_axis_hook=True))
+        rejected_without_writing(unknown, javac, android_jar)
+        replace_classes(source, unknown, mutate_jar(original_classes, rename_keyboard=True))
         rejected_without_writing(unknown, javac, android_jar)
         partial = work / "partial.aar"
         replace_classes(aar, partial, mutate_jar(patched_classes, remove_manifest=True))

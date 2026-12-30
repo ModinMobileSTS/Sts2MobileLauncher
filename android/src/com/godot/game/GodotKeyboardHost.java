@@ -1,36 +1,23 @@
 package com.godot.game;
 
-import android.util.Log;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 
 import org.godotengine.godot.Godot;
+import org.godotengine.godot.input.GodotEditText;
+import org.godotengine.godot.input.GodotEditText.VirtualKeyboardType;
 import org.godotengine.godot.plugin.GodotPlugin;
-import org.godotengine.godot.plugin.SignalInfo;
 
-import java.util.Collections;
-import java.util.HashSet;
-import java.util.Set;
-
-/**
- * Host plugin that lets the Android shell see Godot's system-text-input requests.
- *
- * <p>Godot only exposes soft-keyboard events to the embedder through a plugin.
- * Signal "android_text_input_requested" carries six ints: keyboard type,
- * max length, cursor start, cursor end and the request flag. Godot signals a
- * close by sending maxLength -1. The signal is only used as a
- * "Godot wants text input" latch; committed characters arrive through the
- * separate one-String "android_keyboard_char" signal, which matches the plugin
- * primitive signals already available in this Godot build.</p>
- *
- * <p>With the built-in full keyboard enabled the shell switches to its own panel
- * instead of the system IME; otherwise the signal handling does nothing.</p>
- */
+/** Receives the staged GodotIO calls before GodotEditText queues a focus or IME change. */
 public final class GodotKeyboardHost extends GodotPlugin {
-	private static final String TAG = "GodotKeyboardHost";
 	public static final String SINGLETON_NAME = "GodotKeyboardHost";
-	/** Signal informing the shell that Godot opened or closed text input. */
-	private static final String SIGNAL_TEXT_INPUT = "android_text_input_requested";
-	/** Signal carrying committed characters back from Godot (one String argument). */
-	private static final String SIGNAL_KEYBOARD_CHAR = "android_keyboard_char";
+	private final Handler ui = new Handler(Looper.getMainLooper());
+	// UI-thread only. A suppressed show must not discard the focused field's editing state.
+	private record Request(GodotEditText edit, String text, VirtualKeyboardType type,
+			int maxLength, int start, int end) {}
+	private Request pending;
+	private GodotEditText automatic;
 
 	public GodotKeyboardHost(Godot godot) {
 		super(godot);
@@ -41,53 +28,65 @@ public final class GodotKeyboardHost extends GodotPlugin {
 		return SINGLETON_NAME;
 	}
 
-	/**
-	 * Registers both signals. The six-int input signal tells the shell whether
-	 * Godot currently wants text input at all; the String signal carries the
-	 * characters and matches the 4.5 "param" signal the engine already exposes.
-	 */
-	@Override
-	public Set<SignalInfo> getPluginSignals() {
-		Set<SignalInfo> signals = new HashSet<>();
-		signals.add(new SignalInfo(SIGNAL_TEXT_INPUT,
-			Integer.class, Integer.class, Integer.class, Integer.class, Integer.class, Integer.class));
-		signals.add(new SignalInfo(SIGNAL_KEYBOARD_CHAR, String.class));
-		return Collections.unmodifiableSet(signals);
-	}
-
-	@Override
-	public void onGodotMainLoopStarted() {
-		postToUiThread(() -> {
-			GodotApp activity = GodotApp.currentInstance();
-			if (activity != null) {
-				activity.onGodotMainLoopStartedForKeyboard();
-			}
+	/** Native showKeyboard requests enter here, not via a Godot plugin signal. */
+	public static void onKeyboardRequested(GodotEditText edit, String text, VirtualKeyboardType type,
+			int maxLength, int start, int end) {
+		GodotKeyboardHost host = GodotApp.currentKeyboardHost();
+		if (host == null || !GodotApp.isGameWindowInteractive()) return;
+		host.dispatch(host, () -> {
+			if (host != GodotApp.currentKeyboardHost() || !GodotApp.isGameWindowInteractive()
+					|| !(host.getActivity() instanceof GodotApp activity)
+					|| edit != GodotKeyboardBridge.findGodotEditText(activity.getKeyboardHostView())
+					|| edit.hasHardwareKeyboard()) return;
+			host.pending = new Request(edit, text, type, maxLength, start, end);
+			if (activity.onGameKeyboardRequestedFromGodot()) host.automatic = edit;
 		});
 	}
 
-	/** Invoked synchronously by Godot on the Input thread. */
-	public void onKeyboardRequested(int unusedA, int unusedB, int unusedC, int unusedD, int unusedE, int unusedF) {
-		// Details are intentionally ignored: the plugin cannot pass the literal text,
-		// so showing is driven by the character signal below.
+	/** Use the original Godot arguments once, then reopen from the live proxy after edits. */
+	static boolean showPending(GodotEditText edit) {
+		GodotKeyboardHost host = GodotApp.currentKeyboardHost();
+		if (host == null || host.pending == null || host.pending.edit != edit) return false;
+		Request request = host.pending;
+		host.pending = null;
+		edit.showKeyboard(request.text, request.type, request.maxLength, request.start, request.end);
+		return true;
 	}
 
-	/**
-	 * Godot needs text input for the focused field (the literal text is not
-	 * available through this signal, so the shell only mirrors {@code showKeyboard}).
-	 */
-	public void onKeyboardChar(String text) {
-		GodotApp activity = GodotApp.currentInstance();
-		if (activity == null) {
+	/** A close is a separate GodotIO call; a negative length on show means unlimited. */
+	public static void onKeyboardClosed(GodotEditText edit) {
+		GodotKeyboardHost host = GodotApp.currentKeyboardHost();
+		if (host == null) {
+			edit.hideKeyboard();
 			return;
 		}
-		Log.d(TAG, "Godot text input is active; routing to the shell keyboard.");
-		activity.onGameKeyboardRequestedFromGodot();
+		// A UI close can overtake a render-thread request. Cancel queued opens,
+		// but never lose a close if the activity pauses before the queue drains.
+		host.ui.removeCallbacksAndMessages(host);
+		host.dispatch(null, () -> host.close(edit));
 	}
 
-	private void postToUiThread(Runnable action) {
-		android.app.Activity host = getActivity();
-		if (host != null) {
-			host.runOnUiThread(action);
+	private void dispatch(Object token, Runnable action) {
+		if (Looper.myLooper() == Looper.getMainLooper()) action.run();
+		else ui.postAtTime(action, token, SystemClock.uptimeMillis());
+	}
+
+	private void close(GodotEditText edit) {
+		if (pending != null && pending.edit == edit) pending = null;
+		if (automatic == edit) {
+			automatic = null;
+			if (getActivity() instanceof GodotApp activity) activity.onGameKeyboardClosedFromGodot();
 		}
+		edit.hideKeyboard();
+	}
+
+	@Override public void onMainPause() {
+		ui.removeCallbacksAndMessages(this);
+		pending = null;
+		if (automatic != null) close(automatic);
+	}
+
+	@Override public void onMainDestroy() {
+		onMainPause();
 	}
 }

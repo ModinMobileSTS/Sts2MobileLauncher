@@ -1,7 +1,6 @@
 package com.godot.game;
 
 import org.godotengine.godot.Godot;
-import org.godotengine.godot.GodotIO;
 import org.godotengine.godot.GodotRenderView;
 import org.godotengine.godot.input.GodotEditText;
 import org.godotengine.godot.input.GodotInputHandler;
@@ -33,7 +32,7 @@ final class GodotKeyboardBridge {
 	}
 
 	/**
-	 * Requests the system IME through GodotIO while preserving the proxy's current
+	 * Requests the system IME through GodotEditText while preserving the proxy's current
 	 * editing state. Must be called on the Android UI thread.
 	 */
 	static boolean showSoftKeyboard(Godot godot, View rootView) {
@@ -41,9 +40,8 @@ final class GodotKeyboardBridge {
 	}
 
 	/**
-	 * System IME path only. The built-in full keyboard is routed by the game
-	 * activity before it ever reaches this method, so this stays the original
-	 * Godot soft-keyboard request unchanged.
+	 * This is an explicit or already approved show. Call the very same proxy as
+	 * GodotIO directly so the automatic gate cannot consume or recursively reopen it.
 	 */
 	static boolean showSystemKeyboard(Godot godot, View rootView) {
 		if (!isGodotInputReady(godot)) {
@@ -51,14 +49,15 @@ final class GodotKeyboardBridge {
 			return false;
 		}
 
-		GodotIO godotIo = godot.getIo();
 		GodotEditText editText = findGodotEditText(rootView);
-		if (godotIo == null || editText == null) {
+		if (godot.getIo() == null || editText == null) {
 			Log.w(TAG, "GodotEditText is unavailable; soft-keyboard request ignored.");
 			return false;
 		}
 
 		try {
+			installFunctionKeyForwarder(godot, editText);
+			if (GodotKeyboardHost.showPending(editText)) return true;
 			CharSequence editable = editText.getText();
 			String currentText = editable == null ? "" : editable.toString();
 			int selectionStart = clampSelection(editText.getSelectionStart(), currentText.length());
@@ -79,10 +78,9 @@ final class GodotKeyboardBridge {
 			}
 			int maxLength = resolveCurrentMaxLength(editText);
 
-			installFunctionKeyForwarder(godot, editText);
-			godotIo.showKeyboard(
+			editText.showKeyboard(
 				currentText,
-				keyboardType.ordinal(),
+				keyboardType,
 				maxLength,
 				selectionStart,
 				selectionEnd);

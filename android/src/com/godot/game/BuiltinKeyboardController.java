@@ -157,7 +157,7 @@ final class BuiltinKeyboardController implements BuiltinKeyboardView.Listener {
 			ensureView();
 			systemImeWasVisible = false;
 			if (tab == BuiltinKeyboardState.Tab.BUILTIN) {
-				hideNativeIme();
+				// Hide the proxy only. A GodotIO close would discard the field needed by the system tab.
 				hideSystemIme();
 				deferredSystemIme = false;
 				visible = true;

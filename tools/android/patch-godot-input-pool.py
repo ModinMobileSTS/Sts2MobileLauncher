@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage Godot's mouse-pool repair and ordered input-source transport in an AAR.
+"""Stage Godot's mouse-pool repair, ordered input transport and keyboard gate in an AAR.
 
 The original handler, pooled runnable code and JNI remain in the archive. A small
 handler overlay filters unsupported mouse actions, maps trigger axes and scopes
@@ -27,6 +27,7 @@ HANDLER_ENTRY = "org/godotengine/godot/input/GodotInputHandler.class"
 BASE_ENTRY = "org/godotengine/godot/input/GodotInputHandlerBase.class"
 GESTURE_ENTRY = "org/godotengine/godot/input/GodotGestureHandler.class"
 RUNNABLE_ENTRY = "org/godotengine/godot/input/InputEventRunnable.class"
+IO_ENTRY = "org/godotengine/godot/GodotIO.class"
 BRIDGE_ENTRY = "org/godotengine/godot/input/GodotInputSourceBridge.class"
 PATCH_ENTRY = "META-INF/sts2-input-source.json"
 CLASSES_ENTRY = "classes.jar"
@@ -130,7 +131,7 @@ def _run(command: list[str], label: str) -> None:
         raise RuntimeError(label + ":\n" + (exc.stdout or "") + (exc.stderr or "")) from exc
 
 
-def _transform_input(value: bytes, handler: bytes, javac: Path, work: Path) -> tuple[bytes, bytes]:
+def _transform_input(value: bytes, handler: bytes, godot_io: bytes, javac: Path, work: Path) -> tuple[bytes, bytes, bytes]:
     tool_classes = work / "transformer"
     tool_classes.mkdir()
     _run([str(javac), "-source", "21", "-target", "21", "--add-exports", ASM_EXPORT,
@@ -138,14 +139,16 @@ def _transform_input(value: bytes, handler: bytes, javac: Path, work: Path) -> t
     source = work / "original-runnable.class"
     destination = work / "patched-runnable.class"
     base = work / "handler-base.class"
+    keyboard = work / "GodotIO.class"
     source.write_bytes(value)
     base.write_bytes(handler)
+    keyboard.write_bytes(godot_io)
     _run([str(javac.with_name("java")), "--add-exports", ASM_EXPORT, "-cp", str(tool_classes),
-          "PatchGodotInputRunnable", str(source), str(destination), str(base)], "failed to instrument Godot input")
-    return destination.read_bytes(), base.read_bytes()
+          "PatchGodotInputRunnable", str(source), str(destination), str(base), str(keyboard)], "failed to instrument Godot input")
+    return destination.read_bytes(), base.read_bytes(), keyboard.read_bytes()
 
 
-def _write_base_jar(source: Path, destination: Path, runnable: bytes, handler: bytes, renamed: bool) -> None:
+def _write_base_jar(source: Path, destination: Path, runnable: bytes, handler: bytes, godot_io: bytes, renamed: bool) -> None:
     with zipfile.ZipFile(source, "r") as src, zipfile.ZipFile(destination, "w") as dst:
         for info in src.infolist():
             name = info.filename
@@ -158,6 +161,8 @@ def _write_base_jar(source: Path, destination: Path, runnable: bytes, handler: b
                 value = _rewrite_class_references(src.read(name))
             elif name == RUNNABLE_ENTRY:
                 value = runnable
+            elif name == IO_ENTRY:
+                value = godot_io
             else:
                 value = src.read(name)
             dst.writestr(_copy_info(info, name), value)
@@ -179,7 +184,7 @@ def _build_patched_jar(source: Path, destination: Path, shims: Path) -> None:
         for info in src.infolist():
             value = src.read(info.filename)
             dst.writestr(info, value)
-            if info.filename in (BASE_ENTRY, GESTURE_ENTRY, RUNNABLE_ENTRY):
+            if info.filename in (BASE_ENTRY, GESTURE_ENTRY, RUNNABLE_ENTRY, IO_ENTRY):
                 hashes[info.filename] = hashlib.sha256(value).hexdigest()
         for compiled in sorted(shims.rglob("*.class")):
             entry = compiled.relative_to(shims).as_posix()
@@ -197,7 +202,7 @@ def _validate_patched_aar(aar: Path) -> None:
             raise ValueError("Godot AAR has no classes.jar") from exc
     with zipfile.ZipFile(io.BytesIO(classes), "r") as jar:
         entries = _entries(jar)
-        required = {HANDLER_ENTRY, BASE_ENTRY, GESTURE_ENTRY, RUNNABLE_ENTRY, BRIDGE_ENTRY, PATCH_ENTRY}
+        required = {HANDLER_ENTRY, BASE_ENTRY, GESTURE_ENTRY, RUNNABLE_ENTRY, IO_ENTRY, BRIDGE_ENTRY, PATCH_ENTRY}
         missing = required - entries
         if missing:
             raise ValueError(f"patched classes.jar is missing: {sorted(missing)}")
@@ -239,14 +244,15 @@ def patch_aar(aar: Path, javac: Path | None, android_jar: Path | None, check: bo
             if BRIDGE_ENTRY in entries:
                 raise ValueError("partial Godot input source patch without integrity manifest")
             renamed = BASE_ENTRY in entries
-            required = {HANDLER_ENTRY, GESTURE_ENTRY, RUNNABLE_ENTRY}
+            required = {HANDLER_ENTRY, GESTURE_ENTRY, RUNNABLE_ENTRY, IO_ENTRY}
             if not required <= entries:
-                raise ValueError("unsupported Godot AAR: expected input handler, gesture and runnable classes")
+                raise ValueError(f"unsupported Godot AAR: missing {sorted(required - entries)}")
             handler = jar.read(BASE_ENTRY if renamed else HANDLER_ENTRY)
             _validate_source_shape(handler, jar.read(GESTURE_ENTRY), renamed)
             if not renamed:
                 handler = _rewrite_class_references(handler)
             original_runnable = jar.read(RUNNABLE_ENTRY)
+            godot_io = jar.read(IO_ENTRY)
     if javac is None or android_jar is None:
         raise ValueError("--javac and --android-jar are required when patching")
     for executable in (javac, javac.with_name("java")):
@@ -261,8 +267,8 @@ def patch_aar(aar: Path, javac: Path | None, android_jar: Path | None, check: bo
         patched_classes = tmp / "patched-classes.jar"
         shims = tmp / "shim-classes"
         original_classes.write_bytes(classes)
-        runnable, handler = _transform_input(original_runnable, handler, javac, tmp)
-        _write_base_jar(original_classes, base_classes, runnable, handler, renamed)
+        runnable, handler, godot_io = _transform_input(original_runnable, handler, godot_io, javac, tmp)
+        _write_base_jar(original_classes, base_classes, runnable, handler, godot_io, renamed)
         _compile_shims(base_classes, javac, android_jar, shims)
         _build_patched_jar(base_classes, patched_classes, shims)
         aar_tmp = tmp / "patched.aar"

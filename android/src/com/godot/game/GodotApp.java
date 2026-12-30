@@ -785,20 +785,14 @@ public class GodotApp extends GodotActivity {
 		return getGodotKeyboardRootView();
 	}
 
-	/** Called by {@link GodotKeyboardHost} when Godot wants text input. */
-	void onGameKeyboardRequestedFromGodot() {
-		runOnUiThread(() -> {
-			if (!currentResumed || !isGameWindowInteractive()) {
-				return;
-			}
-			if (peripheralInput || ExtraSettingsRepository.isAutomaticKeyboardBlocked(this)) {
-				Log.i(TAG, "Automatic keyboard request blocked by user setting.");
-				return;
-			}
-			if (builtinKeyboardController != null && builtinKeyboardController.showKeyboard()) {
-				Log.i(TAG, "Keyboard opened for Godot text input.");
-			}
-		});
+	/** UI-thread entry for engine requests only. Shortcuts and tab changes bypass it. */
+	boolean onGameKeyboardRequestedFromGodot() {
+		if (peripheralInput || ExtraSettingsRepository.isAutomaticKeyboardBlocked(this)) return false;
+		return builtinKeyboardController != null && builtinKeyboardController.showKeyboard();
+	}
+
+	void onGameKeyboardClosedFromGodot() {
+		if (builtinKeyboardController != null) builtinKeyboardController.hideBoth(false);
 	}
 
 	/** Called once the Godot main loop exists so deferred IME requests can retry. */
@@ -808,9 +802,9 @@ public class GodotApp extends GodotActivity {
 		}
 	}
 
-	/** GodotApp instance used by the keyboard host plugin callbacks. */
-	static GodotApp currentInstance() {
-		return currentInstance;
+	static GodotKeyboardHost currentKeyboardHost() {
+		GodotApp activity = currentInstance;
+		return activity == null ? null : activity.keyboardHostPlugin;
 	}
 
 	private View getGodotKeyboardRootView() {

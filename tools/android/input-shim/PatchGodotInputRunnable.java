@@ -159,9 +159,50 @@ public final class PatchGodotInputRunnable implements Opcodes {
         Files.write(base, writer.toByteArray());
     }
 
+    // JNI calls GodotIO directly. Redirect only its calls into the proxy, before
+    // GodotEditText can enqueue focus and IME changes. Keep the null guard and
+    // VirtualKeyboardType conversion, and leave the proxy and its watcher intact.
+    private static void routeKeyboard(Path file) throws Exception {
+        ClassReader reader = new ClassReader(Files.readAllBytes(file));
+        require(reader.getClassName().equals("org/godotengine/godot/GodotIO"), "keyboard IO class");
+        String edit = "org/godotengine/godot/input/GodotEditText";
+        String host = "com/godot/game/GodotKeyboardHost";
+        ClassWriter writer = new ClassWriter(reader, 0);
+        reader.accept(new ClassVisitor(ASM8, writer) {
+            int shows, hides;
+
+            @Override public MethodVisitor visitMethod(int access, String name, String desc, String signature, String[] exceptions) {
+                MethodVisitor mv = super.visitMethod(access, name, desc, signature, exceptions);
+                boolean show = name.equals("showKeyboard") && desc.equals("(Ljava/lang/String;IIII)V");
+                if (!show && !(name.equals("hideKeyboard") && desc.equals("()V"))) return mv;
+                require((access & (ACC_PUBLIC | ACC_STATIC)) == ACC_PUBLIC, name + " flags");
+                return new MethodVisitor(ASM8, mv) {
+                    @Override public void visitMethodInsn(int opcode, String owner, String method, String type, boolean itf) {
+                        if (opcode == INVOKEVIRTUAL && edit.equals(owner) && name.equals(method)) {
+                            require(type.equals(show ? "(Ljava/lang/String;L" + edit + "$VirtualKeyboardType;III)V" : "()V"),
+                                    name + " proxy descriptor");
+                            if (show) shows++; else hides++;
+                            super.visitMethodInsn(INVOKESTATIC, host, show ? "onKeyboardRequested" : "onKeyboardClosed",
+                                    "(L" + edit + ";" + type.substring(1), false);
+                        } else {
+                            super.visitMethodInsn(opcode, owner, method, type, itf);
+                        }
+                    }
+                };
+            }
+
+            @Override public void visitEnd() {
+                require(shows == 1 && hides == 1, "expected one keyboard show and hide");
+                super.visitEnd();
+            }
+        }, 0);
+        Files.write(file, writer.toByteArray());
+    }
+
     public static void main(String[] args) throws Exception {
-        if (args.length != 3) throw new IllegalArgumentException("input.class output.class handler-base.class required");
+        if (args.length != 4) throw new IllegalArgumentException("input.class output.class handler-base.class GodotIO.class required");
         exposeJoystickRoute(Path.of(args[2]));
+        routeKeyboard(Path.of(args[3]));
         byte[] input = Files.readAllBytes(Path.of(args[0]));
         ClassReader reader = new ClassReader(input);
         Shape shape = new Shape();
