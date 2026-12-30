@@ -880,6 +880,7 @@ public final class ExtraSettingsRepository {
 			if (restoredDataRoot.isDirectory()) {
 				File dataRoot = context.getDataDir();
 				validateRestoredDataRoot(restoredDataRoot);
+				removeDeviceBoundAuthPrefs(new File(restoredDataRoot, "shared_prefs"));
 				deleteChildren(dataRoot, tempRoot);
 				copyDirectoryContents(restoredDataRoot, dataRoot);
 			} else {
@@ -894,11 +895,14 @@ public final class ExtraSettingsRepository {
 					copyDirectoryContents(restoredFilesRoot, filesRoot);
 				}
 				if (restoredSharedPreferencesRoot.isDirectory()) {
+					removeDeviceBoundAuthPrefs(restoredSharedPreferencesRoot);
 					File sharedPreferencesRoot = getSharedPreferencesRootDir();
 					deleteChildren(sharedPreferencesRoot);
 					copyDirectoryContents(restoredSharedPreferencesRoot, sharedPreferencesRoot);
 				}
 			}
+			// Clear any cached or pre-existing encrypted auth prefs so the next login creates a fresh keyset.
+			context.getApplicationContext().deleteSharedPreferences("sts2_steam_auth");
 			prepareModsForLaunch();
 		} finally {
 			// Data/ and legacy files/ restores may replace every profile, even on partial failure.
@@ -2804,11 +2808,28 @@ public final class ExtraSettingsRepository {
 			// Sockets/FIFOs such as CoreCLR debug pipes in files/tmp cannot be archived and are not data.
 			if (!OsConstants.S_ISREG(mode)) continue;
 			String relativePath = getRelativePath(rootDirectory, child);
+			if (isDeviceBoundAuthPrefs(relativePath)) continue;
 			outputStream.putNextEntry(new ZipEntry(normalizedPrefix + relativePath));
 			try (InputStream inputStream = new BufferedInputStream(new FileInputStream(child))) {
 				copyStream(inputStream, outputStream);
 			}
 			outputStream.closeEntry();
+		}
+	}
+
+	// Encrypted with this install's Keystore master key; it cannot be decrypted after a reinstall and
+	// restoring it would block the fresh encrypted auth storage until explicitly cleared.
+	static boolean isDeviceBoundAuthPrefs(String relativePath) {
+		if (relativePath == null) return false;
+		String normalized = relativePath.replace('\\', '/');
+		return normalized.equals("shared_prefs/sts2_steam_auth.xml")
+			|| normalized.startsWith("shared_prefs/sts2_steam_auth.xml.");
+	}
+
+	private static void removeDeviceBoundAuthPrefs(File sharedPreferencesDir) throws IOException {
+		if (!sharedPreferencesDir.isDirectory()) return;
+		for (File child : listChildren(sharedPreferencesDir)) {
+			if (isDeviceBoundAuthPrefs("shared_prefs/" + child.getName())) deleteTreeNoFollow(child);
 		}
 	}
 
