@@ -18,6 +18,7 @@ import android.widget.TextView;
 import androidx.appcompat.app.AlertDialog;
 import androidx.core.widget.NestedScrollView;
 
+import com.google.android.material.bottomsheet.BottomSheetBehavior;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.android.material.button.MaterialButton;
 
@@ -33,6 +34,7 @@ import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.annotation.LooperMode;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.shadows.ShadowDialog;
+import org.robolectric.shadows.ShadowLooper;
 
 import java.io.File;
 import java.nio.file.Files;
@@ -40,6 +42,7 @@ import java.lang.reflect.Proxy;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.*;
 
@@ -95,6 +98,49 @@ public class ModalScrollingTest {
 		createSheet(false);
 		layoutSheet(360, 640);
 		assertTrue("short sheets must stay content-sized", sheetView().getHeight() < 400);
+	}
+
+	@Config(qualifiers = "en-rUS-w1280dp-h800dp-land-mdpi")
+	@Test public void preloadDetailsOpenFullyInLandscapeAndKeepLastActionReachable() throws Exception {
+		showPreloadDetails();
+		ViewGroup surface = layoutSheet(1280, 800);
+		assertEquals(BottomSheetBehavior.STATE_EXPANDED, sheet.getBehavior().getState());
+		assertEquals("the sheet must not start below the visible window", surface.getHeight(), sheetView().getBottom());
+		assertEquals(1, findAll(sheetView(), NestedScrollView.class).size());
+		assertNull(find(sheetView(), ScrollView.class));
+		NestedScrollView scroll = find(sheetView(), NestedScrollView.class);
+		assertTrue("preload settings must fill the available viewport", scroll.getHeight() > surface.getHeight() / 2);
+		int x = sheetView().getLeft() + sheetView().getWidth() / 2;
+		gesture(surface, x, 160, x, 440, MotionEvent.ACTION_UP);
+		assertTrue("pulling the body down must not dismiss", sheet.isShowing());
+		assertEquals(BottomSheetBehavior.STATE_EXPANDED, sheet.getBehavior().getState());
+		scroll.scrollTo(0, scroll.getChildAt(0).getHeight());
+		MaterialButton close = findAll(scroll, MaterialButton.class).stream()
+			.filter(button -> activity.getString(android.R.string.ok).contentEquals(button.getText())).findFirst().get();
+		Rect visible = new Rect();
+		assertTrue(close.getGlobalVisibleRect(visible));
+		assertEquals("the last action must be fully visible", close.getHeight(), visible.height());
+		close.performClick();
+		assertFalse(sheet.isShowing());
+	}
+
+	@Test public void preloadDetailsExpandOnFirstUpwardSwipeFromBodyOrHandle() throws Exception {
+		for (boolean fromHandle : new boolean[] {false, true}) {
+			showPreloadDetails();
+			View decor = sheet.getWindow().getDecorView();
+			measure(decor, 360, 640);
+			assertEquals(BottomSheetBehavior.STATE_HALF_EXPANDED, sheet.getBehavior().getState());
+			int[] location = new int[2];
+			sheetView().getLocationInWindow(location);
+			int x = location[0] + sheetView().getWidth() / 2;
+			int y = location[1] + (fromHandle ? 24 : 160);
+			gesture(decor, x, y, x, y - 100, MotionEvent.ACTION_UP);
+			ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS);
+			assertEquals(BottomSheetBehavior.STATE_EXPANDED, sheet.getBehavior().getState());
+			sheetView().getLocationInWindow(location);
+			gesture(decor, x, location[1] + 24, x, location[1] + 124, MotionEvent.ACTION_UP);
+			assertFalse("the fixed handle still dismisses", sheet.isShowing());
+		}
 	}
 
 	@Test public void bodyScrollsWithoutDraggingOrDismissingAtEitherBoundary() {
@@ -342,6 +388,15 @@ public class ModalScrollingTest {
 		assertTrue("target must be visible at " + geometry, isVisible);
 		assertTrue("target must not be vertically clipped at " + geometry,
 			visible.top <= location[1] && visible.bottom >= location[1] + target.getHeight());
+	}
+
+	private void showPreloadDetails() throws Exception {
+		SettingsPage page = new SettingsPage(activity, new ExtraSettingsRepository(activity), modalActions());
+		Method show = SettingsPage.class.getDeclaredMethod("showPreloadAdvancedBottomSheet", View.class);
+		show.setAccessible(true);
+		show.invoke(page, new View(activity));
+		sheet = (BottomSheetDialog) ShadowDialog.getLatestDialog();
+		ShadowLooper.idleMainLooper();
 	}
 
 	private void createSheet(boolean longContent) {

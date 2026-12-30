@@ -3,7 +3,9 @@ package com.godot.game;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
@@ -19,7 +21,6 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
-import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
@@ -1007,65 +1008,6 @@ public final class SettingsPage {
 		return row;
 	}
 
-	private ScrollView bottomSheetScrollView() {
-		ScrollView scrollView = new ScrollView(context);
-		scrollView.setFillViewport(false);
-		GradientDrawable background = new GradientDrawable();
-		background.setColor(ExtraSettingsUi.COLOR_SURFACE_CONTAINER);
-		float radius = ExtraSettingsUi.dp(context, 28);
-		background.setCornerRadii(new float[] { radius, radius, radius, radius, 0, 0, 0, 0 });
-		scrollView.setBackground(background);
-		return scrollView;
-	}
-
-	private View addBottomSheetHandle(LinearLayout content) {
-		FrameLayout touchTarget = new FrameLayout(context);
-		touchTarget.setPadding(0, ExtraSettingsUi.dp(context, 10), 0, ExtraSettingsUi.dp(context, 18));
-		View handle = new View(context);
-		GradientDrawable handleBackground = new GradientDrawable();
-		handleBackground.setColor(ExtraSettingsUi.COLOR_OUTLINE);
-		handleBackground.setCornerRadius(ExtraSettingsUi.dp(context, 2));
-		handle.setBackground(handleBackground);
-		FrameLayout.LayoutParams handleParams = new FrameLayout.LayoutParams(ExtraSettingsUi.dp(context, 32), ExtraSettingsUi.dp(context, 4), Gravity.CENTER);
-		touchTarget.addView(handle, handleParams);
-		LinearLayout.LayoutParams targetParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ExtraSettingsUi.dp(context, 32));
-		content.addView(touchTarget, targetParams);
-		return touchTarget;
-	}
-
-	private void addBottomSheetDismissHandle(LinearLayout content, BottomSheetDialog dialog) {
-		View handleTarget = addBottomSheetHandle(content);
-		int dismissDistance = ExtraSettingsUi.dp(context, 36);
-		int expandDistance = ExtraSettingsUi.dp(context, 24);
-		final float[] downRawY = new float[1];
-		handleTarget.setOnTouchListener((view, event) -> {
-			switch (event.getActionMasked()) {
-				case MotionEvent.ACTION_DOWN:
-					downRawY[0] = event.getRawY();
-					view.getParent().requestDisallowInterceptTouchEvent(true);
-					return true;
-				case MotionEvent.ACTION_MOVE:
-					if (downRawY[0] - event.getRawY() >= expandDistance) {
-						expandBottomSheet(dialog);
-					}
-					return true;
-				case MotionEvent.ACTION_UP:
-					view.getParent().requestDisallowInterceptTouchEvent(false);
-					if (event.getRawY() - downRawY[0] >= dismissDistance) {
-						dialog.dismiss();
-					} else if (downRawY[0] - event.getRawY() >= expandDistance) {
-						expandBottomSheet(dialog);
-					}
-					return true;
-				case MotionEvent.ACTION_CANCEL:
-					view.getParent().requestDisallowInterceptTouchEvent(false);
-					return true;
-				default:
-					return true;
-			}
-		});
-	}
-
 	private void configureBottomSheetWindow(BottomSheetDialog dialog) {
 		dialog.setOnShowListener(unused -> {
 			Window window = dialog.getWindow();
@@ -1076,67 +1018,54 @@ public final class SettingsPage {
 		});
 	}
 
-	private void configurePreloadAdvancedBottomSheetWindow(BottomSheetDialog dialog) {
-		dialog.setOnShowListener(unused -> {
-			Window window = dialog.getWindow();
-			if (window != null) {
-				window.setDimAmount(0.48f);
-				window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+	private static final class PreloadDetailsDialog extends BottomSheetDialog {
+		private final int expandDistance;
+		private final Rect sheetBounds = new Rect();
+		private float downX;
+		private float downY;
+		private boolean tracking;
+
+		PreloadDetailsDialog(Context context) {
+			super(context);
+			expandDistance = ExtraSettingsUi.dp(context, 24);
+		}
+
+		void setDetails(LinearLayout content) {
+			ScrollableBottomSheet.setContent(this, content);
+			// Material's automatic collapsed peek can shrink to a sliver on wide windows.
+			// Keep the expanded viewport in landscape and compact-height windows.
+			Configuration window = getContext().getResources().getConfiguration();
+			if (window.screenHeightDp > window.screenWidthDp && window.screenHeightDp >= 480) {
+				getBehavior().setFitToContents(false);
+				getBehavior().setState(BottomSheetBehavior.STATE_HALF_EXPANDED);
 			}
-			BottomSheetBehavior<FrameLayout> behavior = dialog.getBehavior();
-			FrameLayout bottomSheet = dialog.findViewById(com.google.android.material.R.id.design_bottom_sheet);
-			if (bottomSheet != null) {
-				ViewGroup.LayoutParams params = bottomSheet.getLayoutParams();
-				params.height = ViewGroup.LayoutParams.MATCH_PARENT;
-				bottomSheet.setLayoutParams(params);
-			}
-			behavior.setFitToContents(false);
-			behavior.setExpandedOffset(0);
-			behavior.setDraggable(true);
-			behavior.addBottomSheetCallback(new BottomSheetBehavior.BottomSheetCallback() {
-				@Override
-				public void onStateChanged(View bottomSheet, int newState) {
-					if (newState == BottomSheetBehavior.STATE_EXPANDED) {
-						behavior.setDraggable(false);
-					} else if (newState == BottomSheetBehavior.STATE_COLLAPSED || newState == BottomSheetBehavior.STATE_HALF_EXPANDED) {
-						behavior.setDraggable(true);
-					}
+		}
+
+		@Override public boolean dispatchTouchEvent(MotionEvent event) {
+			// Observe both the fixed handle and the body without taking gestures away
+			// from either one or enabling downward drags on the sheet itself.
+			if (getBehavior().getState() == BottomSheetBehavior.STATE_HALF_EXPANDED) {
+				switch (event.getActionMasked()) {
+					case MotionEvent.ACTION_DOWN:
+						downX = event.getX();
+						downY = event.getY();
+						View sheet = findViewById(com.google.android.material.R.id.design_bottom_sheet);
+						tracking = sheet.getGlobalVisibleRect(sheetBounds) && sheetBounds.contains((int) downX, (int) downY);
+						break;
+					case MotionEvent.ACTION_MOVE:
+					case MotionEvent.ACTION_UP:
+						float dy = downY - event.getY();
+						if (tracking && dy >= expandDistance && dy > Math.abs(event.getX() - downX)) {
+							getBehavior().setState(BottomSheetBehavior.STATE_EXPANDED);
+						}
+						break;
+					case MotionEvent.ACTION_POINTER_DOWN:
+					case MotionEvent.ACTION_CANCEL:
+						tracking = false;
+						break;
 				}
-
-				@Override
-				public void onSlide(View bottomSheet, float slideOffset) {
-				}
-			});
-			if (behavior.getState() == BottomSheetBehavior.STATE_EXPANDED) {
-				behavior.setDraggable(false);
 			}
-		});
-	}
-
-	private void installBottomSheetExpandOnScroll(ScrollView scrollView, BottomSheetDialog dialog) {
-		int expandDistance = ExtraSettingsUi.dp(context, 24);
-		final float[] downRawY = new float[1];
-		scrollView.setOnTouchListener((view, event) -> {
-			switch (event.getActionMasked()) {
-				case MotionEvent.ACTION_DOWN:
-					downRawY[0] = event.getRawY();
-					return false;
-				case MotionEvent.ACTION_MOVE:
-					if (downRawY[0] - event.getRawY() >= expandDistance) {
-						expandBottomSheet(dialog);
-					}
-					return false;
-				default:
-					return false;
-			}
-		});
-	}
-
-	private void expandBottomSheet(BottomSheetDialog dialog) {
-		BottomSheetBehavior<FrameLayout> behavior = dialog.getBehavior();
-		if (behavior.getState() != BottomSheetBehavior.STATE_EXPANDED) {
-			behavior.setDraggable(true);
-			behavior.setState(BottomSheetBehavior.STATE_EXPANDED);
+			return super.dispatchTouchEvent(event);
 		}
 	}
 
@@ -1402,24 +1331,19 @@ public final class SettingsPage {
 
 	private void showPreloadAdvancedBottomSheet(View anchor) {
 		try {
-			BottomSheetDialog dialog = new BottomSheetDialog(context);
-			dialog.setContentView(buildPreloadAdvancedSheetContent(dialog, repository.loadSettingsJson()));
-			configurePreloadAdvancedBottomSheetWindow(dialog);
+			PreloadDetailsDialog dialog = new PreloadDetailsDialog(context);
+			dialog.setDetails(buildPreloadAdvancedSheetContent(dialog, repository.loadSettingsJson()));
+			configureBottomSheetWindow(dialog);
 			dialog.show();
 		} catch (Exception exception) {
 			actions.showError(exception);
 		}
 	}
 
-	private View buildPreloadAdvancedSheetContent(BottomSheetDialog dialog, JSONObject settings) {
-		ScrollView scrollView = bottomSheetScrollView();
+	private LinearLayout buildPreloadAdvancedSheetContent(BottomSheetDialog dialog, JSONObject settings) {
 		LinearLayout content = ExtraSettingsUi.vertical(context);
 		int horizontalPadding = ExtraSettingsUi.dp(context, 20);
-		int bottomPadding = ExtraSettingsUi.dp(context, 28);
-		content.setPadding(horizontalPadding, ExtraSettingsUi.dp(context, 12), horizontalPadding, bottomPadding);
-		scrollView.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-		installBottomSheetExpandOnScroll(scrollView, dialog);
-		addBottomSheetDismissHandle(content, dialog);
+		content.setPadding(horizontalPadding, 0, horizontalPadding, ExtraSettingsUi.dp(context, 28));
 		content.addView(ExtraSettingsUi.iconTitleRow(context, R.drawable.ic_bolt_24, R.string.preload_advanced_title, R.string.preload_advanced_subtitle, null));
 		ExtraSettingsUi.addSmallSpacing(content, ExtraSettingsUi.body(context, R.string.preload_advanced_master_note));
 		addSwitchRow(content, R.drawable.ic_auto_awesome_24, R.string.preload_render_warmup_switch, R.string.preload_render_warmup_hint, settings.optBoolean("preload_render_warmup_enabled", false), checked -> repository.saveSetting(root -> root.put("preload_render_warmup_enabled", checked)));
@@ -1441,7 +1365,7 @@ public final class SettingsPage {
 		addSwitchRow(content, R.drawable.ic_layers_24, R.string.preload_gameplay_assets_switch, R.string.preload_gameplay_assets_hint, settings.optBoolean("preload_gameplay_assets_enabled", false), checked -> repository.saveSetting(root -> root.put("preload_gameplay_assets_enabled", checked)));
 		addSwitchRow(content, R.drawable.ic_list_24, R.string.preload_learned_assets_switch, R.string.preload_learned_assets_hint, settings.optBoolean("preload_learned_assets_enabled", true), checked -> repository.saveSetting(root -> root.put("preload_learned_assets_enabled", checked)));
 		addPreloadActions(content, dialog, false);
-		return scrollView;
+		return content;
 	}
 
 	private void addPreloadActions(LinearLayout content, BottomSheetDialog dialog, boolean optimized) {
