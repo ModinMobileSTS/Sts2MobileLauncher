@@ -2801,7 +2801,8 @@ public final class ExtraSettingsRepository {
 				zipDirectoryRecursive(rootDirectory, child, outputStream, normalizedPrefix);
 				continue;
 			}
-			if (!OsConstants.S_ISREG(mode)) throw new IOException("Not a regular backup file: " + child);
+			// Sockets/FIFOs such as CoreCLR debug pipes in files/tmp cannot be archived and are not data.
+			if (!OsConstants.S_ISREG(mode)) continue;
 			String relativePath = getRelativePath(rootDirectory, child);
 			outputStream.putNextEntry(new ZipEntry(normalizedPrefix + relativePath));
 			try (InputStream inputStream = new BufferedInputStream(new FileInputStream(child))) {
