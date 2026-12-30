@@ -1459,6 +1459,10 @@ Last error: %4$s</string>
     <string name="steam_logout">Logout</string>
     <string name="steam_logout_confirm_title">Remove Steam credentials?</string>
     <string name="steam_logout_confirm_message">This removes the saved refresh token and Steam Guard data from this app. Local payloads and saves are kept.</string>
+    <string name="steam_storage_reset_button">Reset local Steam login data</string>
+    <string name="steam_storage_reset_confirm_title">Reset local Steam login data?</string>
+    <string name="steam_storage_reset_confirm_message">This deletes the old encrypted Steam login data on this device so a new login can be saved again. Saves, payloads and mods are kept. You will need to sign in to Steam again.</string>
+    <string name="steam_storage_reset_done">Local Steam login data reset. You can sign in again now.</string>
     <string name="steam_logged_out">Steam account removed.</string>
     <string name="steam_username_hint">Steam account name</string>
     <string name="steam_password_hint">Steam password</string>

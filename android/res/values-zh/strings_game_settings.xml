@@ -1457,6 +1457,10 @@ SteamID64：%2$s
     <string name="steam_logout">退出登录</string>
     <string name="steam_logout_confirm_title">移除 Steam 凭据？</string>
     <string name="steam_logout_confirm_message">会从本应用删除已保存的 refresh token 和 Steam Guard 数据。本地游戏本体和存档会保留。</string>
+    <string name="steam_storage_reset_button">重置本机 Steam 登录数据</string>
+    <string name="steam_storage_reset_confirm_title">重置本机 Steam 登录数据？</string>
+    <string name="steam_storage_reset_confirm_message">会删除本机旧版加密的 Steam 登录数据，让新的登录信息可以重新保存。存档、游戏本体和 MOD 不受影响；重置后需要重新登录 Steam。</string>
+    <string name="steam_storage_reset_done">本机 Steam 登录数据已重置，现在可以重新登录了。</string>
     <string name="steam_logged_out">Steam 账号已移除。</string>
     <string name="steam_username_hint">Steam 账号名</string>
     <string name="steam_password_hint">Steam 密码</string>

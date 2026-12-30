@@ -2,6 +2,7 @@ package com.godot.game.steam.auth
 
 import android.app.Application
 import android.content.ComponentName
+import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
 import android.os.Looper
@@ -268,6 +269,46 @@ class SteamSignInTest {
             assertTrue(action(R.string.steam_signin_password)!!.isEnabled)
             assertNull(action(R.string.steam_guard_confirmation_open_button))
             assertEquals(0, activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    @Test fun restoredEncryptedStorageCanBeResetFromAccountPage() {
+        app.getSharedPreferences("sts2_steam_auth", Context.MODE_PRIVATE).edit()
+            .putString("account_name", "old-account").putString("refresh_token", "old-token").commit()
+        SteamAuthPreferencesShadow.setRestoredKeysetMismatch(true)
+        try {
+            Robolectric.buildActivity(SteamAccountActivity::class.java).use { controller ->
+                val activity = controller.get()
+                activity.setTheme(R.style.Theme_Sts2ExtraSettings)
+                controller.setup()
+                shadowOf(Looper.getMainLooper()).idle()
+                val root = activity.window.decorView
+                fun action(label: Int) = texts(root).firstOrNull { it.isShown && it.text.toString() == activity.getString(label) }
+                assertTrue(SteamAuthStore.readSnapshot(app).storageUnavailable)
+                val accountTab = action(R.string.steam_center_tab_account)
+                assertNotNull(accountTab)
+                accountTab!!.performClick()
+                shadowOf(Looper.getMainLooper()).idle()
+                assertNotNull(action(R.string.steam_health_storage))
+                assertFalse(action(R.string.steam_signin_qr)!!.isEnabled)
+                assertNull(action(R.string.steam_logout))
+                val reset = action(R.string.steam_storage_reset_button)
+                assertNotNull(reset)
+                reset!!.performClick()
+                shadowOf(Looper.getMainLooper()).idle()
+                val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+                dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+                shadowOf(Looper.getMainLooper()).idle()
+                val recovered = SteamAuthStore.readSnapshot(app)
+                assertFalse(recovered.storageUnavailable)
+                assertTrue(recovered.needsLogin())
+                assertNull(SteamAuthStore.readAuthMaterial(app))
+                assertNull(action(R.string.steam_storage_reset_button))
+                assertTrue(action(R.string.steam_signin_qr)!!.isEnabled)
+                assertTrue(action(R.string.steam_signin_password)!!.isEnabled)
+            }
+        } finally {
+            SteamAuthPreferencesShadow.setRestoredKeysetMismatch(false)
         }
     }
 

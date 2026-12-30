@@ -191,4 +191,21 @@ public class SteamAuthHealthTest {
 		assertEquals("", status().steamId64);
 		assertEquals(0L, status().lastSuccessfulConnectAtMs);
 	}
+
+	@Test public void explicitResetRecoversWhenEncryptedStorageCannotBeOpened() throws Exception {
+		login("old");
+		locked = true;
+		SteamAuthStore.AuthSnapshot unavailable = status();
+		assertTrue(unavailable.storageUnavailable);
+		assertFalse(unavailable.needsLogin());
+		assertThrows(SteamAuthStore.StorageException.class, () -> SteamAuthStore.savePendingAuthTransaction(context, request("new")));
+		// Explicit reset is the only path allowed to delete inaccessible encrypted prefs.
+		SteamAuthStore.clear(context);
+		locked = false;
+		SteamAuthStore.AuthSnapshot recovered = status();
+		assertFalse(recovered.storageUnavailable);
+		assertTrue(recovered.needsLogin());
+		assertNull(SteamAuthStore.readAuthMaterial(context));
+		assertEquals("test-token", login("fresh").refreshToken);
+	}
 }

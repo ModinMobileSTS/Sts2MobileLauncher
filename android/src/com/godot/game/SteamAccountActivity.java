@@ -1226,9 +1226,10 @@ public class SteamAccountActivity extends AppCompatActivity {
 	}
 
 	private void confirmLogout() {
+		boolean resetStorage = displayedAccount != null && displayedAccount.storageUnavailable;
 		new MaterialAlertDialogBuilder(this)
-			.setTitle(R.string.steam_logout_confirm_title)
-			.setMessage(R.string.steam_logout_confirm_message)
+			.setTitle(resetStorage ? R.string.steam_storage_reset_confirm_title : R.string.steam_logout_confirm_title)
+			.setMessage(resetStorage ? R.string.steam_storage_reset_confirm_message : R.string.steam_logout_confirm_message)
 			.setNegativeButton(android.R.string.cancel, null)
 			.setPositiveButton(android.R.string.ok, (dialog, which) -> {
 				if (busy || steamAuthActive) return;
@@ -1243,7 +1244,7 @@ public class SteamAccountActivity extends AppCompatActivity {
 				steamAuthActive = false;
 				updateAuthActionButtons();
 				refreshStatus();
-				showMessage(getString(R.string.steam_logged_out));
+				showMessage(getString(resetStorage ? R.string.steam_storage_reset_done : R.string.steam_logged_out));
 			})
 			.show();
 	}
@@ -1997,7 +1998,10 @@ public class SteamAccountActivity extends AppCompatActivity {
 			accountIdentity.setVisibility(visible);
 			accountFields.setVisibility(visible);
 			accountProfileIdView.setVisibility(visible);
-			logoutButton.setVisibility(visible);
+			// After a reinstall plus backup restore the old encrypted prefs can stay unreadable forever.
+			// Keep the explicit reset path reachable so a fresh login can be stored again.
+			logoutButton.setVisibility(loggedIn || snapshot.storageUnavailable ? View.VISIBLE : View.GONE);
+			logoutButton.setText(snapshot.storageUnavailable ? R.string.steam_storage_reset_button : R.string.steam_logout);
 			verifyLoginButton.setVisibility(snapshot.canVerify() ? View.VISIBLE : View.GONE);
 			boolean offer = requestedDownload != null && loggedIn && !snapshot.needsLogin();
 			continueDownload.setVisibility(offer ? View.VISIBLE : View.GONE);

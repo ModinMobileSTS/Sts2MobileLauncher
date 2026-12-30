@@ -1456,6 +1456,10 @@
     <string name="steam_logout">登出</string>
     <string name="steam_logout_confirm_title">移除 Steam 憑證？</string>
     <string name="steam_logout_confirm_message">會從本應用程式刪除已儲存的 refresh token 和 Steam Guard 資料。本機遊戲本體和存檔會保留。</string>
+    <string name="steam_storage_reset_button">重設本機 Steam 登入資料</string>
+    <string name="steam_storage_reset_confirm_title">重設本機 Steam 登入資料？</string>
+    <string name="steam_storage_reset_confirm_message">會刪除本機舊的加密 Steam 登入資料，讓新的登入資訊可以重新儲存。存檔、遊戲本體和 MOD 不受影響；重設後需要重新登入 Steam。</string>
+    <string name="steam_storage_reset_done">本機 Steam 登入資料已重設，現在可以重新登入了。</string>
     <string name="steam_logged_out">Steam 帳號已移除。</string>
     <string name="steam_username_hint">Steam 帳號名</string>
     <string name="steam_password_hint">Steam 密碼</string>
