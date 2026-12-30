@@ -325,7 +325,7 @@ public final class GamePage {
 		boolean verified = steam != null && steam.isVerified();
 		int tint = verified ? COLOR_ON_SECONDARY_CONTAINER : COLOR_ON_SURFACE_VARIANT;
 		((GradientDrawable) steamChip.getBackground()).setColor(verified ? COLOR_SECONDARY_CONTAINER : COLOR_SURFACE_CONTAINER_HIGH);
-		String glyph = verified ? "cloud_done" : steam != null && steam.needsLogin() ? "login" : "cloud_sync";
+		String glyph = verified ? "cloud_done" : steam != null && (steam.needsLogin() || steam.storageUnavailable) ? "login" : "cloud_sync";
 		steamIcon.setImageDrawable(MaterialSymbols.drawable(context, glyph, tint, 18));
 		steamLabel.setTextColor(tint);
 		String label = steam == null ? context.getString(R.string.steam_account_title)

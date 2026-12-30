@@ -10,7 +10,7 @@
     <string name="steam_health_verified_detail">上次通过 Steam 验证令牌：%1$s。</string>
     <string name="steam_health_unavailable_detail">暂时无法通过 Steam 验证已保存的令牌。请检查网络连接，稍后再试。</string>
     <string name="steam_health_rejected_detail">Steam 拒绝了已保存的令牌，可能已过期或被撤销。请重新登录。</string>
-    <string name="steam_health_storage_detail">暂时无法访问 Steam 加密存储，可先解锁设备后重试；如果卸载重装或恢复备份后一直如此，请点下方「重置本机 Steam 登录数据」后重新登录。未删除已保存的登录信息。</string>
+    <string name="steam_health_storage_detail">暂时无法访问 Steam 加密存储，可先解锁设备后重试；如果卸载重装或恢复备份后一直如此，请到「Steam → 账号安全」点「重置本机 Steam 登录数据」后重新登录。未删除已保存的登录信息。</string>
     <string name="steam_health_check_again">无法确认当前 Steam 账号，请核对账号后重试。</string>
     <string name="steam_health_badge">Steam · %1$s</string>
     <string name="steam_health_account_badge">%1$s · %2$s</string>

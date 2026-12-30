@@ -200,8 +200,10 @@ public class SteamAccountActivity extends AppCompatActivity {
             customManifestMode = savedInstanceState.getBoolean("custom_manifest");
             manualManifestMode = savedInstanceState.getBoolean("manual_manifest");
             if (savedInstanceState.getBoolean("payload_imported")) recordPayloadImportResult();
-        } else if (getIntent().getBooleanExtra(EXTRA_ACCOUNT_IF_NEEDED, false) && SteamAuthStore.readSnapshot(this).needsLogin()) {
-            selectedTab = TAB_ACCOUNT;
+        } else if (getIntent().getBooleanExtra(EXTRA_ACCOUNT_IF_NEEDED, false)) {
+            SteamAuthStore.AuthSnapshot snapshot = SteamAuthStore.readSnapshot(this);
+            // Unreadable encrypted storage also needs the account page, where the reset action lives.
+            if (snapshot.needsLogin() || snapshot.storageUnavailable) selectedTab = TAB_ACCOUNT;
         }
 		buildUi();
         if (savedInstanceState != null) {
@@ -730,8 +732,15 @@ public class SteamAccountActivity extends AppCompatActivity {
             manifestListBlock.addView(manifestChoices);
             manifestRefreshButton = ExtraSettingsUi.outlineButton(this, R.string.steam_manifest_refresh, R.drawable.ic_sync_24);
             manifestRefreshButton.setOnClickListener(v -> {
-                if (SteamAuthStore.readSnapshot(this).needsLogin()) showLoginDialog();
-                else loadCurrentManifests();
+                SteamAuthStore.AuthSnapshot snapshot = SteamAuthStore.readSnapshot(this);
+                if (snapshot.storageUnavailable) {
+                    manifestListStatus.setText(R.string.steam_manifest_list_login_required);
+                    showMessage(snapshot.statusDetail(this));
+                } else if (snapshot.needsLogin()) {
+                    showLoginDialog();
+                } else {
+                    loadCurrentManifests();
+                }
             });
             ExtraSettingsUi.addSmallSpacing(manifestListBlock, manifestRefreshButton);
 
@@ -820,7 +829,13 @@ public class SteamAccountActivity extends AppCompatActivity {
 
     private void loadCurrentManifests() {
         if (manifestListLoading || busy || steamAuthActive) return;
-        if (SteamAuthStore.readSnapshot(this).needsLogin()) {
+        SteamAuthStore.AuthSnapshot snapshot = SteamAuthStore.readSnapshot(this);
+        if (snapshot.storageUnavailable) {
+            manifestListStatus.setText(R.string.steam_manifest_list_login_required);
+            showMessage(snapshot.statusDetail(this));
+            return;
+        }
+        if (snapshot.needsLogin()) {
             manifestListStatus.setText(R.string.steam_manifest_list_login_required);
             return;
         }
@@ -1757,6 +1772,10 @@ public class SteamAccountActivity extends AppCompatActivity {
 
 	private void sync(CloudSyncQueue.Action action, boolean force) {
 		if (busy || steamAuthActive) return;
+		if (displayedAccount.storageUnavailable) {
+			showMessage(displayedAccount.statusDetail(this));
+			return;
+		}
 		if (displayedAccount.needsLogin()) {
 			showLoginDialog();
 			return;

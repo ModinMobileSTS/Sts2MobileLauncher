@@ -276,8 +276,9 @@ class SteamSignInTest {
         app.getSharedPreferences("sts2_steam_auth", Context.MODE_PRIVATE).edit()
             .putString("account_name", "old-account").putString("refresh_token", "old-token").commit()
         SteamAuthPreferencesShadow.setRestoredKeysetMismatch(true)
+        val intent = Intent(app, SteamAccountActivity::class.java).putExtra(SteamAccountActivity.EXTRA_ACCOUNT_IF_NEEDED, true)
         try {
-            Robolectric.buildActivity(SteamAccountActivity::class.java).use { controller ->
+            Robolectric.buildActivity(SteamAccountActivity::class.java, intent).use { controller ->
                 val activity = controller.get()
                 activity.setTheme(R.style.Theme_Sts2ExtraSettings)
                 controller.setup()
@@ -285,10 +286,7 @@ class SteamSignInTest {
                 val root = activity.window.decorView
                 fun action(label: Int) = texts(root).firstOrNull { it.isShown && it.text.toString() == activity.getString(label) }
                 assertTrue(SteamAuthStore.readSnapshot(app).storageUnavailable)
-                val accountTab = action(R.string.steam_center_tab_account)
-                assertNotNull(accountTab)
-                accountTab!!.performClick()
-                shadowOf(Looper.getMainLooper()).idle()
+                // A login-required entry must land on the account page even while storage is unreadable.
                 assertNotNull(action(R.string.steam_health_storage))
                 assertFalse(action(R.string.steam_signin_qr)!!.isEnabled)
                 assertNull(action(R.string.steam_logout))
