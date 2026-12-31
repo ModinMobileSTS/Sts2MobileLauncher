@@ -64,18 +64,26 @@ final class LogArchive {
 	private static void write(Context context, OutputStream output, List<? extends Entry> entries, boolean attachLaunch) throws IOException {
 		Set<String> usedNames = new HashSet<>();
 		try (ZipOutputStream zip = new ZipOutputStream(new BufferedOutputStream(output))) {
+			File root = context.getFilesDir();
+			ReportStore[] stores = ReportStore.values();
 			for (Entry entry : entries) {
-				boolean report = ExitReportStore.isReportName(entry.file.getName())
-					&& entry.archivePath.equals(INTERNAL + "/" + ExitReports.DIRECTORY + "/" + entry.file.getName());
-				if (report && !new ExitReportStore(context.getFilesDir()).exists(entry.file.getName())) {
-					throw new IOException(context.getString(R.string.log_file_viewer_missing));
+				ReportStore report = null;
+				for (ReportStore store : stores) {
+					if (store.isReportName(entry.file.getName())
+							&& entry.archivePath.equals(INTERNAL + "/" + store.directoryName + "/" + entry.file.getName())) {
+						if (!store.matches(root, entry.file) || !store.exists(root, entry.file.getName())) {
+							throw new IOException(context.getString(R.string.log_file_viewer_missing));
+						}
+						report = store;
+						break;
+					}
 				}
 				zip.putNextEntry(new ZipEntry(uniqueName(entry.archivePath, usedNames)));
 				try (FileInputStream input = new FileInputStream(entry.file)) {
 					FileBrowserSupport.copyStream(input, zip);
 				}
 				zip.closeEntry();
-				if (attachLaunch && report) {
+				if (attachLaunch && report == ReportStore.EXIT) {
 					AndroidLaunchLog.Attachment launch = ExitReports.launchForReport(context, entry.file.getName());
 					if (launch != null) {
 						zip.putNextEntry(new ZipEntry(uniqueName(INTERNAL + "/" + launch.relativePath(), usedNames)));

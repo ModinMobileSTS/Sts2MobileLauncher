@@ -211,6 +211,7 @@ public final class Sts2LogcatCollector {
 				return;
 			}
 			appendRawLocked(logFile, line);
+			GameHangWatchdog.observeLog(line);
 			Consumer<String> listener = loadingScreen;
 			if (listener != null) listener.accept(line);
 		}

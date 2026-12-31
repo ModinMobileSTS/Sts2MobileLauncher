@@ -23,7 +23,6 @@ import java.util.concurrent.FutureTask;
 
 /** Recover system diagnostics from the next process, never in a native signal handler. */
 final class ExitReports {
-    static final String DIRECTORY = "exit-reports";
     private static final String TAG = "Sts2Exit";
     private static final String PREFS = "sts2_process_exits";
     private static final String OFF = "sts2:off";
@@ -66,28 +65,36 @@ final class ExitReports {
         for (int depth = 0; failure != null && depth < 6; depth++, failure = failure.getCause()) {
             if (depth != 0) frames.append("Caused by: ");
             frames.append(failure.getClass().getName()).append('\n');
-            int count = 0;
-            for (StackTraceElement frame : failure.getStackTrace()) {
-                if (++count > 64 || frames.length() > 24576) break;
-                String symbol = frame.getClassName() + "." + frame.getMethodName();
-                if (symbol.length() <= 280 && symbol.matches("[a-zA-Z0-9_.$<>-]+")) {
-                    frames.append("    at ").append(symbol).append(":").append(frame.getLineNumber()).append('\n');
-                }
-            }
+            appendFrames(frames, failure.getStackTrace());
         }
         return frames.toString();
     }
 
+    static void appendFrames(StringBuilder frames, StackTraceElement[] stack) {
+        int count = 0;
+        for (StackTraceElement frame : stack) {
+            if (++count > 64 || frames.length() > 24576) break;
+            String symbol = frame.getClassName() + "." + frame.getMethodName();
+            if (symbol.length() <= 280 && symbol.matches("[a-zA-Z0-9_.$<>-]+")) {
+                frames.append("    at ").append(symbol).append(":").append(frame.getLineNumber()).append('\n');
+            }
+        }
+    }
+
     // Called from the existing preparation worker, after settings and the bundled pack are resolved.
-    static void preparing(Context context, LaunchProfileManager profiles, ExtraSettingsRepository repository, AndroidLaunchLog log) {
-        if (Build.VERSION.SDK_INT < 30 || collection == null) return;
+    static String preparing(Context context, LaunchProfileManager profiles, ExtraSettingsRepository repository, AndroidLaunchLog log) {
+        String details = "";
         try {
             boolean enabled = enabled(context);
-            String details = enabled ? ExitLaunchContext.capture(context, profiles, repository) : "";
-            History.mark(context, enabled, "game_launch", details, log);
+            GameHangWatchdog.newLaunch(context, enabled);
+            if (enabled) details = ExitLaunchContext.capture(context, profiles, repository);
+            if (Build.VERSION.SDK_INT >= 30 && collection != null) {
+                History.mark(context, enabled, "game_launch", details, log);
+            }
         } catch (RuntimeException failure) {
             warn(failure);
         }
+        return details;
     }
 
     static void gameStarted(Context context) {
@@ -113,7 +120,7 @@ final class ExitReports {
         long age = System.currentTimeMillis() - time;
         if (time <= data.getLong("launch_time", 0) || age < 0 || age > DAY) return null;
         String name = data.getString("latest", null);
-        return ExitReportStore.isReportName(name) ? name : null;
+        return ReportStore.EXIT.isReportName(name) ? name : null;
     }
 
     // Both callers are workers. Never wait for Android's exit history on the UI thread.
@@ -137,7 +144,7 @@ final class ExitReports {
 
     static String latestForViewer(Context context) {
         String name = latest(context, true);
-        return name == null ? null : DIRECTORY + "/" + name;
+        return name == null ? null : ReportStore.EXIT.directoryName + "/" + name;
     }
 
     record Anr(String name, long time, boolean startup) {}
@@ -151,7 +158,7 @@ final class ExitReports {
         // A non-ANR exit may include an earlier ANR trace. Only the exit reason counts.
         if (name == null || !name.endsWith("-anr.log")) return null;
         SharedPreferences data = prefs(context);
-        if (name.equals(data.getString("anr_shown", null)) || !new ExitReportStore(context.getFilesDir()).exists(name)) return null;
+        if (name.equals(data.getString("anr_shown", null)) || !ReportStore.EXIT.exists(context.getFilesDir(), name)) return null;
         return new Anr(name, data.getLong("latest_time", 0), data.getBoolean("latest_launch", false));
     }
 
@@ -244,7 +251,7 @@ final class ExitReports {
             String latest = data.getString("latest", "");
             long newest = data.getLong("latest_time", 0);
             boolean latestLaunch = data.getBoolean("latest_launch", false);
-            ExitReportStore store = new ExitReportStore(context.getFilesDir());
+            File root = context.getFilesDir();
             int count = 0;
             for (ApplicationExitInfo info : records) {
                 if (Thread.currentThread().isInterrupted()) return;
@@ -260,8 +267,8 @@ final class ExitReports {
                 processed.add(name);
                 // History is newest-first. Remember older IDs too so pruning or user deletion
                 // cannot bring them back at the next launch.
-                if (++count > ExitReportStore.LIMIT) continue;
-                boolean retry = viewer && name.equals(pending) && store.exists(name);
+                if (++count > ReportStore.LIMIT) continue;
+                boolean retry = viewer && name.equals(pending) && ReportStore.EXIT.exists(root, name);
                 if (seen.contains(name) && !retry) continue;
                 // Some ROMs create a separate native tombstone record without the app summary.
                 // Only use our immediately previous session if its PID and time interval agree.
@@ -278,7 +285,7 @@ final class ExitReports {
                 boolean missing = trace.startsWith("trace=unavailable");
                 if (retry && missing) continue;
                 try {
-                    store.publish(name, time, report(info, kind, snapshot, trace));
+                    ReportStore.EXIT.publish(root, name, time, report(info, kind, snapshot, trace));
                 } catch (IOException failure) {
                     processed.remove(name);
                     warn(failure);
@@ -292,7 +299,7 @@ final class ExitReports {
                     pending = missing ? name : "";
                 }
             }
-            store.prune(now - 7 * DAY);
+            ReportStore.EXIT.prune(root, now - 7 * DAY);
             if (!processed.equals(seen) || !pending.equals(data.getString("pending", ""))
                     || !latest.equals(data.getString("latest", ""))) {
                 data.edit().putStringSet("seen", processed).putString("latest", latest)

@@ -767,9 +767,8 @@ public class LogFileViewerActivity extends AppCompatActivity {
 			stateText.setVisibility(View.VISIBLE);
 		}
 		updateWrapWidth();
-		// Exit reports lead with the failing thread. Ordinary streaming logs are newest at the end.
-		if (!ExitReportStore.isReportName(sourceFile.getName())
-				|| !new File(getFilesDir(), ExitReports.DIRECTORY).equals(sourceFile.getParentFile())) {
+		// Reports start with the incident. Streaming logs are newest at the end.
+		if (!ReportStore.EXIT.matches(getFilesDir(), sourceFile) && !ReportStore.HANG.matches(getFilesDir(), sourceFile)) {
 			scrollToBottom(false);
 		}
 	}

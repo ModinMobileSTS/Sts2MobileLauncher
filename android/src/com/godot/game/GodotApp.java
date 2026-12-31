@@ -100,6 +100,7 @@ public class GodotApp extends GodotActivity {
 	private FloatingMouseInputController floatingMouseInputController;
 	private BuiltinKeyboardController builtinKeyboardController;
 	private PerformanceRecorder performanceRecorder;
+	private GameHangWatchdog hangWatchdog;
 	private GodotKeyboardHost keyboardHostPlugin;
 	private GodotInputSourceHost inputSourceHostPlugin;
 	private GodotMixerHost mixerHostPlugin;
@@ -173,6 +174,9 @@ public class GodotApp extends GodotActivity {
 				launchLog = launch.log();
 				configureGameBeforeGodot(launch.steamId());
 				AndroidLaunchLog.configureNative(launchLog);
+				if (launchSettings.loggingEnabled()) {
+					hangWatchdog = new GameHangWatchdog(getApplicationContext(), launch.diagnostics());
+				}
 				updateNativeLoadingState(62, R.string.native_loading_engine);
 				super.onCreate(savedInstanceState);
 			});
@@ -562,6 +566,7 @@ public class GodotApp extends GodotActivity {
 		currentInstance = this;
 		currentResumed = true;
 		currentWindowFocused = hasWindowFocus();
+		if (hangWatchdog != null) hangWatchdog.setInteractive(currentWindowFocused);
 		if (performanceRecorder == null) {
 			performanceRecorder = PerformanceRecorder.startIfEnabled(this, powerSavingModeAtLaunch);
 		}
@@ -588,6 +593,7 @@ public class GodotApp extends GodotActivity {
 		disableOrientationEventListener();
 		currentResumed = false;
 		currentWindowFocused = false;
+		if (hangWatchdog != null) hangWatchdog.setInteractive(false);
 		if (performanceRecorder != null) {
 			performanceRecorder.stop();
 			performanceRecorder = null;
@@ -836,6 +842,7 @@ public class GodotApp extends GodotActivity {
 		super.onWindowFocusChanged(hasFocus);
 		if (redirectingBeforeEngine) return;
 		currentWindowFocused = hasFocus;
+		if (hangWatchdog != null) hangWatchdog.setInteractive(currentResumed && hasFocus);
 		if (inputSourceHostPlugin != null) {
 			inputSourceHostPlugin.onWindowFocusChanged(hasFocus);
 		}
@@ -861,6 +868,10 @@ public class GodotApp extends GodotActivity {
 			// interaction state may belong to a different instance.
 			super.onDestroy();
 			return;
+		}
+		if (hangWatchdog != null) {
+			hangWatchdog.close();
+			hangWatchdog = null;
 		}
 		if (bionicSteam != null) {
 			bionicSteam.stop();
@@ -908,9 +919,8 @@ public class GodotApp extends GodotActivity {
 		updateNativeLoadingState(100, R.string.native_loading_ready);
 		runOnUiThread(() -> {
 			NativeGameLoadingScreen screen = nativeLoadingScreen;
-			if (screen != null) {
-				screen.post(this::dismissNativeLoadingScreen);
-			}
+			if (screen != null) screen.post(this::finishGameLoading);
+			else finishGameLoading();
 		});
 		ExitReports.gameStarted(this);
 		StartupHealthTracker.markGameLaunchFinished(this);
@@ -926,6 +936,14 @@ public class GodotApp extends GodotActivity {
 			}
 			onGodotMainLoopStartedForKeyboard();
 		});
+	}
+
+	private void finishGameLoading() {
+		dismissNativeLoadingScreen();
+		if (hangWatchdog != null && currentInstance == this) {
+			var render = getGodot().getRenderView();
+			hangWatchdog.start(render == null ? null : render.getView().getHolder(), isGameWindowInteractive());
+		}
 	}
 
 	public static void applySelectedScreenOrientationFromGame() {

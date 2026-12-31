@@ -87,7 +87,7 @@ public final class AnrReportActivity extends AppCompatActivity {
 		super.onCreate(state);
 		name = getIntent().getStringExtra(REPORT);
 		time = getIntent().getLongExtra(EXIT_TIME, 0);
-		if (!ExitReportStore.isReportName(name) || !name.endsWith("-anr.log")) {
+		if (!ReportStore.EXIT.isReportName(name) || !name.endsWith("-anr.log")) {
 			finish();
 			return;
 		}
@@ -231,11 +231,11 @@ public final class AnrReportActivity extends AppCompatActivity {
 						});
 					}
 				}
-				if (!new ExitReportStore(getFilesDir()).exists(name)) {
+				if (!ReportStore.EXIT.exists(getFilesDir(), name)) {
 					runOnUiThread(() -> message(R.string.log_file_viewer_missing));
 					return;
 				}
-				String path = ExitReports.DIRECTORY + "/" + name;
+				String path = ReportStore.EXIT.directoryName + "/" + name;
 				File file = new File(getFilesDir(), path);
 				Intent next;
 				if (action == Action.VIEW) {

@@ -65,7 +65,7 @@ public final class GameLaunchPreparationManager {
 	private static final String EXTRA_HANDOFF = "com.godot.game.PREPARED_LAUNCH";
 	private static final AtomicReference<PreparedLaunch> PENDING = new AtomicReference<>();
 	record PreparedLaunch(String id, File modsRoot, File gameDir, File logsDir, String profile,
-		String steamId, String logLevel, boolean compatEnabled, AndroidLaunchLog log) {}
+		String steamId, String logLevel, boolean compatEnabled, AndroidLaunchLog log, String diagnostics) {}
 
 	private final Context context;
 	private final CompatPackManager.BundledAssets assets;
@@ -124,7 +124,7 @@ public final class GameLaunchPreparationManager {
 		File logsDir = launchProfiles.logsRootDir(selected);
 		File gameDir = launchProfiles.gameDir(selected);
 		AndroidLaunchLog launchLog = logDiagnostics ? AndroidLaunchLog.begin(context.getFilesDir(), logsDir) : null;
-		ExitReports.preparing(context, launchProfiles, repository, launchLog);
+		String diagnostics = ExitReports.preparing(context, launchProfiles, repository, launchLog);
 		String steamId = selectedSteamId();
 		if (steamId != null) {
 			BionicSteamMode.requireSelectedCompat(context);
@@ -155,7 +155,7 @@ public final class GameLaunchPreparationManager {
 			throw new IOException("Launch profile changed during preparation");
 		}
 		prepared = new PreparedLaunch(UUID.randomUUID().toString(), modsRoot, gameDir, logsDir, profile,
-			steamId, logLevel, settings.compatEnabled(), launchLog);
+			steamId, logLevel, settings.compatEnabled(), launchLog, diagnostics);
 		Log.i(TAG, "DIAG prepareForLaunch end elapsed_ms=" + (System.currentTimeMillis() - startedAt));
 	}
 

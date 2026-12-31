@@ -141,6 +141,44 @@ public class LogViewerActivityTest {
         assertEquals(View.VISIBLE, activity.findViewById(R.id.log_crash_banner).getVisibility());
     }
 
+    @Test public void recentHangIsAvailableBeforeTraversalAlongsideAnExitButNeverReplacesTheCrashBanner() throws Exception {
+        advanceScan();
+        finishScan();
+        long timestamp = System.currentTimeMillis() - 1000;
+        String exit = "exit-reports/exit-" + timestamp + "-1234-native.log";
+        shadowOf(activity.getSystemService(ActivityManager.class)).addApplicationExitInfo(
+                org.robolectric.shadows.ShadowActivityManager.ApplicationExitInfoBuilder.newBuilder()
+                        .setTimestamp(timestamp).setProcessName(activity.getPackageName())
+                        .setPid(1234).setReason(ApplicationExitInfo.REASON_CRASH_NATIVE).build());
+        var clock = new GameHangWatchdogTest.Clock();
+        GameHangWatchdog watch = new GameHangWatchdog(activity, "managed_runtime=mono\n", clock);
+        try {
+            watch.start(null, true);
+            PerformanceRecorder.beginFrame();
+            clock.advance(11000);
+        } finally {
+            watch.close();
+        }
+        String hang = GameHangWatchdog.latestForViewer(activity, System.currentTimeMillis());
+        assertNotNull(hang);
+        log(activity.external, hang, 75);
+        activity.internal = new PausedRoot(activity.internal);
+        activity.external = new PausedRoot(activity.external);
+        assertTrue(toolbar.getMenu().performIdentifierAction(R.id.action_refresh_logs, 0));
+        awaitScan(activity.internal);
+        assertEquals(Set.of("internal-files/instances/a/logs/godot.log", "external-files/logs/sts2.log",
+                "internal-files/" + exit, "internal-files/" + hang), share(latest));
+        assertEquals(Set.of("internal-files/" + exit), share(activity.findViewById(R.id.log_crash_banner_action)));
+        advanceScan();
+        finishScan();
+        search("hang-");
+        assertTrue(firstRow().performLongClick());
+        assertEquals(Set.of("internal-files/" + hang), shareSelected());
+        Files.delete(new File(activity.internal, hang).toPath());
+        Files.createSymbolicLink(new File(activity.internal, hang).toPath(), new File(activity.external, hang).toPath());
+        assertNull(GameHangWatchdog.latestForViewer(activity, System.currentTimeMillis()));
+    }
+
     @Test public void interruptedStartupIncludesOnlyThatLaunchEvenWithoutRuntimeLogs() throws Exception {
         advanceScan();
         finishScan();

@@ -134,6 +134,7 @@ public final class PerformanceRecorder {
 	}
 
 	public static void beginFrame() {
+		GameHangWatchdog.beginFrame();
 		PerformanceRecorder r = active.get();
 		if (r == null) return;
 		if (r.frameThread != null) r.memory.previousBytes = -1; // abandoned draw
@@ -146,11 +147,13 @@ public final class PerformanceRecorder {
 	}
 
 	public static void beforeSwap() {
+		GameHangWatchdog.phase("egl_swap");
 		PerformanceRecorder r = active.get();
 		if (r != null && r.frameThread == Thread.currentThread()) r.swapStartNs = SystemClock.elapsedRealtimeNanos();
 	}
 
 	public static void afterSwap(int status) {
+		GameHangWatchdog.phase("between_frames");
 		PerformanceRecorder r = active.get();
 		if (r == null || r.frameThread != Thread.currentThread() || r.swapStartNs < 0) return;
 		r.finishFrame(false, status == EGL14.EGL_SUCCESS);
@@ -160,6 +163,7 @@ public final class PerformanceRecorder {
 	}
 
 	public static void afterVulkanStep() {
+		GameHangWatchdog.phase("between_frames");
 		PerformanceRecorder r = active.get();
 		if (r != null && r.frameThread == Thread.currentThread()) r.finishFrame(true, true);
 	}
