@@ -160,7 +160,8 @@ def stage(out, mode):
             raise ValueError('Rebuild the dual Spine extension with tools/android/native/build-spine.sh')
         check_manifest(spine / 'recipe.sha256', HERE, ['build-spine.sh', 'spine-profile.json', 'spine-skinning.patch',
                                                      'spine-pose.patch', 'spine-empty.patch', 'spine-retain.patch',
-                                                     'spine-balance.patch', 'spine-cpu.patch', 'spine-skinning.h'])
+                                                     'spine-balance.patch', 'spine-cpu.patch', 'spine-wrapper-lifetime.patch',
+                                                     'spine-skinning.h'])
         check_manifest(spine / 'SHA256SUMS', spine, [SPINE, 'Spine-Runtimes.txt', 'godot-cpp.txt'])
         notices.update({name: spine / name for name in ('Spine-Runtimes.txt', 'godot-cpp.txt')})
     if has_coreclr:

@@ -28,6 +28,8 @@
 
 With a matching full pack, Power optimization also uses lighter shaders for recognized water, fire, attack, form and card effects. Ripples, impact flashes and Doom tints can look different. The menu stops blurring when clear, and the damage vignette stops drawing between hits. Shader compatibility is a separate setting. To compare with the original effects, turn off Power optimization and restart the game.
 
+The updated dual-runtime APK fixes a crash when Spine animations start while previous animation callbacks are being collected. Updating the compatibility pack alone cannot replace the native extension. The matching full pack also keeps the Necrobinder and Osty flames moving with Power optimization on.
+
 Power optimization also reduces particle density in waterfalls, sand, mist, combat bursts, character effects, events and menus. Some drifting sparks follow simpler paths. Card trails still fade out; effects tied to reward amounts, healing or completion signals keep their original controls.
 
 In supported unmodded games, Power optimization skips repeated updates to a stationary audio listener and unnecessary parameter lookups for simple sound effects. On Android 9 or later it can also reduce silent mixing at zero media volume on the built-in speaker. With the [playback bridge](doc/build/building-and-packaging.md#fmod-16k), normal playback skips a verified zero-gain EQ band and feeds bank data directly into the decoder's input buffer. Neither mode changes sampling, buffers, voice limits or update rate.

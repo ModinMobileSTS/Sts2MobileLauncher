@@ -1,0 +1,119 @@
+--- a/spine_godot/SpineCommon.h
++++ b/spine_godot/SpineCommon.h
+@@ -31,6 +31,8 @@
+ #ifndef SPINE_COMMON_H
+ #define SPINE_COMMON_H
+ 
++#include <memory>
++
+ #ifdef SPINE_GODOT_EXTENSION
+ #include <godot_cpp/core/version.hpp>
+ 
+@@ -136,22 +138,28 @@
+ 	}
+ 
+ 	template<typename OWNER, typename OBJECT>
+-	void _set_spine_object_internal(const OWNER *_owner, OBJECT *_object) {
++	bool _assign_spine_object(const OWNER *_owner, OBJECT *_object) {
+ 		if (spine_owner) {
+ 			ERR_PRINT("Owner already set.");
+-			return;
++			return false;
+ 		}
+ 		if (spine_object) {
+ 			ERR_PRINT("Object already set.");
+-			return;
++			return false;
+ 		}
+ 		if (!_owner) {
+ 			ERR_PRINT("Owner must not be null.");
+-			return;
++			return false;
+ 		}
+ 
+ 		spine_owner = (Object *) _owner;
+ 		spine_object = _object;
++		return true;
++	}
++
++	template<typename OWNER, typename OBJECT>
++	void _set_spine_object_internal(const OWNER *_owner, OBJECT *_object) {
++		if (!_assign_spine_object(_owner, _object)) return;
+ #if VERSION_MAJOR > 3
+ 		spine_owner->connect(SNAME("_internal_spine_objects_invalidated"), callable_mp(this, &SpineObjectWrapper::spine_objects_invalidated));
+ #else
+@@ -165,20 +173,29 @@
+ 
+ class SpineSprite;
+ 
++// Godot Nodes have no signal mutex. A managed callback can release its track
++// or event on the finalizer thread while the sprite starts another animation.
++// Weak epochs never disconnect from the Node and do not keep its pose alive.
++struct SpineSpriteEpoch {
++	static std::weak_ptr<SpineSpriteEpoch> current(const SpineSprite *sprite);
++};
++
+ template<typename OBJECT>
+ class SpineSpriteOwnedObject : public SpineObjectWrapper {
++	std::weak_ptr<SpineSpriteEpoch> epoch;
++
+ public:
+ 	void set_spine_object(const SpineSprite *_owner, OBJECT *_object) {
+-		_set_spine_object_internal(_owner, _object);
++		if (_assign_spine_object(_owner, _object)) epoch = SpineSpriteEpoch::current(_owner);
+ 	}
+ 
+ 	OBJECT *get_spine_object() {
+-		return (OBJECT *) _get_spine_object_internal();
++		return epoch.expired() ? nullptr : (OBJECT *) _get_spine_object_internal();
+ 	}
+ 
+ 	SpineSprite *get_spine_owner() {
+-		return (SpineSprite *) _get_spine_owner_internal();
++		return epoch.expired() ? nullptr : (SpineSprite *) _get_spine_owner_internal();
+ 	}
+ };
+ 
+ class SpineSkeletonDataResource;
+--- a/spine_godot/SpineSprite.h
++++ b/spine_godot/SpineSprite.h
+@@ -162,6 +162,8 @@
+ 	GDCLASS(SpineSprite, Node2D)
+ 
+ 	friend class SpineBone;
++	friend struct SpineSpriteEpoch;
++	std::shared_ptr<SpineSpriteEpoch> wrapper_epoch;
+ 
+ protected:
+ 	Ref<SpineSkeletonDataResource> skeleton_data_res;
+--- a/spine_godot/SpineSprite.cpp
++++ b/spine_godot/SpineSprite.cpp
+@@ -619,7 +619,12 @@
+ 	statics.sprite_count++;
+ }
+ 
++std::weak_ptr<SpineSpriteEpoch> SpineSpriteEpoch::current(const SpineSprite *sprite) {
++	return sprite->wrapper_epoch;
++}
++
+ SpineSprite::~SpineSprite() {
++	wrapper_epoch.reset();
+ 	delete skeleton_clipper;
+ 	auto statics = SpineSpriteStatics::instance();
+ 	statics.sprite_count--;
+@@ -639,6 +644,7 @@
+ 
+ void SpineSprite::on_skeleton_data_changed() {
+ 	remove_meshes();
++	wrapper_epoch.reset();
+ 	skeleton.unref();
+ 	animation_state.unref();
+ 	emit_signal(SNAME("_internal_spine_objects_invalidated"));
+@@ -655,6 +661,7 @@
+ 	}
+ 
+ 	if (skeleton_data_res.is_valid() && skeleton_data_res->is_skeleton_data_loaded()) {
++		wrapper_epoch = std::make_shared<SpineSpriteEpoch>();
+ 		skeleton = Ref<SpineSkeleton>(memnew(SpineSkeleton));
+ 		skeleton->set_spine_sprite(this);
+ 

@@ -26,7 +26,8 @@ mkdir -p "$work/src/godot-cpp" "$work/src/spine_godot/spine-cpp" "$out" "$root/s
 git -C "$root/spine-runtimes" archive "$spine:spine-godot" SConstruct methods.py spine_godot spine_godot_extension.gdextension | tar -xC "$work/src"
 git -C "$root/spine-runtimes" archive "$spine:spine-cpp/spine-cpp" src include | tar -xC "$work/src/spine_godot/spine-cpp"
 git -C "$root/godot-cpp" archive "$cpp" | tar -xC "$work/src/godot-cpp"
-patches=(spine-skinning.patch spine-pose.patch spine-empty.patch spine-retain.patch spine-balance.patch spine-cpu.patch)
+patches=(spine-skinning.patch spine-pose.patch spine-empty.patch spine-retain.patch spine-balance.patch spine-cpu.patch
+         spine-wrapper-lifetime.patch)
 for change in "${patches[@]}"; do
     (cd "$work/src" && patch --batch -p1 --fuzz=0 < "$here/$change")
 done

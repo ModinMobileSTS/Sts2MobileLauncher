@@ -106,6 +106,7 @@
 - `PowerWorldLayers` 只重挂暗港普通房间远景 00 的画布 RID，01 只取底图，灯光和角色仍实时绘制。以 `PowerSavingScenery.EffectiveSize` 计算 75% 目标，稳定时 24 Hz；换图、显隐、移除或脚本变化还原。`PowerCardFaces` 仅缓存静止格子中连续的普通插画和卡框，最多 24 张、8 MiB、每帧两张；滚动、费用/文字覆盖、缩放、着色与回池不可留下旧内容。
 - `PowerUnderlay` 仅在无 MOD 单人战斗已经暂停且背板稳定时复用战场，不冻结处理、输入、前景或整个根视口。只在实际捕获期间持有房间 `_sts2_combat_snapshot`，`CombatSpineVisibility` 不把暂时退出画布当成离屏。关闭、过渡、失焦、尺寸或归属变化必须恢复。三类文件同步 legacy 清单；`FramePreparation.Tests -- --power-only` 覆盖两种布局、真实场景和像素、模拟输入及重入，另跑 `CombatHotPath.Tests -- --visibility-only`。
 - `PowerSavingSpine` 覆盖原版与普通 MOD，精简的是随角色挂载的装饰效果，不动骨骼时间轴、槽顺序或攻击信号，不可批量清空 `SpineSlotNode` 材质。开关与预热、遮挡暂停独立；`FramePreparation.Tests` 需覆盖 MOD 效果与重复挂载，`SpineWarmup.Tests` 需检查多插槽前后遮盖、完全透明后重新显现、120 Hz 姿态、一次命中/完成及材质切换。原生合批另看 [构建护栏](build-runtime-and-verification.md)。
+- `SteppedFireMix_dark` 的逐像素扭曲决定火焰轮廓，不能被 Spine 装饰简化、普通功耗材质或预热替身替换。保留原版或完整 `stepped_fire_dark_compat`；`FramePreparation.Tests` 带 `STS2_FRAME_POWER_PCK` 对照战斗与商店两相位像素。不要因此停掉粒子、骨骼或其他火焰变体。
 
 ## 4. Shader 兼容与 Maleoon 降级（`ShaderCompatibilityPatches`）
 
