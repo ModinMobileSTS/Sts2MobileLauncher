@@ -213,7 +213,7 @@ public final class SteamAuthStore {
 		});
 	}
 
-	/** Explicit logout is the only operation allowed to delete inaccessible encrypted preferences. */
+	/** Explicit logout and full-data restore both invalidate the current encrypted auth generation. */
 	public static void clear(Context context) {
 		synchronized (LOCK) {
 			try {

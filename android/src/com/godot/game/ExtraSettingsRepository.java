@@ -9,6 +9,8 @@ import android.system.OsConstants;
 import android.text.TextUtils;
 import android.text.format.Formatter;
 
+import com.godot.game.steam.auth.SteamAuthStore;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -883,8 +885,9 @@ public final class ExtraSettingsRepository {
 				removeDeviceBoundAuthPrefs(new File(restoredDataRoot, "shared_prefs"));
 				deleteChildren(dataRoot, tempRoot);
 				copyDirectoryContents(restoredDataRoot, dataRoot);
-				// Android may still cache the pre-restore encrypted preferences.
-				context.getApplicationContext().deleteSharedPreferences("sts2_steam_auth");
+				// Reuse the synchronized auth reset so the login generation invalidates
+				// delayed verification writes as well as the Android preference cache.
+				SteamAuthStore.clear(context);
 			} else {
 				File restoredFilesRoot = new File(tempRoot, "files");
 				File restoredSharedPreferencesRoot = new File(tempRoot, "shared_prefs");
@@ -901,7 +904,7 @@ public final class ExtraSettingsRepository {
 					File sharedPreferencesRoot = getSharedPreferencesRootDir();
 					deleteChildren(sharedPreferencesRoot);
 					copyDirectoryContents(restoredSharedPreferencesRoot, sharedPreferencesRoot);
-					context.getApplicationContext().deleteSharedPreferences("sts2_steam_auth");
+					SteamAuthStore.clear(context);
 				}
 			}
 			prepareModsForLaunch();
@@ -2795,11 +2798,14 @@ public final class ExtraSettingsRepository {
 	private void zipDirectoryRecursive(File rootDirectory, File currentFile, ZipOutputStream outputStream, String entryPrefix) throws IOException {
 		String normalizedPrefix = normalizeZipEntryPrefix(entryPrefix);
 		String currentRelativePath = getRelativePath(rootDirectory, currentFile);
+		if (!currentRelativePath.isEmpty() && isDeviceBoundAuthPrefs(currentRelativePath)) return;
 		if (!currentRelativePath.isEmpty()) {
 			outputStream.putNextEntry(new ZipEntry(normalizedPrefix + currentRelativePath + "/"));
 			outputStream.closeEntry();
 		}
 		for (File child : listChildren(currentFile)) {
+			String relativePath = getRelativePath(rootDirectory, child);
+			if (isDeviceBoundAuthPrefs(relativePath)) continue;
 			int mode = ModInstallStore.modeNoFollow(child);
 			if (OsConstants.S_ISLNK(mode)) continue;
 			if (OsConstants.S_ISDIR(mode)) {
@@ -2808,8 +2814,6 @@ public final class ExtraSettingsRepository {
 			}
 			// Sockets/FIFOs such as CoreCLR debug pipes in files/tmp cannot be archived and are not data.
 			if (!OsConstants.S_ISREG(mode)) continue;
-			String relativePath = getRelativePath(rootDirectory, child);
-			if (isDeviceBoundAuthPrefs(relativePath)) continue;
 			outputStream.putNextEntry(new ZipEntry(normalizedPrefix + relativePath));
 			try (InputStream inputStream = new BufferedInputStream(new FileInputStream(child))) {
 				copyStream(inputStream, outputStream);

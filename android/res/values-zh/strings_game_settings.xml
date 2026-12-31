@@ -1003,18 +1003,19 @@
     <string name="local_save_snapshot_reason_snapshot">快照</string>
     <string name="full_data_backup_title">完整应用数据备份</string>
     <string name="full_data_backup_subtitle">导出完整数据。</string>
-    <string name="full_data_backup_info">会备份整个应用私有数据目录，包括游戏存档、游戏选项、附加设置偏好、已导入 MOD、MOD 方案、日志和其它私有文件。恢复时会用备份内容替换当前私有数据；完成后建议完全重启游戏。</string>
+    <string name="full_data_backup_info">会备份整个应用私有数据目录，包括游戏存档、游戏选项、附加设置偏好、已导入 MOD、MOD 方案、日志和其它私有文件。Steam 登录凭据与设备绑定，永远不会包含在备份中。恢复时会用备份内容替换当前私有数据；恢复后需要重新登录 Steam，并完全重启游戏。</string>
     <string name="full_data_backup_size_format">私有数据：%1$s · MOD 清单：%2$d</string>
     <string name="full_data_backup_calculating">私有数据：计算中…</string>
     <string name="full_data_backup_export">导出</string>
     <string name="full_data_backup_import">恢复完整备份</string>
     <string name="full_data_backup_import_confirm_title">恢复完整应用数据？</string>
-    <string name="full_data_backup_import_confirm_message">这会用所选备份替换当前应用私有数据，包括存档、选项、附加设置偏好和 MOD。当前私有数据可能被覆盖或删除。是否继续？</string>
+    <string name="full_data_backup_import_confirm_message">这会用所选备份替换当前应用私有数据，包括存档、选项、附加设置偏好和 MOD。Steam 登录凭据不会包含在备份中，恢复后需要重新登录 Steam。当前私有数据可能被覆盖或删除。是否继续？</string>
     <string name="full_data_backup_invalid_archive">所选文件不是有效的完整应用数据备份。</string>
     <string name="status_busy_export_full_data_backup">正在导出完整数据备份…</string>
     <string name="status_busy_import_full_data_backup">正在恢复完整数据备份…</string>
     <string name="status_export_full_data_backup_done">完整数据备份导出完成。</string>
-    <string name="status_import_full_data_backup_done">完整数据备份恢复完成，请完全重启游戏后生效。</string>
+    <string name="status_import_full_data_backup_done">完整数据备份恢复完成。Steam 登录数据不会随备份恢复，请重新登录 Steam 后再完全重启游戏。</string>
+***
     <string name="settings_input_subtitle">触屏与手柄行为。</string>
     <string name="settings_input_info">上方预设只切换三个核心触屏选项，下方仍可单独调整。</string>
     <string name="settings_input_details_title">触控细节</string>

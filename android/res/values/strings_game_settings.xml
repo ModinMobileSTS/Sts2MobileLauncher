@@ -1003,18 +1003,19 @@
     <string name="local_save_snapshot_reason_snapshot">snapshot</string>
     <string name="full_data_backup_title">Full app data backup</string>
     <string name="full_data_backup_subtitle">Compress and export all private app data.</string>
-    <string name="full_data_backup_info">Backs up the whole app private data directory, including game saves, game options, Extra Settings preferences, imported MODs, MOD profiles, logs and other private files. Importing replaces current private data with the backup contents; fully restart the game afterwards.</string>
+    <string name="full_data_backup_info">Backs up the whole app private data directory, including game saves, game options, Extra Settings preferences, imported MODs, MOD profiles, logs and other private files. Steam login credentials are device-bound and are never included. Importing replaces current private data with the backup contents; sign in to Steam again afterwards and fully restart the game.</string>
     <string name="full_data_backup_size_format">Private data: %1$s · MOD manifests: %2$d</string>
     <string name="full_data_backup_calculating">Private data: calculating…</string>
     <string name="full_data_backup_export">Export</string>
     <string name="full_data_backup_import">Restore full backup</string>
     <string name="full_data_backup_import_confirm_title">Restore full app data?</string>
-    <string name="full_data_backup_import_confirm_message">This will replace the current app private data with the selected backup, including saves, options, Extra Settings preferences and MODs. Current private data may be overwritten or deleted. Continue?</string>
+    <string name="full_data_backup_import_confirm_message">This will replace the current app private data with the selected backup, including saves, options, Extra Settings preferences and MODs. Steam login credentials are not included, so you will need to sign in to Steam again afterwards. Current private data may be overwritten or deleted. Continue?</string>
     <string name="full_data_backup_invalid_archive">The selected file is not a valid full app data backup.</string>
     <string name="status_busy_export_full_data_backup">Exporting full data backup…</string>
     <string name="status_busy_import_full_data_backup">Restoring full data backup…</string>
     <string name="status_export_full_data_backup_done">Full data backup exported.</string>
-    <string name="status_import_full_data_backup_done">Full data backup restored. Fully restart the game to apply it.</string>
+    <string name="status_import_full_data_backup_done">Full data backup restored. Steam login data was intentionally excluded; sign in to Steam again, then fully restart the game to apply it.</string>
+***
     <string name="settings_input_subtitle">Touch and controller behavior.</string>
     <string name="settings_input_info">The top presets only toggle the three core touch options. Advanced switches below can still be changed individually.</string>
     <string name="settings_input_details_title">Touch details</string>
