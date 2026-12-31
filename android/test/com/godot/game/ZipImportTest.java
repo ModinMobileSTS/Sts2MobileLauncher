@@ -270,6 +270,38 @@ public class ZipImportTest {
 		assertEquals("restored", read(new File(context.getFilesDir(), "restored")));
 	}
 
+	@Test public void legacyFilesOnlyRestorePreservesCurrentSteamLogin() throws Exception {
+		String authPrefs = "sts2_steam_auth";
+		assertTrue(context.getSharedPreferences(authPrefs, Context.MODE_PRIVATE).edit()
+			.putString("account_name", "current-account").commit());
+		File zip = archive();
+		try (ZipOutputStream out = writer(zip)) {
+			entry(out, "files/restored", "restored", NONE);
+		}
+		repository.importFullDataBackupZip(Uri.fromFile(zip), NO_PROMPT);
+		assertEquals("restored", read(new File(context.getFilesDir(), "restored")));
+		assertEquals("current-account", context.getSharedPreferences(authPrefs, Context.MODE_PRIVATE)
+			.getString("account_name", null));
+	}
+
+	@Test public void legacyPreferencesRestoreDropsStaleDeviceBoundSteamAuthPrefs() throws Exception {
+		String authPrefs = "sts2_steam_auth";
+		assertTrue(context.getSharedPreferences(authPrefs, Context.MODE_PRIVATE).edit()
+			.putString("account_name", "current-account").commit());
+		File zip = archive();
+		try (ZipOutputStream out = writer(zip)) {
+			entry(out, "shared_prefs/sts2_steam_auth.xml", "restored-encrypted", NONE);
+			entry(out, "shared_prefs/sts2_steam_auth.xml.bak", "restored-backup", NONE);
+			entry(out, "shared_prefs/launcher_settings.xml", "settings", NONE);
+		}
+		repository.importFullDataBackupZip(Uri.fromFile(zip), NO_PROMPT);
+		File prefs = new File(context.getDataDir(), "shared_prefs");
+		assertFalse(new File(prefs, "sts2_steam_auth.xml").exists());
+		assertFalse(new File(prefs, "sts2_steam_auth.xml.bak").exists());
+		assertEquals("settings", read(new File(prefs, "launcher_settings.xml")));
+		assertNull(context.getSharedPreferences(authPrefs, Context.MODE_PRIVATE).getString("account_name", null));
+	}
+
 	private File packZip(EncryptionMethod method, boolean duplicate) throws Exception {
 		File zip = archive();
 		try (ZipOutputStream out = writer(zip)) {

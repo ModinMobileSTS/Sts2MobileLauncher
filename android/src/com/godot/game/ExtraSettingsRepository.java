@@ -883,6 +883,8 @@ public final class ExtraSettingsRepository {
 				removeDeviceBoundAuthPrefs(new File(restoredDataRoot, "shared_prefs"));
 				deleteChildren(dataRoot, tempRoot);
 				copyDirectoryContents(restoredDataRoot, dataRoot);
+				// Android may still cache the pre-restore encrypted preferences.
+				context.getApplicationContext().deleteSharedPreferences("sts2_steam_auth");
 			} else {
 				File restoredFilesRoot = new File(tempRoot, "files");
 				File restoredSharedPreferencesRoot = new File(tempRoot, "shared_prefs");
@@ -899,10 +901,9 @@ public final class ExtraSettingsRepository {
 					File sharedPreferencesRoot = getSharedPreferencesRootDir();
 					deleteChildren(sharedPreferencesRoot);
 					copyDirectoryContents(restoredSharedPreferencesRoot, sharedPreferencesRoot);
+					context.getApplicationContext().deleteSharedPreferences("sts2_steam_auth");
 				}
 			}
-			// Clear any cached or pre-existing encrypted auth prefs so the next login creates a fresh keyset.
-			context.getApplicationContext().deleteSharedPreferences("sts2_steam_auth");
 			prepareModsForLaunch();
 		} finally {
 			// Data/ and legacy files/ restores may replace every profile, even on partial failure.
