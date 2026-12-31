@@ -670,6 +670,23 @@ public class CloudManagementTest {
 		}
 	}
 
+	@Test public void unreadableSteamAuthStorageReportsResetGuidanceWithoutSyncing() throws Exception {
+		File prefs = new File(context.getDataDir(), "shared_prefs");
+		assertTrue(prefs.isDirectory() || prefs.mkdirs());
+		File stored = new File(prefs, "sts2_steam_auth.xml");
+		Files.write(stored.toPath(), "restored-encrypted".getBytes(StandardCharsets.UTF_8));
+		SteamAuthPreferencesShadow.setRestoredKeysetMismatch(true);
+		try {
+			Result result = CloudSyncQueue.run(context, Provider.STEAM, Action.REFRESH, false, null, null, PROGRESS);
+			assertNotNull(result.error);
+			assertEquals(context.getString(R.string.steam_health_storage_detail), result.message);
+			assertEquals(0, connections.get());
+		} finally {
+			SteamAuthPreferencesShadow.setRestoredKeysetMismatch(false);
+			context.getApplicationContext().deleteSharedPreferences("sts2_steam_auth");
+		}
+	}
+
 	private static View find(View view, String text) {
 		if (view instanceof TextView label && text.contentEquals(label.getText())) return view;
 		if (view instanceof ViewGroup group) {
