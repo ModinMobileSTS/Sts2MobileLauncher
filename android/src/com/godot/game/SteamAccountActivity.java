@@ -84,6 +84,7 @@ public class SteamAccountActivity extends AppCompatActivity {
 	private ScrollView scroll;
 	private SteamAuthPanel authPanel;
 	private MaterialButton headerLogout;
+	private MaterialButton accountTab;
 	private MaterialButton qrLoginButton;
 	private MaterialButton continueDownload;
 	private Sts2SteamPayloadDownloader.Selection requestedDownload;
@@ -156,6 +157,7 @@ public class SteamAccountActivity extends AppCompatActivity {
 	private String pendingAuthPassword;
 	private boolean pendingQr;
 	private AlertDialog loginDialog;
+	private AlertDialog storageRecoveryDialog;
 	private IBinder lastHandledAuthTerminalBinder;
 	private long lastHandledAuthTerminalRevision = -1L;
 
@@ -277,6 +279,7 @@ public class SteamAccountActivity extends AppCompatActivity {
 		pendingAuthPassword = null;
 		pendingQr = false;
 		if (loginDialog != null) loginDialog.dismiss();
+		if (storageRecoveryDialog != null) storageRecoveryDialog.dismiss();
 		dismissOperationDialog();
         cancelManifestListRequest();
 		if (downloadProgressPanel != null) {
@@ -437,21 +440,21 @@ public class SteamAccountActivity extends AppCompatActivity {
 
 		MaterialButton download = segmentedButton(R.string.steam_center_tab_download);
 		MaterialButton cloud = segmentedButton(R.string.steam_center_tab_cloud);
-		MaterialButton account = segmentedButton(R.string.steam_center_tab_account);
+		accountTab = segmentedButton(R.string.steam_center_tab_account);
 		download.setId(View.generateViewId());
 		cloud.setId(View.generateViewId());
-		account.setId(View.generateViewId());
+		accountTab.setId(View.generateViewId());
 		group.addView(download, segmentedParams());
 		group.addView(cloud, segmentedParams());
-		group.addView(account, segmentedParams());
-		group.check(selectedTab == TAB_CLOUD ? cloud.getId() : (selectedTab == TAB_ACCOUNT ? account.getId() : download.getId()));
+		group.addView(accountTab, segmentedParams());
+		group.check(selectedTab == TAB_CLOUD ? cloud.getId() : (selectedTab == TAB_ACCOUNT ? accountTab.getId() : download.getId()));
 		group.addOnButtonCheckedListener((buttonGroup, checkedId, isChecked) -> {
 			if (!isChecked) {
 				return;
 			}
 			if (checkedId == cloud.getId()) {
 				showTab(TAB_CLOUD);
-			} else if (checkedId == account.getId()) {
+			} else if (checkedId == accountTab.getId()) {
 				showTab(TAB_ACCOUNT);
 			} else {
 				showTab(TAB_DOWNLOAD);
@@ -731,17 +734,7 @@ public class SteamAccountActivity extends AppCompatActivity {
             manifestChoices.setOrientation(android.widget.RadioGroup.VERTICAL);
             manifestListBlock.addView(manifestChoices);
             manifestRefreshButton = ExtraSettingsUi.outlineButton(this, R.string.steam_manifest_refresh, R.drawable.ic_sync_24);
-            manifestRefreshButton.setOnClickListener(v -> {
-                SteamAuthStore.AuthSnapshot snapshot = SteamAuthStore.readSnapshot(this);
-                if (snapshot.storageUnavailable) {
-                    manifestListStatus.setText(R.string.steam_manifest_list_login_required);
-                    showMessage(snapshot.statusDetail(this));
-                } else if (snapshot.needsLogin()) {
-                    showLoginDialog();
-                } else {
-                    loadCurrentManifests();
-                }
-            });
+            manifestRefreshButton.setOnClickListener(v -> loadCurrentManifests(true));
             ExtraSettingsUi.addSmallSpacing(manifestListBlock, manifestRefreshButton);
 
             manualManifestFields = ExtraSettingsUi.vertical(this);
@@ -809,8 +802,8 @@ public class SteamAccountActivity extends AppCompatActivity {
         manifestListBlock.setVisibility(manualManifestMode ? View.GONE : View.VISIBLE);
         manualManifestFields.setVisibility(manualManifestMode ? View.VISIBLE : View.GONE);
         if (selectedTab == TAB_DOWNLOAD && selectedBranch == BRANCH_CUSTOM && customManifestMode && !manualManifestMode
-            && !manifestListAttempted && !manifestListLoading && !busy && !steamAuthActive) {
-            loadCurrentManifests();
+            && displayedAccount != null && !manifestListAttempted) {
+            loadCurrentManifests(false);
         }
     }
 
@@ -827,16 +820,18 @@ public class SteamAccountActivity extends AppCompatActivity {
         manifestListLoading = false;
     }
 
-    private void loadCurrentManifests() {
+    private void loadCurrentManifests(boolean manualRefresh) {
         if (manifestListLoading || busy || steamAuthActive) return;
         SteamAuthStore.AuthSnapshot snapshot = SteamAuthStore.readSnapshot(this);
         if (snapshot.storageUnavailable) {
-            manifestListStatus.setText(R.string.steam_manifest_list_login_required);
-            showMessage(snapshot.statusDetail(this));
+            manifestListAttempted = true;
+            manifestListStatus.setText(R.string.steam_health_storage);
+            showStorageRecovery();
             return;
         }
         if (snapshot.needsLogin()) {
             manifestListStatus.setText(R.string.steam_manifest_list_login_required);
+            if (manualRefresh) showLoginDialog();
             return;
         }
         manifestListAttempted = true;
@@ -1240,6 +1235,20 @@ public class SteamAccountActivity extends AppCompatActivity {
 		return params;
 	}
 
+	private void showStorageRecovery() {
+		if (storageRecoveryDialog != null) return;
+		storageRecoveryDialog = new MaterialAlertDialogBuilder(this)
+			.setTitle(R.string.steam_health_storage)
+			.setMessage(R.string.steam_health_storage_detail)
+			.setNegativeButton(android.R.string.cancel, null)
+			.setPositiveButton(R.string.steam_health_open_account, (dialog, which) -> {
+				if (accountTab.isChecked()) showTab(TAB_ACCOUNT);
+				else accountTab.setChecked(true);
+			})
+			.setOnDismissListener(dialog -> storageRecoveryDialog = null)
+			.show();
+	}
+
 	private void confirmLogout() {
 		boolean resetStorage = displayedAccount != null && displayedAccount.storageUnavailable;
 		new MaterialAlertDialogBuilder(this)
@@ -1394,7 +1403,7 @@ public class SteamAccountActivity extends AppCompatActivity {
 		if (steamAuthActive) return;
 		SteamAuthStore.AuthSnapshot snapshot = SteamAuthStore.readSnapshot(this);
 		if (snapshot.storageUnavailable) {
-			showMessage(snapshot.statusDetail(this));
+			showStorageRecovery();
 			return;
 		}
 		LinearLayout content = ExtraSettingsUi.vertical(this);
@@ -1619,7 +1628,7 @@ public class SteamAccountActivity extends AppCompatActivity {
 		if (selection == null || busy || steamAuthActive) return;
 		SteamAuthStore.AuthSnapshot account = SteamAuthStore.readSnapshot(this);
 		if (account.storageUnavailable) {
-			showMessage(account.statusDetail(this));
+			showStorageRecovery();
 			return;
 		}
 		if (account.needsLogin()) {
@@ -1773,7 +1782,7 @@ public class SteamAccountActivity extends AppCompatActivity {
 	private void sync(CloudSyncQueue.Action action, boolean force) {
 		if (busy || steamAuthActive) return;
 		if (displayedAccount.storageUnavailable) {
-			showMessage(displayedAccount.statusDetail(this));
+			showStorageRecovery();
 			return;
 		}
 		if (displayedAccount.needsLogin()) {
@@ -1785,7 +1794,8 @@ public class SteamAccountActivity extends AppCompatActivity {
 			updateAuthActionButtons();
 		}, result -> {
 			refreshStatus();
-			showMessage(result.message);
+			if (result.session.steam.storageUnavailable) showStorageRecovery();
+			else showMessage(result.message);
 		}).run(action, force);
 	}
 
@@ -1991,8 +2001,9 @@ public class SteamAccountActivity extends AppCompatActivity {
 		SteamAuthStore.AuthSnapshot snapshot = SteamAuthStore.readSnapshot(this);
 		displayedAccount = snapshot;
 		boolean loggedIn = snapshot.refreshTokenConfigured;
-        String accountKey = loggedIn ? snapshot.accountName + ":" + snapshot.steamId64 + ":" + snapshot.lastAuthAtMs : "";
-        if (!manifestAccountKey.equals(accountKey)) {
+        // An unreadable store and a freshly reset (signed-out) store need different list states.
+        String accountKey = snapshot.storageUnavailable ? null : loggedIn ? snapshot.accountName + ":" + snapshot.steamId64 + ":" + snapshot.lastAuthAtMs : "";
+        if (!TextUtils.equals(manifestAccountKey, accountKey)) {
             cancelManifestListRequest();
             manifestAccountKey = accountKey;
             manifestListAttempted = false;

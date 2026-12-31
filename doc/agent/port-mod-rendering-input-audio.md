@@ -66,6 +66,7 @@
   - 通用路径准入与学习准入分离：安全 Unicode `res://` 允许 `mods/` 和独立包根，拒绝控制字符、反斜杠、穿越、`user/`、`scenes/debug/`；两种模式学习读写均只放行 `WarmAssetPolicy.CanPin` 的通用本体路径。GLES 冷扫只限 `scenes`、`materials`、`shaders`。选角、幕、房间原版集合完成后最多 35 ms，战斗缓存优先段也受转场前 35 ms 限制，补加载只用剩余预算。按实际缓存实例去重，不持有资源，不得把被截断的延迟材质标为完成。
   - `RoomVisualWarmup` 只看房间计划中已缓存的场景及已挂载角色，不执行 MOD 脚本；`AnimatedSprite2D` 从活体或 `SceneState` 读取当前动画第 0 帧，不改播放位置、不给替身附脚本、不做跨房间 pin。回归：`RoomWarmup.Tests`（同版原版引用与 target 编译常量，默认及 `--no-vfx`）、`ResourceSafety.Tests`、`AndroidSettingsMerge.Tests`、两种形状 `FramePreparation.Tests`、`SpineWarmup.Tests`。
 - **同步启动预热与帧预算**：
+  - Vulkan 的常用命中粒子在主菜单启动遮罩内分帧准备，不依赖战前 Spine 采样剩余时间、GLES 开关或功耗档。仅在战斗特效缓存开启时遍历已缓存的标准命中场景，子场景默认值与父级覆盖都要处理；不实例化场景、不发射粒子、不改动共享材质。回归 `FramePreparation.Tests` 与 Android 首次打击帧、奖励和跨房，核对 `vulkan.particles` 与 `engine.instantiate`。
   - 通用/主菜单与学习/实战补全资源在 Godot 主线程用 `ResourceLoader.Load`，通用/主菜单按约 2 ms 时间片让帧；VFX 同步加载/实例化/释放并逐项让帧；**禁止**加 `Task.Run` 场景操作。
   - `RuntimeAssetLoadingPatches` 的时间、总数和各阶段配额由所有 `AssetLoadingSession` 共享（约 2ms 协作时间预算，各阶段最多 8 项），VFX 在途轮询与逐项出队分别计费；不伪造空队列、不改错误处理/在途上限/VFX 串行语义。已核对版本成功加载 run/act/room（含同步缓存命中）留出绘制机会，失败和取消直接传递。
 - **开关协议（`LifecycleAndPerformancePatches`）**：

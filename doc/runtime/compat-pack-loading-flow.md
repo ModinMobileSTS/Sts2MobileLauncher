@@ -350,6 +350,7 @@ STS2Mobile.ModEntry
 
    - `android_optimization_gles_enabled`：自编 OpenGL ES 引擎在进度画面只扫描本体场景（不含调试）、材质和着色器目录，不遍历 MOD 目录。匹配磁盘缓存时跳过启动扫描；单人选角、换幕、进房依实际加载的资源增量准备本体与 MOD 的 2D 程序。不用于 Vulkan。
    - `android_optimization_vfx_enabled`：仅额外固定常用战斗特效，其余按角色、房间和原版资源集合加载与淘汰。漏载学习不会重新固定整套特效或怪物场景。单人进入战斗的黑屏期间还会用隔离副本采样攻击、受击、死亡姿势，用原生绘制替身准备命中、球体和粒子材质。不播放真实技能或音效，不修改场上角色。低内存设备可单独关闭，仍可保留漏载学习。
+     使用新版完整兼容包时，Vulkan 会在启动加载页分帧准备常用命中和格挡粒子，减少首次攻击时的停顿。首次启动可能变长；不依赖功耗优化或 OpenGL ES 着色器缓存。
    - `android_optimization_combat_code_enabled`：CoreCLR 和配套 Mono 在加载时筛选本体战斗代码，主菜单就绪后低优先级后台编译。单人进局后按角色、卡池、章节与房间，在独立配额内准备已加载 MOD 的相关模型，不全扫 MOD DLL，不执行游戏方法或静态初始化。首次快速进局时仍可能遇到未完成的编译。
    - `android_optimization_learning_enabled`：沿用下述实战漏载学习、上限和失效规则。
 

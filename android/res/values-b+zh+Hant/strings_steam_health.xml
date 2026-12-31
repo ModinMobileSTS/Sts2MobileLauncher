@@ -5,6 +5,7 @@
     <string name="steam_health_unavailable">暫時無法連線</string>
     <string name="steam_health_rejected">需重新登入</string>
     <string name="steam_health_storage">儲存空間異常</string>
+    <string name="steam_health_open_account">前往帳號安全</string>
     <string name="steam_health_signed_out_detail">登入 Steam 後，可在此裝置儲存權杖。</string>
     <string name="steam_health_saved_detail">權杖已儲存在此裝置，可連線驗證是否仍然有效。</string>
     <string name="steam_health_verified_detail">上次通過 Steam 驗證權杖：%1$s。</string>

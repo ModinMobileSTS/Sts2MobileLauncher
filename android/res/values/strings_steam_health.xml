@@ -5,6 +5,7 @@
     <string name="steam_health_unavailable">Unreachable</string>
     <string name="steam_health_rejected">Sign in again</string>
     <string name="steam_health_storage">Storage error</string>
+    <string name="steam_health_open_account">Go to Account</string>
     <string name="steam_health_signed_out_detail">Sign in to Steam to save a token on this device.</string>
     <string name="steam_health_saved_detail">Token saved on this device. Verify it online to check whether Steam still accepts it.</string>
     <string name="steam_health_verified_detail">Steam last verified this token on %1$s.</string>

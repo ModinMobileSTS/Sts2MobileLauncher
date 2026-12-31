@@ -272,6 +272,63 @@ class SteamSignInTest {
         }
     }
 
+    @Test fun inaccessibleStorageOffersAccountNavigationWithoutClearingTheLogin() {
+        app.getSharedPreferences("sts2_steam_auth", Context.MODE_PRIVATE).edit()
+            .putString("account_name", "previous-install").commit()
+        SteamAuthPreferencesShadow.setRestoredKeysetMismatch(true)
+        try {
+            Robolectric.buildActivity(SteamAccountActivity::class.java).use { controller ->
+                val activity = controller.get()
+                activity.setTheme(R.style.Theme_Sts2ExtraSettings)
+                controller.setup()
+                val root = activity.window.decorView
+                val main = shadowOf(Looper.getMainLooper())
+                fun shown(label: Int) = texts(root).first { it.isShown && it.text.toString() == activity.getString(label) }
+                fun click(label: Int) {
+                    val target = generateSequence<View>(shown(label)) { it.parent as? View }.first { it.isClickable }
+                    target.performClick()
+                    main.idle()
+                }
+                fun recovery(accept: Boolean) {
+                    val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+                    assertTrue(dialog.isShowing)
+                    val body = dialog.findViewById<TextView>(android.R.id.message)!!
+                    assertEquals(activity.getString(R.string.steam_health_storage_detail), body.text.toString())
+                    val open = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+                    assertEquals(activity.getString(R.string.steam_health_open_account), open.text.toString())
+                    if (accept) open.performClick() else dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+                    main.idle()
+                    assertFalse(dialog.isShowing)
+                    assertTrue(SteamAuthStore.readSnapshot(app).storageUnavailable)
+                    if (accept) {
+                        assertTrue((shown(R.string.steam_center_tab_account) as android.widget.Checkable).isChecked)
+                        assertTrue(shown(R.string.steam_storage_reset_button).isEnabled)
+                        assertFalse(shown(R.string.steam_signin_qr).isEnabled)
+                    }
+                }
+                click(R.string.steam_branch_custom_label)
+                click(R.string.steam_custom_mode_manifest)
+                recovery(false)
+                click(R.string.steam_manifest_refresh)
+                recovery(true)
+                click(R.string.steam_center_tab_cloud)
+                click(R.string.steam_cloud_refresh)
+                recovery(true)
+                click(R.string.steam_center_tab_download)
+                click(R.string.steam_manifest_refresh)
+                recovery(true)
+                click(R.string.steam_storage_reset_button)
+                (ShadowDialog.getLatestDialog() as AlertDialog).getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+                main.idle()
+                click(R.string.steam_center_tab_download)
+                assertTrue(shown(R.string.steam_manifest_list_login_required).isShown)
+                assertTrue(SteamAuthStore.readSnapshot(app).needsLogin())
+            }
+        } finally {
+            SteamAuthPreferencesShadow.setRestoredKeysetMismatch(false)
+        }
+    }
+
     @Test fun restoredEncryptedStorageCanBeResetFromAccountPage() {
         app.getSharedPreferences("sts2_steam_auth", Context.MODE_PRIVATE).edit()
             .putString("account_name", "old-account").putString("refresh_token", "old-token").commit()

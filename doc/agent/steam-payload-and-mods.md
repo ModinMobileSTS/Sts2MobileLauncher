@@ -52,6 +52,7 @@
 ## 3. Steam 登录、SteamPipe 下载与 Manifest 选择
 
 - **首次安全提示**：`SteamAccountActivity` 首次打开显示带 5 秒倒计时的账号安全提示，页面底部常驻“安全说明”按钮。
+- **加密存储不可用**：当前清单自动加载、手动刷新、下载及云同步共用可滚动的完整恢复提示，不能把重置指引放进两行 Snackbar。「前往账号安全」只选中账号页；只有另行确认重置才允许清理凭据。取消后可重试，恢复可读后不能沿用不可读时的清单状态。回归 `SteamSignInTest`。
 - **可恢复认证事务（`SteamAuthForegroundService` / `SteamAuthTransactionManager`）**：
   - 密码与本次 Guard 动态码仅经进程内 binder/内存传给服务，**禁止**写入 Intent、Bundle、磁盘、通知或日志。
   - BeginAuth 成功后把短期 transaction handle（transaction id、client/request id、轮询间隔、challenge/phase、deadline、reusable guard data）写入 `EncryptedSharedPreferences`，默认 4 分钟过期。

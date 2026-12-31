@@ -158,6 +158,7 @@ apply_build_info_patch() {
     "STS2AndroidPortCompat/Patches/TransitionWarmup.cs" \
     "STS2AndroidPortCompat/Patches/RoomAssetPlan.cs" \
     "STS2AndroidPortCompat/Patches/RoomVisualWarmup.cs" \
+    "STS2AndroidPortCompat/Patches/VulkanParticleWarmup.cs" \
     "STS2AndroidPortCompat/Patches/WarmupSlice.cs" \
     "STS2AndroidPortCompat/Patches/FrameTrace.cs" \
     "STS2AndroidPortCompat/Patches/GameFrameTracing.cs" \

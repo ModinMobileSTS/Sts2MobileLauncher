@@ -5,6 +5,7 @@
     <string name="steam_health_unavailable">暂时无法连接</string>
     <string name="steam_health_rejected">需重新登录</string>
     <string name="steam_health_storage">存储不可用</string>
+    <string name="steam_health_open_account">前往账号安全</string>
     <string name="steam_health_signed_out_detail">登录 Steam 后，可在本机保存令牌。</string>
     <string name="steam_health_saved_detail">令牌已保存在本机，可联网验证它是否仍然有效。</string>
     <string name="steam_health_verified_detail">上次通过 Steam 验证令牌：%1$s。</string>
