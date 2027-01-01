@@ -1,11 +1,12 @@
 // Adapt only the pinned MonoMod.Core net11.0 build. Keep the upstream Core110
-// JIT implementation, ARM64 ABI, allocator and tiered-recompilation handling.
+// JIT implementation, native ABI, allocator and tiered-recompilation handling.
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 using System.Security.Cryptography;
 using static Mono.Cecil.Cil.OpCodes;
 
-if (args.Length != 2 || Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(args[0]))) !=
+var x64 = args is [_, _, "--x86_64"];
+if ((!x64 && args.Length != 2) || Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(args[0]))) !=
     "005F125DB5B1F2751CD1CE942EA159C2BD5BAA8CB803C31DCAA9D63AC1247704")
     throw new InvalidDataException("Expected MonoMod.Core 1.4.0-prerelease.4 net11.0");
 using var module = ModuleDefinition.ReadModule(args[0]);
@@ -71,9 +72,11 @@ ctor.Body.GetILProcessor().Replace(sysconf, Instruction.Create(Conv_I8));
 
 // No /tmp, glibc or runtime extraction. The NDK-linked helper is installed
 // alongside the engine, and must not be deleted after NativeLibrary.Load.
-var clearCache = system.NestedTypes.Single(t => t.Name == "ClearCacheExHelper");
+// As in upstream LinuxSystem, only ARM64 needs the extra mmh_clear_cache export.
+var helper = x64 ? module.GetType("MonoMod.Core.Platforms.Systems.PosixExceptionHelper")
+                 : system.NestedTypes.Single(t => t.Name == "ClearCacheExHelper");
 OnAndroid(system.Methods.Single(m => m.Name == "CreateNativeExceptionHelper"),
     Instruction.Create(Ldarg_0), Instruction.Create(Ldfld, system.Fields.Single(f => f.Name == "arch")),
-    Instruction.Create(Ldstr, "libsts2_monomod_arm64.so"), Instruction.Create(Ldc_I4_0),
-    Instruction.Create(Call, clearCache.Methods.Single(m => m.Name == "CreateHelper")));
+    Instruction.Create(Ldstr, x64 ? "libsts2_monomod_x86_64.so" : "libsts2_monomod_arm64.so"),
+    Instruction.Create(Ldc_I4_0), Instruction.Create(Call, helper.Methods.Single(m => m.Name == "CreateHelper")));
 module.Write(args[1], new WriterParameters { DeterministicMvid = true });

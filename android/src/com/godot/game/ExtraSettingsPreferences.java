@@ -58,10 +58,11 @@ public final class ExtraSettingsPreferences {
 
 	// Only the device can grant access. Importing an instance or a save cannot opt it in.
 	static String getBionicSteamId(Context context, String profileId) {
-		return profileId.isEmpty() ? null : getPreferences(context).getString(BIONIC_STEAM_PROFILE + profileId, null);
+		return !BionicSteamMode.SUPPORTED || profileId.isEmpty() ? null : getPreferences(context).getString(BIONIC_STEAM_PROFILE + profileId, null);
 	}
 
 	static void setBionicSteamId(Context context, String profileId, String steamId) {
+		if (!BionicSteamMode.SUPPORTED && steamId != null) return;
 		getPreferences(context).edit().putString(BIONIC_STEAM_PROFILE + profileId, steamId).apply();
 	}
 
@@ -69,6 +70,11 @@ public final class ExtraSettingsPreferences {
 	// approval to every profile, or to a future profile on a device with no selection.
 	static void migrateLegacySteamApproval(Context context) {
 		SharedPreferences prefs = getPreferences(context);
+		if (!BionicSteamMode.SUPPORTED) {
+			// Do not let a later ARM install grant a device-wide approval to a different profile.
+			if (prefs.contains(LEGACY_BIONIC_STEAM_ID)) prefs.edit().remove(LEGACY_BIONIC_STEAM_ID).apply();
+			return;
+		}
 		String approved = prefs.getString(LEGACY_BIONIC_STEAM_ID, null);
 		if (approved == null) return;
 		LaunchProfileManager profiles = new LaunchProfileManager(context);

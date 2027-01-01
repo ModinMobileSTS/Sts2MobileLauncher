@@ -45,6 +45,7 @@ import static org.robolectric.Shadows.shadowOf;
 	instrumentedPackages = "com.godot.game.steam.auth")
 @LooperMode(LooperMode.Mode.PAUSED)
 public class BionicSteamModeTest {
+	private static final boolean ARM = BuildConfig.RUNTIME_ABI.equals("arm64-v8a");
 	private static final String FIRST = "76561198000000001";
 	private static final String SECOND = "76561198000000002";
 	private Context context;
@@ -83,6 +84,7 @@ public class BionicSteamModeTest {
 	}
 
 	@Test public void firstToggleOffersDownloadBeforeLoginAndCancelAllowsAnotherAttempt() throws Exception {
+		org.junit.Assume.assumeTrue(ARM);
 		GameSettingsActivity activity = Robolectric.buildActivity(GameSettingsActivity.class).get();
 		activity.setTheme(R.style.Theme_Sts2ExtraSettings);
 		Field resumed = GameSettingsActivity.class.getDeclaredField("resumed");
@@ -114,6 +116,7 @@ public class BionicSteamModeTest {
 	}
 
 	@Test public void cancellingConsentAndDisablingSteamLeaveTheSavedLocalPatchUntouched() throws Exception {
+		org.junit.Assume.assumeTrue(ARM);
 		GameSettingsActivity activity = Robolectric.buildActivity(GameSettingsActivity.class).get();
 		activity.setTheme(R.style.Theme_Sts2ExtraSettings);
 		ExtraSettingsRepository settings = new ExtraSettingsRepository(context);
@@ -141,6 +144,7 @@ public class BionicSteamModeTest {
 	}
 
 	@Test public void sharedSavesDoNotShareSteamModeAndLateConsentCannotEnableAnotherProfile() throws Exception {
+		org.junit.Assume.assumeTrue(ARM);
 		GameSettingsActivity activity = Robolectric.buildActivity(GameSettingsActivity.class).get();
 		activity.setTheme(R.style.Theme_Sts2ExtraSettings);
 		ExtraSettingsRepository settings = new ExtraSettingsRepository(context);
@@ -162,12 +166,39 @@ public class BionicSteamModeTest {
 		assertFalse(systemSwitch(activity, settings).isChecked());
 	}
 
+	@Test public void x64DoesNotOfferImportOrAuthorizeEvenWithAnArmApprovalAndLiveAccount() throws Exception {
+		org.junit.Assume.assumeTrue(BuildConfig.RUNTIME_ABI.equals("x86_64"));
+		login(FIRST, token(FIRST, Long.MAX_VALUE));
+		SharedPreferences prefs = context.getSharedPreferences("sts2_extra_settings", Context.MODE_PRIVATE);
+		String key = "bionic_steam_profile." + profileId;
+		prefs.edit().putString(key, FIRST).commit();
+		assertNull(ExtraSettingsPreferences.getBionicSteamId(context, profileId));
+		assertEquals(R.string.bionic_steam_need_compat, assertThrows(BionicSteamMode.Failure.class,
+			() -> BionicSteamMode.authorize(context, profileId, FIRST)).reason);
+		GameSettingsActivity activity = Robolectric.buildActivity(GameSettingsActivity.class).get();
+		activity.setTheme(R.style.Theme_Sts2ExtraSettings);
+		View card = systemCard(activity, new ExtraSettingsRepository(context));
+		assertNull(findSwitch(card, activity.getString(R.string.bionic_steam_title)));
+		ArrayList<View> matches = new ArrayList<>();
+		card.findViewsWithText(matches, activity.getString(R.string.bionic_steam_import), View.FIND_VIEWS_WITH_TEXT);
+		assertTrue(matches.isEmpty());
+		card.findViewsWithText(matches, activity.getString(R.string.lan_multiplayer_enabled_switch), View.FIND_VIEWS_WITH_TEXT);
+		assertFalse(matches.isEmpty());
+		activity.requestImportBionicSteam();
+		assertNull(shadowOf(activity).getNextStartedActivity());
+		assertEquals(FIRST, auth.getString("steam_id_64", null));
+		profiles.deleteProfile(profileId);
+		assertFalse(prefs.contains(key));
+	}
+
 	@Test public void previousDeviceWideApprovalTransfersOnlyOnceToTheSelectedProfile() throws Exception {
 		String other = profiles.createProfile("game", "Second", "global", "global", false).id;
 		SharedPreferences prefs = context.getSharedPreferences("sts2_extra_settings", Context.MODE_PRIVATE);
 		prefs.edit().putString("bionic_steam_approved_steamid_v1", FIRST).commit();
 		ExtraSettingsPreferences.migrateLegacySteamApproval(context);
-		assertEquals(FIRST, ExtraSettingsPreferences.getBionicSteamId(context, profileId));
+		assertEquals(ARM ? FIRST : null, ExtraSettingsPreferences.getBionicSteamId(context, profileId));
+		assertFalse(prefs.contains("bionic_steam_approved_steamid_v1"));
+		if (!ARM) assertFalse(prefs.contains("bionic_steam_profile." + profileId));
 		profiles.selectProfile(other);
 		ExtraSettingsPreferences.migrateLegacySteamApproval(context);
 		assertNull(ExtraSettingsPreferences.getBionicSteamId(context, other));
@@ -195,6 +226,7 @@ public class BionicSteamModeTest {
 	}
 
 	@Test public void anAccountSwapCannotApproveTheNewUserOrFallBackToLocal() throws Exception {
+		org.junit.Assume.assumeTrue(ARM);
 		login(FIRST, token(FIRST, Long.MAX_VALUE));
 		String displayed = BionicSteamMode.currentSteamId(context);
 		login(SECOND, token(SECOND, Long.MAX_VALUE));
@@ -214,6 +246,7 @@ public class BionicSteamModeTest {
 	}
 
 	@Test public void aFreshTokenForTheSameIdIsReadAtLaunchButMixedOrExpiredMaterialIsRejected() throws Exception {
+		org.junit.Assume.assumeTrue(ARM);
 		login(FIRST, token(FIRST, Long.MAX_VALUE));
 		BionicSteamMode.authorize(context, profileId, FIRST);
 		for (String invalid : new String[] {"", "private.bad-token.suffix", token(FIRST, 1), token(SECOND, Long.MAX_VALUE)}) {
@@ -234,7 +267,8 @@ public class BionicSteamModeTest {
 		BionicSteamMode.appendPlatformArguments(args, false);
 		assertEquals(Arrays.asList("--verbose", "--force-steam", "off", "--", "user-arg"), args);
 		BionicSteamMode.appendPlatformArguments(args, true);
-		assertEquals(Arrays.asList("--verbose", "--force-steam", "off", "--sts2-bionic-steam", "--", "user-arg"), args);
+		assertEquals(ARM ? Arrays.asList("--verbose", "--force-steam", "off", "--sts2-bionic-steam", "--", "user-arg")
+			: Arrays.asList("--verbose", "--force-steam", "off", "--", "user-arg"), args);
 		BionicSteamMode.appendPlatformArguments(args, false);
 		assertEquals(Arrays.asList("--verbose", "--force-steam", "off", "--", "user-arg"), args);
 	}
@@ -242,7 +276,8 @@ public class BionicSteamModeTest {
 	@Test public void steamCannotStartAnEnetRoomFromFastMpBeforeTheMenuIsReady() {
 		List<String> args = new ArrayList<>(Arrays.asList("--fastmp", "host", "-fastmp=load", "--verbose", "++", "--fastmp=client"));
 		BionicSteamMode.appendPlatformArguments(args, true);
-		assertEquals(Arrays.asList("--verbose", "--force-steam", "off", "--sts2-bionic-steam", "++"), args);
+		assertEquals(ARM ? Arrays.asList("--verbose", "--force-steam", "off", "--sts2-bionic-steam", "++")
+			: Arrays.asList("--fastmp", "host", "-fastmp=load", "--verbose", "--force-steam", "off", "++", "--fastmp=client"), args);
 	}
 
 	private void login(String id, String token) {
@@ -255,12 +290,15 @@ public class BionicSteamModeTest {
 		return "header." + Base64.getUrlEncoder().withoutPadding().encodeToString(body.getBytes(StandardCharsets.UTF_8)) + ".synthetic";
 	}
 
-	private static MaterialSwitch systemSwitch(GameSettingsActivity activity, ExtraSettingsRepository settings) throws Exception {
+	private static View systemCard(GameSettingsActivity activity, ExtraSettingsRepository settings) throws Exception {
 		SettingsPage page = new SettingsPage(activity, settings, activity);
 		Method build = SettingsPage.class.getDeclaredMethod("buildSystemCard", JSONObject.class);
 		build.setAccessible(true);
-		View card = (View) build.invoke(page, settings.loadSettingsJson());
-		MaterialSwitch control = findSwitch(card, activity.getString(R.string.bionic_steam_title));
+		return (View) build.invoke(page, settings.loadSettingsJson());
+	}
+
+	private static MaterialSwitch systemSwitch(GameSettingsActivity activity, ExtraSettingsRepository settings) throws Exception {
+		MaterialSwitch control = findSwitch(systemCard(activity, settings), activity.getString(R.string.bionic_steam_title));
 		assertNotNull(control);
 		return control;
 	}

@@ -35,6 +35,7 @@ import static org.robolectric.Shadows.shadowOf;
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class, sdk = 35, shadows = AndroidLinuxTestShadow.class)
 public class BionicSteamRuntimeTest {
+	private static final boolean ARM = BuildConfig.RUNTIME_ABI.equals("arm64-v8a");
 	private Context context;
 	private File root;
 	private File live;
@@ -55,9 +56,10 @@ public class BionicSteamRuntimeTest {
 		Uri uri = Uri.parse("content://fixture/steam-androidarm64-20260709.tzst?private=hidden");
 		shadowOf(context.getContentResolver()).registerInputStream(uri, new ByteArrayInputStream(new byte[] {0x28, (byte) 0xb5, 0x2f, (byte) 0xfd}));
 		BionicSteamMode.Failure error = assertThrows(BionicSteamMode.Failure.class, () -> BionicSteamRuntime.install(context, uri));
-		assertEquals(context.getString(R.string.bionic_steam_import_failed), error.getMessage());
-		assertFalse(Files.isSymbolicLink(stage.toPath()));
-		assertFalse(stage.exists());
+		assertEquals(context.getString(ARM ? R.string.bionic_steam_import_failed : R.string.bionic_steam_need_compat), error.getMessage());
+		// An unsupported APK should not even enter staging.
+		assertEquals(!ARM, Files.isSymbolicLink(stage.toPath()));
+		assertEquals(!ARM, stage.exists());
 		assertArrayEquals(old, Files.readAllBytes(sentinel.toPath()));
 		assertNull(ExtraSettingsPreferences.getBionicSteamId(context, "fixture"));
 	}
@@ -68,18 +70,20 @@ public class BionicSteamRuntimeTest {
 			private int bytes;
 			@Override public int read() { throw new AssertionError("Expected buffered reads"); }
 			@Override public int read(byte[] data, int offset, int length) {
+				assertTrue("Unsupported ABI must not read a native client archive", ARM);
 				bytes += length;
 				assertTrue("Do not consume the rest of an oversized provider stream", bytes <= 13_576_200 + 65_536);
 				return length;
 			}
 		};
 		shadowOf(context.getContentResolver()).registerInputStream(uri, oversized);
-		assertEquals(R.string.bionic_steam_import_failed,
+		assertEquals(ARM ? R.string.bionic_steam_import_failed : R.string.bionic_steam_need_compat,
 			assertThrows(BionicSteamMode.Failure.class, () -> BionicSteamRuntime.install(context, uri)).reason);
 		assertFalse(live.exists());
 	}
 
 	@Test public void tamperedDownloadOfExpectedSizeCannotReplaceExistingComponents() throws Exception {
+		org.junit.Assume.assumeTrue(ARM);
 		Files.createDirectories(live.toPath());
 		File sentinel = new File(live, "libsteamclient.so");
 		Files.write(sentinel.toPath(), new byte[] {1, 2, 3});
@@ -101,6 +105,7 @@ public class BionicSteamRuntimeTest {
 	}
 
 	@Test public void cancellingDuringDownloadCancelsTheCallAndDiscardsPartialData() {
+		org.junit.Assume.assumeTrue(ARM);
 		StubTransport transport = new StubTransport();
 		AtomicReference<Call> requestCall = new AtomicReference<>();
 		transport.add((request, call) -> {
@@ -122,11 +127,11 @@ public class BionicSteamRuntimeTest {
 		transport.reply(200, new byte[] {1});
 		ExtraSettingsPreferences.setBionicSteamId(context, "fixture", "76561198000000001");
 		for (int i = 0; i < 2; i++) {
-			assertEquals(R.string.bionic_steam_download_failed, assertThrows(BionicSteamMode.Failure.class, () ->
+			assertEquals(ARM ? R.string.bionic_steam_download_failed : R.string.bionic_steam_need_compat, assertThrows(BionicSteamMode.Failure.class, () ->
 				BionicSteamRuntime.downloadAndInstall(context, transport.client, new CancellationSignal(),
 					bytes -> fail("Rejected response must not be staged"))).reason);
 		}
-		assertEquals(2, transport.requests.size());
+		assertEquals(ARM ? 2 : 0, transport.requests.size());
 		for (okhttp3.Request request : transport.requests) {
 			assertEquals("https://downloads.gamenative.app/steam-androidarm64-20260709.tzst", request.url().toString());
 			assertNull(request.header("Authorization"));
@@ -136,7 +141,7 @@ public class BionicSteamRuntimeTest {
 	}
 
 	@Test public void correctNamesAndSizesAloneCannotAuthorizeNativeCode() throws Exception {
-		assertEquals(R.string.bionic_steam_need_runtime,
+		assertEquals(ARM ? R.string.bionic_steam_need_runtime : R.string.bionic_steam_need_compat,
 			assertThrows(BionicSteamMode.Failure.class, () -> BionicSteamRuntime.verifiedDirectory(context)).reason);
 		Files.createDirectories(live.toPath());
 		sparse("libsteamclient.so", 37_426_716);
@@ -144,17 +149,17 @@ public class BionicSteamRuntimeTest {
 		sparse("libtier0_s.so", 518_928);
 		sparse("libvstdlib_s.so", 701_176);
 		sparse("steamservice.so", 7_295_320);
-		assertEquals(R.string.bionic_steam_need_runtime,
+		assertEquals(ARM ? R.string.bionic_steam_need_runtime : R.string.bionic_steam_need_compat,
 			assertThrows(BionicSteamMode.Failure.class, () -> BionicSteamRuntime.verifiedDirectory(context)).reason);
 	}
 
 	@Test public void missingOrUnexpectedPublishedSteamworksAbiIsRejected() throws Exception {
-		File wrapper = new File(context.getFilesDir(), ".godot/mono/publish/arm64/Steamworks.NET.dll");
-		assertEquals(R.string.bionic_steam_need_wrapper,
+		File wrapper = new File(AndroidRuntimeEnvironment.publishDir(context), "Steamworks.NET.dll");
+		assertEquals(ARM ? R.string.bionic_steam_need_wrapper : R.string.bionic_steam_need_compat,
 			assertThrows(BionicSteamMode.Failure.class, () -> BionicSteamRuntime.verifySteamworks(context)).reason);
 		Files.createDirectories(wrapper.getParentFile().toPath());
 		Files.write(wrapper.toPath(), "synthetic-unrecognized-wrapper".getBytes(StandardCharsets.UTF_8));
-		assertEquals(R.string.bionic_steam_need_wrapper,
+		assertEquals(ARM ? R.string.bionic_steam_need_wrapper : R.string.bionic_steam_need_compat,
 			assertThrows(BionicSteamMode.Failure.class, () -> BionicSteamRuntime.verifySteamworks(context)).reason);
 	}
 

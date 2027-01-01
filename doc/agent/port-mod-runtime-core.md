@@ -20,6 +20,8 @@
 
 ## 2. 启动前 Java Staging 红线（Runtime 步骤 1–4）
 
+- 默认路径仍为 `publish/arm64`；独立 x86_64 导入版使用 `publish/x86_64`，保留游戏和 MOD 的原始 x64 IL 标记。启动、诊断和离线兜底都按实际 publish 路径定位 files。x86_64 禁止激活原版 Steam 联机：旧授权不生效，不加载 `sts2_steam`，不签发 `--sts2-bionic-steam`，保留 `--force-steam off` 和 LAN。
+
 1. **BCL 与 `MonoMod.Utils.dll`**：复制 APK `dotnet_bcl` 到 `<files>/.godot/mono/publish/arm64/`。`MonoMod.Utils.dll` 必须在 BCL 缓存命中返回前按 APK **实际内容**校验并原子刷新（不可只看 versionCode/compat stamp/长度/mtime）；同版本覆盖安装也必须清除旧原生布局写入，兼容包关闭时同样执行；内容相同不重写。
 2. **`STS2Mobile.dll`**：兼容包开启时按当前 profile 的 `compat_pack_id`/`compat_target_id` 复制到 publish 目录；复用判断必须比较**实际文件内容**（schema 2 不同 target DLL 可能同尺寸且 publish 副本时间更新），复制后校验内容一致。关闭兼容包时删除该 dll，`GodotApp` fallback 不可再从 selected pack 或 APK asset 强制补回。
 3. **`port_compat.pck`**：兼容包开启时复制到 `<files>/port_compat.pck`，关闭时删除；无选择时 fallback 到 `android/assets/port_compat.pck`（正常 launcher 启动已拦截缺包）。

@@ -10,8 +10,10 @@ find_package(zstd REQUIRED CONFIG)
 
 add_library(sts2_frame_trace SHARED frame_trace.c)
 
-add_library(sts2_steam SHARED bionic_steam.c bionic_steam_api.c)
-target_link_libraries(sts2_steam PRIVATE dl log)
+if(ANDROID_ABI STREQUAL "arm64-v8a")
+    add_library(sts2_steam SHARED bionic_steam.c bionic_steam_api.c)
+    target_link_libraries(sts2_steam PRIVATE dl log)
+endif()
 
 add_library(
     workshop_zstd

@@ -144,7 +144,7 @@ public class CompatPackBundledDowngradeProtectionTest {
 		assertEquals(FULL, profiles.getSelectedCompatPackId());
 		assertEquals(MANUAL, profiles.getSelectedProfile().compatSelectionSource);
 		assertEquals(TARGET, profiles.getSelectedCompatTargetId());
-		BionicSteamMode.requireSelectedCompat(context);
+		assertSelectedSteamCapability();
 		assertEquals(FULL, json(new File(context.getFilesDir(), "launcher/selected_instance.json")).getString("compat_pack_id"));
 		assertEquals(FULL, json(new File(context.getFilesDir(), "launcher/selected_compat_pack.json")).getString("selected_compat_pack_id"));
 	}
@@ -157,7 +157,16 @@ public class CompatPackBundledDowngradeProtectionTest {
 		assertEquals(FULL, profiles.getSelectedCompatPackId());
 		assertEquals(TARGET, profiles.getSelectedCompatTargetId());
 		assertEquals(FULL, packs.findBestMatch(profiles.readPayload(PAYLOAD).manifest).packId);
-		BionicSteamMode.requireSelectedCompat(context);
+		assertSelectedSteamCapability();
+	}
+
+	private void assertSelectedSteamCapability() throws Exception {
+		if (BuildConfig.RUNTIME_ABI.equals("arm64-v8a")) {
+			BionicSteamMode.requireSelectedCompat(context);
+		} else {
+			assertEquals(R.string.bionic_steam_need_compat, assertThrows(BionicSteamMode.Failure.class,
+				() -> BionicSteamMode.requireSelectedCompat(context)).reason);
+		}
 	}
 
 	@Test public void missingTargetAndExplicitlyImportedTestFamilyAreNotSilentlyRebound() throws Exception {
@@ -197,7 +206,7 @@ public class CompatPackBundledDowngradeProtectionTest {
 		assets.bcl.put("0Harmony.dll", "with-forwarders");
 		assets.bcl.remove("0Harmony.pdb");
 		preparation.prepareAssembliesAndOverlay();
-		File publish = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
+		File publish = AndroidRuntimeEnvironment.publishDir(context);
 		assertEquals("with-forwarders", readUtf8(new File(publish, "0Harmony.dll")));
 		assertFalse(new File(publish, "0Harmony.pdb").exists());
 	}
@@ -205,7 +214,7 @@ public class CompatPackBundledDowngradeProtectionTest {
 	@Test public void sameVersionCoverUsesApkVariantWithoutReplacingNewerOtaAndRollbackRestoresMono() throws Exception {
 		installExternal("github_release", "1.0.0", 1000, "ota");
 		String profileId = profile("Keep", FULL, TARGET, MANUAL, true).id;
-		File publish = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
+		File publish = AndroidRuntimeEnvironment.publishDir(context);
 		File extra = new File(publish.getParentFile(), "coreclr");
 		File game = new File(profiles.getSelectedGameDir(), "data_sts2_windows_x86_64");
 		File overlay = new File(context.getFilesDir(), "port_compat.pck");
@@ -266,11 +275,43 @@ public class CompatPackBundledDowngradeProtectionTest {
 		assertFalse(extra.exists());
 	}
 
-	@Test public void coreClrRetargetsOnlyPureIlInAtomicCopiesAndMonoRestoresDesktopHeaders() throws Exception {
+	@Test public void switchingAbiRefreshesTheSharedCoreClrDirectoryAndPreviouslyPublishedGame() throws Exception {
+		assets.dual();
+		assets.zip = dualZip(TARGET, "apk");
+		packs.installBundledCompatPacks();
+		profile("Switch", FULL, TARGET, MANUAL, true);
+		var preparation = new GameLaunchPreparationManager(context, assets);
+		preparation.prepareAssembliesAndOverlay();
+		boolean arm = BuildConfig.RUNTIME_ABI.equals("arm64-v8a");
+		File root = new File(context.getFilesDir(), ".godot/mono/publish");
+		File publish = new File(root, arm ? "arm64" : "x86_64");
+		File other = new File(root, arm ? "x86_64" : "arm64");
+		File game = new File(publish, "sts2.dll");
+		File privateBcl = new File(root, "coreclr/System.New.dll");
+		assertEquals("fixture-game", readUtf8(game));
+		assertEquals("a", readUtf8(privateBcl));
+		// A -> B -> A can leave an entire flat publish directory and newer, equal-size
+		// files in the common TPA directory, even with an identical runtime digest.
+		put(new File(other, "sts2.dll"), "other-abi");
+		put(game, "stale-images");
+		put(privateBcl, "b");
+		assertTrue(game.setLastModified(System.currentTimeMillis() + 60000));
+		var cache = context.getSharedPreferences("sts2_assembly_setup", Context.MODE_PRIVATE);
+		cache.edit().putString("runtime_state", arm ? "x86_64:coreclr" : "coreclr").commit();
+		try (var mapped = Files.newInputStream(privateBcl.toPath())) {
+			preparation.prepareAssembliesAndOverlay();
+			assertEquals("b", new String(mapped.readAllBytes(), StandardCharsets.UTF_8));
+		}
+		assertEquals("a", readUtf8(privateBcl));
+		assertEquals("fixture-game", readUtf8(game));
+		assertEquals("other-abi", readUtf8(new File(other, "sts2.dll")));
+	}
+
+	@Test public void onlyArmCoreClrRetargetsPureIlAndMonoRestoresDesktopHeaders() throws Exception {
 		installExternal("github_release", "1.0.0", 1000, "ota");
 		profile("Keep", FULL, TARGET, MANUAL, true);
 		File game = new File(profiles.getSelectedGameDir(), "data_sts2_windows_x86_64");
-		File publish = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
+		File publish = AndroidRuntimeEnvironment.publishDir(context);
 		var pe = java.nio.ByteBuffer.allocate(1024).order(java.nio.ByteOrder.LITTLE_ENDIAN);
 		pe.putShort(0, (short) 0x5a4d).putInt(60, 128).putInt(128, 0x4550)
 			.putShort(132, (short) 0x8664).putShort(134, (short) 1).putShort(148, (short) 240)
@@ -291,11 +332,11 @@ public class CompatPackBundledDowngradeProtectionTest {
 			preparation.prepareAssembliesAndOverlay();
 			assertArrayEquals(desktop, mapped.readAllBytes());
 		}
-		byte[] arm64 = desktop.clone();
-		arm64[133] = (byte) 0xaa;
+		byte[] coreClrImage = desktop.clone();
+		if (BuildConfig.RUNTIME_ABI.equals("arm64-v8a")) coreClrImage[133] = (byte) 0xaa;
 		for (String name : names) {
 			assertArrayEquals(desktop, Files.readAllBytes(new File(game, name).toPath()));
-			assertArrayEquals(name.equals("other.dll") ? desktop : arm64, Files.readAllBytes(new File(publish, name).toPath()));
+			assertArrayEquals(name.equals("other.dll") ? desktop : coreClrImage, Files.readAllBytes(new File(publish, name).toPath()));
 		}
 		assets.runtime(null);
 		preparation.prepareAssembliesAndOverlay();
@@ -307,7 +348,7 @@ public class CompatPackBundledDowngradeProtectionTest {
 			preparation.prepareAssembliesAndOverlay();
 			for (String name : names) {
 				assertArrayEquals(desktop, Files.readAllBytes(new File(game, name).toPath()));
-				assertArrayEquals(mono || name.equals("other.dll") ? desktop : arm64, Files.readAllBytes(new File(publish, name).toPath()));
+				assertArrayEquals(mono || name.equals("other.dll") ? desktop : coreClrImage, Files.readAllBytes(new File(publish, name).toPath()));
 			}
 		}
 		File temp = new File(context.getCacheDir(), "native.dll");
@@ -327,7 +368,7 @@ public class CompatPackBundledDowngradeProtectionTest {
 		assets.zip = dualZip(TARGET, "apk");
 		assertTrue(packs.installBundledCompatPacksWithResult().preservedNewerOrExternal);
 		var preparation = new GameLaunchPreparationManager(context, assets);
-		File publish = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
+		File publish = AndroidRuntimeEnvironment.publishDir(context);
 		File extra = new File(publish.getParentFile(), "coreclr");
 		File game = new File(profiles.getSelectedGameDir(), "data_sts2_windows_x86_64");
 		File source = new File(game, "sts2.dll");
@@ -363,7 +404,9 @@ public class CompatPackBundledDowngradeProtectionTest {
 		assets.runtime(null);
 		preparation.prepareAssembliesAndOverlay();
 		assertEquals(BuildConfig.VERSION_CODE, cache.getInt("last_version_code", -1));
-		assertEquals(packs.buildSelectedCompatStamp(), cache.getString("compat_stamp", ""));
+		String legacyStamp = packs.buildSelectedCompatStamp();
+		if (BuildConfig.RUNTIME_ABI.equals("arm64-v8a")) assertEquals(legacyStamp, cache.getString("compat_stamp", ""));
+		else assertNotEquals(legacyStamp, cache.getString("compat_stamp", ""));
 		assertEquals("mono", readUtf8(new File(publish, "GodotSharp.dll")));
 	}
 
@@ -381,7 +424,7 @@ public class CompatPackBundledDowngradeProtectionTest {
 		assets.streams.put("shared.xz", xz("shared"));
 		assets.streams.put("coreclr.xz", xz("corenew"));
 		var preparation = new GameLaunchPreparationManager(context, assets);
-		File publish = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
+		File publish = AndroidRuntimeEnvironment.publishDir(context);
 		File core = new File(publish, "System.Private.CoreLib.dll");
 		File extra = new File(publish.getParentFile(), "coreclr/System.New.dll");
 		File shared = new File(publish, "GodotSharp.dll");
@@ -427,7 +470,7 @@ public class CompatPackBundledDowngradeProtectionTest {
 		profile("Interrupt", FULL, TARGET, MANUAL, true);
 		var preparation = new GameLaunchPreparationManager(context, assets);
 		preparation.prepareAssembliesAndOverlay();
-		File publish = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
+		File publish = AndroidRuntimeEnvironment.publishDir(context);
 		var cache = context.getSharedPreferences("sts2_assembly_setup", Context.MODE_PRIVATE);
 		String coreStamp = cache.getString("compat_stamp", "");
 		String payloadStamp = cache.getString("payload_stamp", "");
@@ -458,7 +501,7 @@ public class CompatPackBundledDowngradeProtectionTest {
 		assertEquals(0, packs.installBundledCompatPacks());
 		assertInstalled("github_release", "legacy-ota");
 		var preparation = new GameLaunchPreparationManager(context, assets);
-		File mobile = new File(context.getFilesDir(), ".godot/mono/publish/arm64/STS2Mobile.dll");
+		File mobile = new File(AndroidRuntimeEnvironment.publishDir(context), "STS2Mobile.dll");
 		preparation.prepareAssembliesAndOverlay();
 		assertEquals("apk", readUtf8(mobile));
 		String future = "future-target";
@@ -489,7 +532,7 @@ public class CompatPackBundledDowngradeProtectionTest {
 		assets.family = OFFLINE;
 		assets.zip = zip(manifest, "variants/offline-any/", "offline-dual", true);
 		var preparation = new GameLaunchPreparationManager(context, assets);
-		File mobile = new File(context.getFilesDir(), ".godot/mono/publish/arm64/STS2Mobile.dll");
+		File mobile = new File(AndroidRuntimeEnvironment.publishDir(context), "STS2Mobile.dll");
 		preparation.prepareAssembliesAndOverlay();
 		assertEquals("offline-dual", readUtf8(mobile));
 		assertEquals(OFFLINE, profiles.getSelectedCompatPackId());
@@ -511,7 +554,7 @@ public class CompatPackBundledDowngradeProtectionTest {
 		assertEquals(1, packs.installBundledCompatPacks());
 		profile("Keep", FULL, TARGET, MANUAL, true);
 		var preparation = new GameLaunchPreparationManager(context, assets);
-		File mobile = new File(context.getFilesDir(), ".godot/mono/publish/arm64/STS2Mobile.dll");
+		File mobile = new File(AndroidRuntimeEnvironment.publishDir(context), "STS2Mobile.dll");
 		preparation.prepareAssembliesAndOverlay();
 		assertEquals("first", readUtf8(mobile));
 		assets.zip = dualZip(TARGET, "second");
@@ -544,7 +587,7 @@ public class CompatPackBundledDowngradeProtectionTest {
 		assertThrows(IOException.class, preparation::prepareAssembliesAndOverlay);
 		var cache = context.getSharedPreferences("sts2_assembly_setup", Context.MODE_PRIVATE);
 		assertNotEquals(BuildConfig.VERSION_CODE, cache.getInt("last_version_code", -1));
-		File coreLib = new File(context.getFilesDir(), ".godot/mono/publish/arm64/System.Private.CoreLib.dll");
+		File coreLib = new File(AndroidRuntimeEnvironment.publishDir(context), "System.Private.CoreLib.dll");
 		assertEquals("a", readUtf8(coreLib));
 		assets.runtime(null);
 		preparation.prepareAssembliesAndOverlay();
@@ -562,7 +605,7 @@ public class CompatPackBundledDowngradeProtectionTest {
 		assertInstalled("bundled_asset", "old");
 		GameLaunchPreparationManager preparation = new GameLaunchPreparationManager(context, assets);
 		preparation.prepareAssembliesAndOverlay();
-		File mobile = new File(context.getFilesDir(), ".godot/mono/publish/arm64/STS2Mobile.dll");
+		File mobile = new File(AndroidRuntimeEnvironment.publishDir(context), "STS2Mobile.dll");
 		assertEquals("new", readUtf8(mobile));
 		assets.zip = steamZip(FULL, "other");
 		assertThrows(IOException.class, preparation::prepareAssembliesAndOverlay);
@@ -582,7 +625,7 @@ public class CompatPackBundledDowngradeProtectionTest {
 		put(new File(profiles.getSelectedGameDir(), "data_sts2_windows_x86_64/STS2Mobile.dll"), "desktop");
 		GameLaunchPreparationManager preparation = new GameLaunchPreparationManager(context, assets);
 		preparation.prepareAssembliesAndOverlay();
-		File publish = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
+		File publish = AndroidRuntimeEnvironment.publishDir(context);
 		File mobile = new File(publish, "STS2Mobile.dll");
 		File overlay = new File(context.getFilesDir(), "port_compat.pck");
 		assertEquals("offline-apk", readUtf8(mobile));

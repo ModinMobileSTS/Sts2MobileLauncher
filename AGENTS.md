@@ -17,7 +17,7 @@
   - 工程防回退护栏、版本矩阵备忘与回归清单更新对应 `doc/agent/*.md`；
   - 每次可见行为或维护规则变更在 ignored 的 `.agent/agent-docs/changelog/YYYY-MM-DD-简短主题.md` 新增记录（不提交，不要建 `doc/changelog/`）；
   - 新增直接引用资源、改编第三方仓库实现或新增依赖时同步 `THIRD_PARTY_LICENSES.md` 与 `README.md`。
-- **发布流程红线**：启动器“按 release 流程”默认只执行[网盘内测阶段](doc/build/building-and-packaging.md#0-启动器发布先内测再公开)：构建导入版与直装版并上传到两个网盘各自的版本文件夹，每盘只私发一个无提取码文件夹链接（夸克永久、钛盘 `model=2`），此阶段不打 tag、不发 GitHub Release；等用户明确确认内测通过后再用同一导入版发 GitHub Release。网盘目录与 CLI 命令见本地 `.agent/agent-docs/release-process.md`。
+- **发布流程红线**：启动器“按 release 流程”默认只执行[网盘内测阶段](doc/build/building-and-packaging.md#0-启动器发布先内测再公开)：构建导入版与直装版并上传到两个网盘各自的版本文件夹，每盘只私发一个无提取码文件夹链接（夸克永久、钛盘 `model=2`），此阶段不打 tag、不发 GitHub Release；等用户明确确认内测通过后再用同一导入版发 GitHub Release。默认始终是 ARM64；仅 GitHub 正式阶段可按[独立流程](doc/build/building-and-packaging.md#x86-64)追加 x86_64 导入版，不进网盘、不做直装。网盘目录与 CLI 命令见本地 `.agent/agent-docs/release-process.md`。
 
 ### 编码代理开发节奏
 

@@ -905,7 +905,7 @@ internal static class AndroidPaths
             if (string.IsNullOrWhiteSpace(assemblyDir))
                 return null;
             var dir = new DirectoryInfo(assemblyDir);
-            if (dir.Name == "arm64" && dir.Parent?.Name == "publish" && dir.Parent.Parent?.Name == "mono" && dir.Parent.Parent.Parent?.Name == ".godot" && dir.Parent.Parent.Parent.Parent != null)
+            if (dir.Name is ("arm64" or "x86_64") && dir.Parent?.Name == "publish" && dir.Parent.Parent?.Name == "mono" && dir.Parent.Parent.Parent?.Name == ".godot" && dir.Parent.Parent.Parent.Parent != null)
                 return dir.Parent.Parent.Parent.Parent.FullName;
         }
         catch { }

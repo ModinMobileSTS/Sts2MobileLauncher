@@ -98,7 +98,7 @@ data = {
     "channel": channel,
     "runtime_contract": {
         "entry_abi": 1,
-        "architectures": ["arm64-v8a"],
+        "architectures": ["arm64-v8a", "x86_64"],
         "probe_contract": "offline-bootstrap-v2",
     },
     "targets": [

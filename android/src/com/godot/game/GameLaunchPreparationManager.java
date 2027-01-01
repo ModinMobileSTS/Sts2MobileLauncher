@@ -49,6 +49,9 @@ public final class GameLaunchPreparationManager {
 	private static final String KEY_ASSEMBLY_SETUP_COMPAT_STAMP = "compat_stamp";
 	private static final String KEY_ASSEMBLY_SETUP_PAYLOAD_STAMP = "payload_stamp";
 	private static final String KEY_ASSEMBLY_SETUP_RUNTIME = "runtime_state";
+	// Both ABIs share these preferences and the sibling publish/coreclr TPA directory.
+	// Keep ARM stamps byte-for-byte compatible, but force a full republish on ABI changes.
+	private static final String ABI_PREFIX = AndroidRuntimeEnvironment.IS_ARM64 ? "" : BuildConfig.RUNTIME_ABI + ":";
 	private static final String CORECLR_PREFIX = ":coreclr:";
 	private static final String MONO_PREFIX = ":mono:";
 	private static final String DUAL_RUNTIME_MARKER = "dual.runtime";
@@ -207,7 +210,7 @@ public final class GameLaunchPreparationManager {
 			new CompatPackManager(context).requireSelectedPackReady(current);
 		}
 		if (!BuildConfig.FLAVOR.equals("mono")) return settings;
-		File publish = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
+		File publish = AndroidRuntimeEnvironment.publishDir(context);
 		File entry = new File(publish, "STS2Mobile.dll");
 		File overlay = new File(context.getFilesDir(), "port_compat.pck");
 		if (!settings.compatEnabled()) {
@@ -340,7 +343,7 @@ public final class GameLaunchPreparationManager {
 				+ " payload=" + describePayload(profile == null ? null : profile.payload)
 				+ " game_dir=" + gameDir + " mods_root=" + modsRoot + " logs_root=" + logsRoot
 				+ " overlay_stage=" + describeFile(new File(context.getFilesDir(), "port_compat.pck")));
-			Log.i(TAG, LaunchDiagnostics.publishSnapshot(new File(context.getFilesDir(), ".godot/mono/publish/arm64")));
+			Log.i(TAG, LaunchDiagnostics.publishSnapshot(AndroidRuntimeEnvironment.publishDir(context)));
 		} catch (Exception exception) {
 			Log.w(TAG, "DIAG snapshot failed phase=after_prepare_assemblies", exception);
 		}
@@ -461,7 +464,7 @@ public final class GameLaunchPreparationManager {
 		CompatPackManager manager = new CompatPackManager(context, assets);
 		boolean enabled = manager.isCompatPackEnabled();
 		CompatPackManager.CompatPack selected = enabled ? manager.requireSelectedPackReady(launchProfiles.getSelectedProfile()) : null;
-		File destDir = new File(context.getFilesDir(), ".godot/mono/publish/arm64");
+		File destDir = AndroidRuntimeEnvironment.publishDir(context);
 		File srcDir = findAssembliesDir();
 		Log.i(TAG, "DIAG assembly_dirs src=" + describeFile(srcDir) + " dest=" + describeFile(destDir));
 		boolean dual = assets.isDual(context);
@@ -504,7 +507,9 @@ public final class GameLaunchPreparationManager {
 			FileBrowserSupport.deleteRecursively(work);
 		}
 		reportProgress(GAME_FILES_START);
-		String payloadStamp = (coreClr ? CORECLR_PREFIX + "arm64-il1:" : dual ? MONO_PREFIX : "") + buildPayloadStamp();
+		boolean adaptIl = coreClr && AndroidRuntimeEnvironment.IS_ARM64;
+		String payloadStamp = ABI_PREFIX + (coreClr ? CORECLR_PREFIX : dual ? MONO_PREFIX : "")
+			+ (adaptIl ? "arm64-il1:" : "") + buildPayloadStamp();
 		String previousPayloadStamp = preferences.getString(KEY_ASSEMBLY_SETUP_PAYLOAD_STAMP, "");
 		boolean forceGameAssemblyCopy = !payloadStamp.equals(previousPayloadStamp);
 		// A failed A -> B payload switch must not leave A's same-size files trusted
@@ -514,7 +519,7 @@ public final class GameLaunchPreparationManager {
 			throw new IOException("Unable to invalidate the game assembly cache");
 		}
 		Log.i(TAG, "DIAG payload_stamp current=" + payloadStamp + " previous=" + previousPayloadStamp + " force_game_copy=" + forceGameAssemblyCopy);
-		if (copyGameAssembliesIfNeeded(srcDir, destDir, protectedBclNames, forceGameAssemblyCopy, coreClr)) {
+		if (copyGameAssembliesIfNeeded(srcDir, destDir, protectedBclNames, forceGameAssemblyCopy, adaptIl)) {
 			preferences.edit().putString(KEY_ASSEMBLY_SETUP_PAYLOAD_STAMP, payloadStamp).apply();
 			Log.i(TAG, "DIAG payload_stamp stored=" + payloadStamp);
 		}
@@ -736,10 +741,10 @@ public final class GameLaunchPreparationManager {
 		// cannot make a stale cache appear valid on the next launch.
 		File privateDir = new File(destDir.getParentFile(), "coreclr");
 		Set<String> privateNames = coreClr ? coreClrPrivateAssemblies(bcl) : Collections.emptySet();
-		String stamp = coreClr || dual ? runtimeIdentity(coreClr) : manager.buildSelectedCompatStamp();
+		String stamp = ABI_PREFIX + (coreClr || dual ? runtimeIdentity(coreClr) : manager.buildSelectedCompatStamp());
 		// A same-version install can change the bundled Harmony DLL and symbols.
 		// Packed builds already include the APK path in runtimeIdentity().
-		String runtime = coreClr ? "coreclr" : dual ? "mono" : MONO_PREFIX + context.getApplicationInfo().sourceDir;
+		String runtime = ABI_PREFIX + (coreClr ? "coreclr" : dual ? "mono" : MONO_PREFIX + context.getApplicationInfo().sourceDir);
 		String previous = preferences.getString(KEY_ASSEMBLY_SETUP_COMPAT_STAMP, "");
 		String previousRuntime = preferences.getString(KEY_ASSEMBLY_SETUP_RUNTIME, "");
 		int version = preferences.getInt(KEY_ASSEMBLY_SETUP_VERSION_CODE, -1);
@@ -937,7 +942,7 @@ public final class GameLaunchPreparationManager {
 		return builder.toString();
 	}
 
-	private boolean copyGameAssembliesIfNeeded(File srcDir, File destDir, Set<String> protectedBclNames, boolean forceCopy, boolean coreClr) throws IOException {
+	private boolean copyGameAssembliesIfNeeded(File srcDir, File destDir, Set<String> protectedBclNames, boolean forceCopy, boolean adaptIl) throws IOException {
 		Log.i(TAG, "DIAG copyGameAssemblies begin forceCopy=" + forceCopy + " src=" + describeFile(srcDir) + " dest=" + describeFile(destDir));
 		if (!srcDir.isDirectory()) {
 			Log.w(TAG, "Game assembly source directory is missing: " + srcDir.getAbsolutePath());
@@ -976,7 +981,7 @@ public final class GameLaunchPreparationManager {
 			File dest = new File(destDir, name);
 			if (forceCopy || !dest.isFile() || dest.length() != src.length() || dest.lastModified() < src.lastModified()) {
 				if (buffer == null) buffer = new byte[BUFFER_SIZE];
-				boolean adapt = coreClr && (name.equalsIgnoreCase("sts2.dll") || name.equalsIgnoreCase("Steamworks.NET.dll"));
+				boolean adapt = adaptIl && (name.equalsIgnoreCase("sts2.dll") || name.equalsIgnoreCase("Steamworks.NET.dll"));
 				try (InputStream input = new FileInputStream(src)) {
 					publishStream(input, dest, buffer, adapt);
 				}

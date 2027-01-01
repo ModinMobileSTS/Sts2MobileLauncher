@@ -59,7 +59,7 @@ public class CompatLaunchReadinessTest {
 		settings = new ExtraSettingsRepository(context);
 		settings.saveSetting(json -> json.put(ExtraSettingsRepository.KEY_ANDROID_COMPAT_PACK_ENABLED, true));
 		packs = new CompatPackManager(context);
-		stagedDll = new File(context.getFilesDir(), ".godot/mono/publish/arm64/STS2Mobile.dll");
+		stagedDll = new File(AndroidRuntimeEnvironment.publishDir(context), "STS2Mobile.dll");
 		stagedOverlay = new File(context.getFilesDir(), "port_compat.pck");
 		put(stagedDll, "old-compat");
 		put(stagedOverlay, "old-overlay");
@@ -208,14 +208,23 @@ public class CompatLaunchReadinessTest {
 		String local = profiles.getSelectedProfileId();
 		String steam = profiles.createProfile("fixture-payload", "Steam", "global", "global", "fixture-working", "",
 			LaunchProfileManager.COMPAT_SELECTION_MANUAL, true).id;
-		ExtraSettingsPreferences.setBionicSteamId(context, steam, "12345");
+		// A profile approved on an earlier ARM installation can survive an APK replacement.
+		context.getSharedPreferences("sts2_extra_settings", Context.MODE_PRIVATE).edit()
+			.putString("bionic_steam_profile." + steam, "12345").commit();
 		profiles.selectProfile(local);
 		GameLaunchPreparationManager prep = new GameLaunchPreparationManager(context);
 		prep.prepareForLaunch();
 		Intent intent = prep.preparedIntent(new Intent(context, GodotApp.class));
 		assertNull(prep.takePreparedLaunch(intent).steamId());
 		profiles.selectProfile(steam);
-		assertEquals(R.string.bionic_steam_need_compat, assertThrows(BionicSteamMode.Failure.class, prep::prepareForLaunch).reason);
+		if (BuildConfig.RUNTIME_ABI.equals("arm64-v8a")) {
+			assertEquals(R.string.bionic_steam_need_compat, assertThrows(BionicSteamMode.Failure.class, prep::prepareForLaunch).reason);
+		} else {
+			prep.prepareForLaunch();
+			var launch = prep.takePreparedLaunch(prep.preparedIntent(new Intent()));
+			assertNull(launch.steamId());
+			assertTrue(prep.verifyPreparedFiles(launch).compatEnabled());
+		}
 	}
 
 	@Test public void localTicketCannotStartSteamAfterModeChanged() throws Exception {
@@ -224,7 +233,9 @@ public class CompatLaunchReadinessTest {
 		Intent local = preparation.preparedIntent(new Intent(context, GodotApp.class));
 		try {
 			ExtraSettingsPreferences.setBionicSteamId(context, profiles.getSelectedProfileId(), "12345");
-			assertNull(new GameLaunchPreparationManager(context).takePreparedLaunch(local));
+			var launch = new GameLaunchPreparationManager(context).takePreparedLaunch(local);
+			if (BuildConfig.RUNTIME_ABI.equals("arm64-v8a")) assertNull(launch);
+			else assertNull(launch.steamId());
 		} finally {
 			ExtraSettingsPreferences.setBionicSteamId(context, profiles.getSelectedProfileId(), null);
 		}
@@ -233,6 +244,7 @@ public class CompatLaunchReadinessTest {
 	@Test
 	@Config(shadows = {AndroidLinuxTestShadow.class, SteamAuthPreferencesShadow.class}, instrumentedPackages = "com.godot.game.steam.auth")
 	public void steamRequiresEnabledMatchingFullPackAndIntegerRootCapabilityBeforeLogin() throws Exception {
+		org.junit.Assume.assumeTrue(BuildConfig.RUNTIME_ABI.equals("arm64-v8a"));
 		GameLaunchPreparationManager preparation = new GameLaunchPreparationManager(context);
 		ExtraSettingsPreferences.setBionicSteamId(context, profiles.getSelectedProfileId(), "12345");
 		try {

@@ -212,7 +212,7 @@ public class GodotApp extends GodotActivity {
 		updateNativeLoadingState(25, R.string.native_loading_configuring);
 		AndroidRuntimeEnvironment.configure(this, TAG);
 		String runtime = AndroidRuntimeEnvironment.loadRuntime(this);
-		if (steamId != null) {
+		if (BionicSteamMode.SUPPORTED && steamId != null) {
 			bionicSteam = new BionicSteam(this);
 			bionicSteam.start(steamId);
 		}

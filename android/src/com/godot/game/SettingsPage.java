@@ -724,6 +724,26 @@ public final class SettingsPage {
 		});
 		addSwitchRow(content, R.drawable.ic_ms_edit_24, R.string.dev_inspector_writable_switch, R.string.dev_inspector_writable_hint, settings.optBoolean(ExtraSettingsRepository.KEY_DEV_INSPECTOR_WRITABLE, false), checked -> repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_DEV_INSPECTOR_WRITABLE, checked)));
 		addSwitchRow(content, R.drawable.ic_extension_24, R.string.android_compat_pack_enabled_switch, R.string.android_compat_pack_enabled_hint, settings.optBoolean(ExtraSettingsRepository.KEY_ANDROID_COMPAT_PACK_ENABLED, true), checked -> repository.saveSetting(root -> root.put(ExtraSettingsRepository.KEY_ANDROID_COMPAT_PACK_ENABLED, checked)));
+		if (BionicSteamMode.SUPPORTED) addBionicSteamControls(content);
+		addSwitchRow(content, R.drawable.ic_groups_24, R.string.lan_multiplayer_enabled_switch, R.string.lan_multiplayer_enabled_help, settings.optBoolean("lan_multiplayer_enabled", true), checked -> repository.saveSetting(root -> root.put("lan_multiplayer_enabled", checked)));
+		MaterialButton clearTextureCache = ExtraSettingsUi.outlineButton(context, R.string.clear_texture_cache, R.drawable.ic_layers_24);
+		clearTextureCache.setOnClickListener(v -> actions.requestClearTextureCache());
+		ExtraSettingsUi.addSmallSpacing(content, clearTextureCache);
+		addSwitchRow(content, R.drawable.ic_volume_up_24, R.string.audio_compatibility_switch, R.string.audio_compatibility_hint, settings.optBoolean("audio_compatibility_mode", false), checked -> repository.saveSetting(root -> root.put("audio_compatibility_mode", checked)));
+		MaterialCardView emoji = ExtraSettingsUi.clickableCard(context);
+		bindSwitch(addSwitchRow(content, R.drawable.ic_mood_24, R.string.show_mobile_emoji_button_switch, R.string.show_mobile_emoji_button_help,
+			settings.optBoolean("show_mobile_emoji_button", true), emoji, null), checked -> repository.saveSetting(root -> root.put("show_mobile_emoji_button", checked)));
+		if (ExtraSettingsRepository.isPeripheralInput(settings)) setTouchOptionsEnabled(emoji, false);
+		addSwitchRow(content, R.drawable.ic_restart_alt_24, R.string.quick_sl_enabled_switch, R.string.quick_sl_enabled_help, settings.optBoolean("quick_sl_enabled", true), checked -> repository.saveSetting(root -> root.put("quick_sl_enabled", checked)));
+		addSwitchRow(content, R.drawable.ic_groups_24, R.string.max_multiplayer_enabled_switch, R.string.max_multiplayer_enabled_help, settings.optBoolean("max_multiplayer_enabled", true), checked -> repository.saveSetting(root -> root.put("max_multiplayer_enabled", checked)));
+
+		MaterialButton files = ExtraSettingsUi.outlineButton(context, R.string.view_files, R.drawable.ic_folder_24);
+		files.setOnClickListener(v -> actions.openFileBrowser());
+		ExtraSettingsUi.addSmallSpacing(content, files);
+		return card;
+	}
+
+	private void addBionicSteamControls(LinearLayout content) {
 		String profileId = new LaunchProfileManager(context).getSelectedProfileId();
 		MaterialSwitch steam = addSwitchRow(content, R.drawable.ic_groups_24, R.string.bionic_steam_title,
 			R.string.bionic_steam_help, ExtraSettingsPreferences.getBionicSteamId(context, profileId) != null);
@@ -742,22 +762,6 @@ public final class SettingsPage {
 		importSteam.setOnClickListener(v -> actions.requestImportBionicSteam());
 		ExtraSettingsUi.addSmallSpacing(content, importSteam);
 		ExtraSettingsUi.addSmallSpacing(content, ExtraSettingsUi.caption(context, context.getString(R.string.bionic_steam_import_help)));
-		addSwitchRow(content, R.drawable.ic_groups_24, R.string.lan_multiplayer_enabled_switch, R.string.lan_multiplayer_enabled_help, settings.optBoolean("lan_multiplayer_enabled", true), checked -> repository.saveSetting(root -> root.put("lan_multiplayer_enabled", checked)));
-		MaterialButton clearTextureCache = ExtraSettingsUi.outlineButton(context, R.string.clear_texture_cache, R.drawable.ic_layers_24);
-		clearTextureCache.setOnClickListener(v -> actions.requestClearTextureCache());
-		ExtraSettingsUi.addSmallSpacing(content, clearTextureCache);
-		addSwitchRow(content, R.drawable.ic_volume_up_24, R.string.audio_compatibility_switch, R.string.audio_compatibility_hint, settings.optBoolean("audio_compatibility_mode", false), checked -> repository.saveSetting(root -> root.put("audio_compatibility_mode", checked)));
-		MaterialCardView emoji = ExtraSettingsUi.clickableCard(context);
-		bindSwitch(addSwitchRow(content, R.drawable.ic_mood_24, R.string.show_mobile_emoji_button_switch, R.string.show_mobile_emoji_button_help,
-			settings.optBoolean("show_mobile_emoji_button", true), emoji, null), checked -> repository.saveSetting(root -> root.put("show_mobile_emoji_button", checked)));
-		if (ExtraSettingsRepository.isPeripheralInput(settings)) setTouchOptionsEnabled(emoji, false);
-		addSwitchRow(content, R.drawable.ic_restart_alt_24, R.string.quick_sl_enabled_switch, R.string.quick_sl_enabled_help, settings.optBoolean("quick_sl_enabled", true), checked -> repository.saveSetting(root -> root.put("quick_sl_enabled", checked)));
-		addSwitchRow(content, R.drawable.ic_groups_24, R.string.max_multiplayer_enabled_switch, R.string.max_multiplayer_enabled_help, settings.optBoolean("max_multiplayer_enabled", true), checked -> repository.saveSetting(root -> root.put("max_multiplayer_enabled", checked)));
-
-		MaterialButton files = ExtraSettingsUi.outlineButton(context, R.string.view_files, R.drawable.ic_folder_24);
-		files.setOnClickListener(v -> actions.openFileBrowser());
-		ExtraSettingsUi.addSmallSpacing(content, files);
-		return card;
 	}
 
 	private View buildLogCard(JSONObject settings) {

@@ -219,6 +219,8 @@ COMPAT_PACK_BUILD_MODE=legacy tools/android/stage-bundled-compat-packs.sh
 ```
 
 ### 6. 构建导入版 APK
+
+普通构建、网盘内测和直装版仍仅限 **ARM64**。GitHub 正式发布时可额外提供[独立的实验性 x86_64 导入版](doc/build/building-and-packaging.md#x86-64)，不支持原版 Steam 联机，保留启动器 Steam 下载、云存档和 LAN。构建需要合法取得的 FMOD Engine Android 2.03.06 SDK 和配套的 [Android x64 运行库](THIRD_PARTY_LICENSES.md)。
 执行构建脚本。这将会输出一个**不包含**游戏本体的 “导入版 APK”（推荐的合规分发方式）：
 ```bash
 tools/package/build_importer_apk.sh
