@@ -864,7 +864,7 @@ final class DebugAutomationRunner {
 			cleared.put("texture_cache");
 		}
 		if (clearItems.contains("publish") || clearItems.contains("assemblies")) {
-			FileBrowserSupport.deleteRecursively(new File(context.getFilesDir(), ".godot/mono/publish/arm64"));
+			FileBrowserSupport.deleteRecursively(AndroidRuntimeEnvironment.publishDir(context));
 			cleared.put("publish");
 		}
 		if (clearItems.contains("logs")) {

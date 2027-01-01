@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Instrument staged render loops and pair optional ARM64 binaries with their GLThread handoff."""
+"""Instrument staged render loops and pair custom binaries with their GLThread handoff."""
 import argparse
 from copy import copy
 import hashlib
@@ -11,10 +11,11 @@ import shutil
 import tempfile
 import zipfile
 
+from native_recipes import MONO_PATCHES, SPINE_PATCHES, godot_patches, x64_recipe
+
 HERE = Path(__file__).resolve().parent
 ANDROID = HERE.parents[2] / 'android'
 ENGINE = 'libgodot_android.so'
-SPINE = 'libspine_godot.android.template_release.arm64.so'
 MONO = {'libmonosgen-2.0.so', 'libmono-component-marshal-ilgen.so',
         'libmono-component-debugger.so', 'libmono-component-hot_reload.so',
         'libmono-component-diagnostics_tracing.so'}
@@ -23,9 +24,15 @@ BCL = {
     'System.Private.CoreLib.dll': '294891aabf9fb28435b3af2bf371660b3bfad166cfd6ef0095fcaa0369fe48ff',
     'MonoMod.Utils.dll': '0557563916172c0517314d669aaf1d996fb69af1710b2b9c99a481f28235b4f0',
 }
-TEMPLATE = {
-    'jni/arm64-v8a/' + ENGINE: 'cfcc4d1feda70b268d0e08ae37e2d83a24369a59fce391cc0bf1c44e3be75052',
-    'jni/arm64-v8a/libc++_shared.so': 'ad74bf43eb1fd576518168f664ad16a74e00eeda9595875c33dd87f6dd197869',
+TEMPLATES = {
+    'arm64-v8a': {
+        ENGINE: 'cfcc4d1feda70b268d0e08ae37e2d83a24369a59fce391cc0bf1c44e3be75052',
+        'libc++_shared.so': 'ad74bf43eb1fd576518168f664ad16a74e00eeda9595875c33dd87f6dd197869',
+    },
+    'x86_64': {
+        ENGINE: '2b9a50b64328bf1c88a8430885dd0870c8b2db218763e120a792dacb141b5f74',
+        'libc++_shared.so': '294e0ce4e88589103952c57c9484f917c26509d66170bc86d07d48f0fc879de4',
+    },
 }
 
 
@@ -89,9 +96,11 @@ def patch_swap(source, work, variant, custom):
     return result
 
 
-def stage_aar(aar, variant, engine, output, notices):
+def stage_aar(aar, variant, engine, output, notices, abi='arm64-v8a'):
+    prefix = f'jni/{abi}/'
     with zipfile.ZipFile(aar) as src, zipfile.ZipFile(output, 'w') as dst:
-        for name, sha in (TEMPLATE.items() if engine else ()):
+        for filename, sha in (TEMPLATES[abi].items() if engine else ()):
+            name = prefix + filename
             with src.open(name) as lib:
                 if src.namelist().count(name) != 1 or digest(lib) != sha:
                     raise ValueError(f'Unsupported Android template: {name}')
@@ -100,8 +109,10 @@ def stage_aar(aar, variant, engine, output, notices):
         classes = patch_swap(src.read('classes.jar'), output.parent, variant, engine is not None)
         replacements = {'classes.jar': classes}
         if engine:
-            replacements['jni/arm64-v8a/' + ENGINE] = engine
+            replacements[prefix + ENGINE] = engine
         for item in src.infolist():
+            if abi == 'x86_64' and item.filename.startswith('jni/') and not item.filename.startswith(prefix):
+                continue
             replacement = replacements.get(item.filename)
             data = replacement.open('rb') if replacement else src.open(item)
             with data, dst.open(copy(item), 'w') as target:
@@ -110,8 +121,17 @@ def stage_aar(aar, variant, engine, output, notices):
             dst.write(source, 'assets/native-licenses/' + name, compress_type=zipfile.ZIP_DEFLATED)
 
 
-def stage(out, mode):
-    for variant in ('debug', 'release'):
+def stage(out, mode, *, x86_64=False):
+    if x86_64:
+        # An x64 build must never touch a developer's regular assets/libs, even
+        # with exported build options or a manually invoked staging command.
+        if (mode != 'dual' or ANDROID.parent.parent.name != 'x86_64' or
+                ANDROID.parent.parent.parent.name != '.agent' or not ANDROID.parent.name.startswith('project.') or
+                out.resolve() != ANDROID.parent.parent / 'native/out'):
+            raise ValueError('Use the private x86_64 importer workspace')
+    abi = 'x86_64' if x86_64 else 'arm64-v8a'
+    spine_lib = 'libspine_godot.android.template_release.' + ('x86_64' if x86_64 else 'arm64') + '.so'
+    for variant in (() if x86_64 else ('debug', 'release')):
         if variant == 'release' and mode != 'template':
             continue
         template = ANDROID / 'libs' / variant / f'godot-lib.template_{variant}.aar'
@@ -127,27 +147,8 @@ def stage(out, mode):
         raise ValueError('Unsupported GodotSharp, CoreLib or MonoMod helper')
     has_coreclr = mode in ('coreclr', 'dual')
     engine = out / ('dual-godot' if has_coreclr else 'godot')
-    patches = ['godot.patch', 'canvas.patch', 'frame-stages.patch', 'uid.patch', 'material-scan.patch',
-               'noise-jobs.patch', 'particle-batches.patch', 'tree-trace.patch', 'deferred-release.patch',
-               'particle-variants.patch', 'shader-trace.patch', 'shader-learning.patch']
-    if has_coreclr:
-        patches.append('coreclr.patch')
-    patches.extend(['text-fallback.patch', 'mod-pack-scope.patch', 'canvas-primitive.patch', 'material-remap.patch', 'power-saving.patch',
-                    'spine-atlas.patch', 'spine-mesh.patch', 'spine-stream-cache.patch', 'card-direct.patch',
-                    'alpha-geometry.patch', 'particle-draw.patch', 'canvas-static.patch', 'canvas-replay.patch',
-                    'clear-transition.patch', 'astc-bounds.patch', 'canvas-coverage.patch', 'frame-work.patch',
-                    'canvas-idle.patch', 'selection-clip.patch', 'dock-mask.patch', 'particle-lifetime.patch',
-                    'particle-alpha.patch', 'reduced-coverage.patch', 'card-ripple.patch', 'group-clear.patch'])
-    patches.extend(['powervr-cache.patch', 'vulkan-descriptors.patch'])
-    patches.extend(['stock-layers.patch', 'spine-contour.patch', 'particle-contour.patch', 'fx-buffer.patch',
-                    'opaque-tiles.patch', 'direct-window.patch', 'adaptive-mips.patch'])
-    patches.extend(['opensl-idle.patch', 'occlusion-budget.patch', 'shader-variants-cpu.patch', 'pck-read-batch.patch',
-                    'mp3-batch.patch', 'canvas-dispatch.patch', 'tween-tail.patch', 'gles-multitex-batch.patch',
-                    'power-shader-warmup.patch', 'line-reuse.patch', 'cpu-particle-display.patch', 'richtext-idle.patch',
-                    'spine-slot-state.patch', 'gles-multitex-runs.patch', 'canvas-z-buckets.patch'])
-    patches.extend(['refcount-unreference.patch', 'pck-directory.patch', 'startup-timing.patch'])
-    patches.extend(['setup2-failure.patch', 'pck-open.patch', 'managed-binding.patch', 'window-lifecycle.patch', 'joy-lifecycle.patch'])
-    check_build(engine, {ENGINE}, [*patches, 'apply-series.sh', 'build-godot.sh', 'PatchGodotSwap.java'])
+    recipe = x64_recipe('dual-godot') if x86_64 else [*godot_patches(has_coreclr), 'apply-series.sh', 'build-godot.sh', 'PatchGodotSwap.java']
+    check_build(engine, {ENGINE}, recipe)
     root = out.parent
     notices = {
         'Godot.txt': root / 'godot/LICENSE.txt',
@@ -156,34 +157,43 @@ def stage(out, mode):
     }
     if mode == 'dual':
         spine = out / 'spine'
-        if {f.name for f in spine.glob('*.so')} != {SPINE}:
-            raise ValueError('Rebuild the dual Spine extension with tools/android/native/build-spine.sh')
-        check_manifest(spine / 'recipe.sha256', HERE, ['build-spine.sh', 'spine-profile.json', 'spine-skinning.patch',
-                                                     'spine-pose.patch', 'spine-empty.patch', 'spine-retain.patch',
-                                                     'spine-balance.patch', 'spine-cpu.patch', 'spine-wrapper-lifetime.patch',
-                                                     'spine-skinning.h'])
-        check_manifest(spine / 'SHA256SUMS', spine, [SPINE, 'Spine-Runtimes.txt', 'godot-cpp.txt'])
+        if {f.name for f in spine.glob('*.so')} != {spine_lib}:
+            raise ValueError(f'Expected {spine_lib} in {spine}')
+        recipe = x64_recipe('spine') if x86_64 else ['build-spine.sh', 'spine-profile.json', *SPINE_PATCHES, 'spine-skinning.h']
+        check_manifest(spine / 'recipe.sha256', HERE, recipe)
+        check_manifest(spine / 'SHA256SUMS', spine, [spine_lib, 'Spine-Runtimes.txt', 'godot-cpp.txt'])
         notices.update({name: spine / name for name in ('Spine-Runtimes.txt', 'godot-cpp.txt')})
+    if x86_64:
+        fmod = out / 'fmod'
+        audio = {'libfmod.so', 'libfmodstudio.so', 'libGodotFmod.android.template_release.x86_64.so'}
+        check_build(fmod, audio, ['x86_64/build-fmod.sh', 'x86_64/verify-fmod.py', 'fmod-profile.json',
+                                  'fmod-audible.patch', 'fmod-io.patch', 'fmod-audible.h', 'fmod-io.h'])
+        subprocess.run(['python3', HERE / 'x86_64/verify-fmod.py', '--manifest', os.environ['STS2_X86_64_FMOD_SHA256SUMS'],
+                        '--output', fmod], check=True)
+        native = release / abi
+        native.mkdir()
+        for lib in audio:
+            shutil.copyfile(fmod / lib, native / lib)
     if has_coreclr:
         import coreclr_runtime
-        coreclr_runtime.stage(root, ANDROID, notices, mode == 'dual')
+        coreclr_runtime.stage(root, ANDROID, notices, mode == 'dual', x86_64=x86_64)
     if mode in ('full', 'dual'):
-        check_build(out / 'mono', MONO, ['mono.patch', 'vm-trace.patch', 'prejit.patch', 'gc-schedule.patch',
-                                        'jit-trace.patch', 'jit-learning.patch', 'apply-series.sh', 'build-mono.sh'])
+        recipe = x64_recipe('mono') if x86_64 else [*MONO_PATCHES, 'apply-series.sh', 'build-mono.sh']
+        check_build(out / 'mono', MONO, recipe)
         notices['Mono.txt'] = root / 'runtime/LICENSE.TXT'
         notices['Mono-third-party.txt'] = root / 'runtime/THIRD-PARTY-NOTICES.TXT'
     with tempfile.TemporaryDirectory(dir=release) as tmp:
         work = Path(tmp)
-        stage_aar(aar, 'release', engine / ENGINE, work / aar.name, notices)
+        stage_aar(aar, 'release', engine / ENGINE, work / aar.name, notices, abi)
         if mode == 'dual':
-            shutil.copyfile(spine / SPINE, work / SPINE)
-            (work / SPINE).replace(release / 'arm64-v8a' / SPINE)
+            shutil.copyfile(spine / spine_lib, work / spine_lib)
+            (work / spine_lib).replace(release / abi / spine_lib)
         if mode in ('full', 'dual'):
             for lib in MONO:
                 shutil.copyfile(out / 'mono' / lib, work / lib)
             check_manifest(out / 'mono/SHA256SUMS', work, MONO)
             for lib in MONO:
-                (work / lib).replace(release / 'arm64-v8a' / lib)
+                (work / lib).replace(release / abi / lib)
         (work / aar.name).replace(aar)
     print(f'Staged native release ({mode}) from {out}')
 
@@ -192,7 +202,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('out', type=Path, nargs='?')
     parser.add_argument('mode', choices=('template', 'godot', 'full', 'coreclr', 'dual'))
+    parser.add_argument('--x86-64', action='store_true')
     args = parser.parse_args()
     if args.mode != 'template' and args.out is None:
         parser.error('custom runtime requires an output directory')
-    stage(args.out, args.mode)
+    stage(args.out, args.mode, x86_64=args.x86_64)

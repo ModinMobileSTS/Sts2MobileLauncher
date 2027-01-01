@@ -341,6 +341,8 @@ tools/port_mod_ast_audit.py \
 See [`doc/build/building-and-packaging.md`](doc/build/building-and-packaging.md) for report details and status meanings.
 
 ### 6. Build the Importer APK
+
+The default build and both private test packages remain **ARM64**. An optional [experimental x86_64 importer](doc/build/building-and-packaging.md#x86-64) is built separately for GitHub Releases only. It does not support native Steam multiplayer. This does not disable the launcher's Steam downloads, cloud saves or LAN mode. It requires a licensed FMOD Engine Android 2.03.06 SDK and the separate [Android x64 runtime packs](THIRD_PARTY_LICENSES.md).
 Run the build script. This will output an "Importer APK" that **DOES NOT** contain the base game (the recommended, legally compliant distribution method):
 ```bash
 tools/package/build_importer_apk.sh

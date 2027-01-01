@@ -1,0 +1,32 @@
+diff --git a/modules/mono/mono_gd/gd_mono.cpp b/modules/mono/mono_gd/gd_mono.cpp
+--- a/modules/mono/mono_gd/gd_mono.cpp
++++ b/modules/mono/mono_gd/gd_mono.cpp
+@@ -707,7 +707,7 @@
+ 		"System.Globalization.Invariant", "System.Globalization.PredefinedCulturesOnly"
+ 	};
+ 	const char *values[] = {
+-		address.get_data(), "android-arm64", paths.publish.get_data(),
++		address.get_data(), "android-x64", paths.publish.get_data(),
+ 		paths.tpa.get_data(), paths.publish.get_data(), paths.publish.get_data(), paths.native.get_data(),
+ 		"true", "false"
+ 	};
+
+diff --git a/core/extension/gdextension_library_loader.cpp b/core/extension/gdextension_library_loader.cpp
+--- a/core/extension/gdextension_library_loader.cpp
++++ b/core/extension/gdextension_library_loader.cpp
+@@ -354,6 +354,15 @@
+ 	}
+ 
+ 	library_path = find_extension_library(p_path, config, [](const String &p_feature) { return OS::get_singleton()->has_feature(p_feature); });
++	// The PC addon lists only arm64 on Android. Extension discovery runs before
++	// managed overlays; bind only the known addon to our installed release bridge.
++	if (library_path.is_empty() && p_path == "res://addons/fmod/fmod.gdextension" && entry_symbol == "fmod_library_init" &&
++			config->has_section_key("libraries", "android.release.arm64")) {
++		String arm_bridge = config->get_value("libraries", "android.release.arm64");
++		if (arm_bridge.get_file() == "libGodotFmod.android.template_release.arm64.so") {
++			library_path = "res://addons/fmod/libs/android/x86_64/libGodotFmod.android.template_release.x86_64.so";
++		}
++	}
+ 
+ 	if (library_path.is_empty()) {
+ 		const String os_arch = OS::get_singleton()->get_name().to_lower() + "." + Engine::get_singleton()->get_architecture_name();

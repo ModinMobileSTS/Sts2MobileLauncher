@@ -6,6 +6,23 @@ plugins {
 
 apply from: 'config.gradle'
 
+// x86_64 is an explicit single-ABI export, never a machine-wide Gradle preference.
+// The packaged ABI, not the device's supported ABI list, selects the managed layout.
+def cli = gradle.startParameter.projectProperties
+String x64 = cli.getOrDefault('sts2_x86_64', 'false')
+String runtimeAbi = x64 == 'true' ? 'x86_64' : 'arm64-v8a'
+if (!(x64 in ['true', 'false']) || getExportEnabledABIs() != ([runtimeAbi] as Set)
+        || (x64 == 'true' && cli['export_enabled_abis'] != runtimeAbi)) {
+    throw new GradleException('Expected arm64-v8a or both -Psts2_x86_64=true and -Pexport_enabled_abis=x86_64')
+}
+if (runtimeAbi == 'x86_64') {
+    def workspace = rootDir.canonicalFile.parentFile
+    if (!workspace.name.startsWith('project.') || workspace.parentFile.name != 'x86_64' ||
+            workspace.parentFile.parentFile.name != '.agent') {
+        throw new GradleException('Use tools/package/build_importer_x86_64.sh for an isolated Android project')
+    }
+}
+
 allprojects {
     repositories {
         google()
@@ -145,10 +162,10 @@ android {
             ignoreAssetsPattern "!.svn:!.git:!.gitignore:!.ds_store:!*.scc:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~"
         }
 
+        buildConfigField 'String', 'RUNTIME_ABI', "\"${runtimeAbi}\""
         ndk {
             debugSymbolLevel 'NONE'
-            String[] export_abi_list = getExportEnabledABIs()
-            abiFilters export_abi_list
+            abiFilters runtimeAbi
         }
 
         // Feel free to modify the application id to your own.
@@ -208,16 +225,26 @@ android {
             // - https://developer.android.com/build/releases/past-releases/agp-3-6-0-release-notes#extractNativeLibs
             // - https://stackoverflow.com/a/44704840
             useLegacyPackaging shouldUseLegacyPackaging()
+            if (runtimeAbi == 'x86_64') {
+                // abiFilters only applies at packaging: exclude other libarchive
+                // slices from native merging and stripping as well.
+                excludes += ['lib/arm64-v8a/**', 'lib/armeabi-v7a/**', 'lib/x86/**']
+                // The importer verifies the exact licensed binaries and stripped bridge.
+                keepDebugSymbols += ['**/libfmod.so', '**/libfmodstudio.so', '**/libGodotFmod.*.x86_64.so']
+            }
         }
 
         // Prefab also ships a 4 KiB-aligned shared library. The JNI wrapper links libzstd.a.
         exclude 'lib/*/libzstd.so'
 
-        // Always select Godot's version of libc++_shared.so in case deps have their own
-        pickFirst 'lib/x86/libc++_shared.so'
+        // pickFirst has priority over excludes. Don't reintroduce other ABIs
+        // while resolving Godot's libc++ in the isolated build.
         pickFirst 'lib/x86_64/libc++_shared.so'
-        pickFirst 'lib/armeabi-v7a/libc++_shared.so'
-        pickFirst 'lib/arm64-v8a/libc++_shared.so'
+        if (runtimeAbi == 'arm64-v8a') {
+            pickFirst 'lib/x86/libc++_shared.so'
+            pickFirst 'lib/armeabi-v7a/libc++_shared.so'
+            pickFirst 'lib/arm64-v8a/libc++_shared.so'
+        }
     }
 
     signingConfigs {

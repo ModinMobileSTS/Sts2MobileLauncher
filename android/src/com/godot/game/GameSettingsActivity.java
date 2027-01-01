@@ -580,7 +580,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 
 	@Override
 	public void requestImportBionicSteam() {
-		if (busy) return;
+		if (!BionicSteamMode.SUPPORTED || busy) return;
 		Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
 			.addCategory(Intent.CATEGORY_OPENABLE)
 			.putExtra(Intent.EXTRA_LOCAL_ONLY, true)
@@ -594,7 +594,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 	}
 
 	private void prepareBionicSteam(String profileId, boolean download) {
-		if (busy || !resumed || isFinishing() || isDestroyed()) return;
+		if (!BionicSteamMode.SUPPORTED || busy || !resumed || isFinishing() || isDestroyed()) return;
 		busy = true;
 		long foreground = compatForegroundGeneration;
 		long navigation = compatNavigationGeneration;
@@ -1217,7 +1217,7 @@ public class GameSettingsActivity extends AppCompatActivity implements ExtraSett
 			});
 		} else if (requestCode == REQUEST_IMPORT_GAME_PAYLOAD && data.getData() != null) {
 			runPayloadImportOperation(data.getData(), false);
-		} else if (requestCode == REQUEST_IMPORT_BIONIC_STEAM && data.getData() != null) {
+		} else if (BionicSteamMode.SUPPORTED && requestCode == REQUEST_IMPORT_BIONIC_STEAM && data.getData() != null) {
 			Uri uri = data.getData();
 			runAsyncOperation(getString(R.string.bionic_steam_importing), () -> {
 				BionicSteamRuntime.install(this, uri);

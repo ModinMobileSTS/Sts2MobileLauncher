@@ -14,6 +14,7 @@ import java.util.List;
 
 /** Account opt-in and launch requirements. Neither preparation nor consent starts Steam. */
 final class BionicSteamMode {
+	static final boolean SUPPORTED = AndroidRuntimeEnvironment.IS_ARM64;
 	private static final String GAME_OPTION = "sts2-bionic-steam";
 	private static final String PLATFORM_OPTION = "force-steam";
 
@@ -28,8 +29,13 @@ final class BionicSteamMode {
 		}
 	}
 
+	static void requireSupported(Context context) throws Failure {
+		if (!SUPPORTED) throw new Failure(context, R.string.bionic_steam_need_compat);
+	}
+
 	static void appendPlatformArguments(List<String> args, boolean enabled) {
 		// GodotApp is exported. Neither a direct intent nor a restored command line is consent.
+		enabled = SUPPORTED && enabled;
 		for (int i = args.size() - 1; i >= 0; i--) {
 			String arg = args.get(i);
 			if (arg == null) {
@@ -71,6 +77,7 @@ final class BionicSteamMode {
 
 	static void requireCompatible(Context context, CompatPackManager manager, CompatPackManager.CompatPack pack,
 			JSONObject payload) throws Failure {
+		requireSupported(context);
 		if (!BuildConfig.FLAVOR.equals("mono") || pack == null || !pack.supportsSteamMultiplayer()
 				|| !manager.isPackCompatibleWithPayload(pack, payload)) {
 			throw new Failure(context, R.string.bionic_steam_need_compat);
@@ -78,6 +85,7 @@ final class BionicSteamMode {
 	}
 
 	private static SteamAuthStore.AuthSnapshot signedIn(Context context) throws Failure {
+		requireSupported(context);
 		SteamAuthStore.AuthSnapshot snapshot = SteamAuthStore.readSnapshot(context);
 		if (snapshot.refreshTokenConfigured && !snapshot.accountName.isEmpty()) {
 			try {

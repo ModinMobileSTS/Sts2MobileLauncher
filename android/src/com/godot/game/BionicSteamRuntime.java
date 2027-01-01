@@ -68,6 +68,7 @@ final class BionicSteamRuntime {
 
 	static void downloadAndInstall(Context context, Call.Factory client, CancellationSignal cancel, LongConsumer progress)
 			throws BionicSteamMode.Failure {
+		BionicSteamMode.requireSupported(context);
 		cancel.throwIfCanceled();
 		Call call = client.newCall(new Request.Builder().url(ARCHIVE_URL).header("Accept-Encoding", "identity").build());
 		cancel.setOnCancelListener(call::cancel);
@@ -89,6 +90,7 @@ final class BionicSteamRuntime {
 	}
 
 	static void install(Context context, Uri uri) throws BionicSteamMode.Failure {
+		BionicSteamMode.requireSupported(context);
 		if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
 			throw new BionicSteamMode.Failure(context, R.string.bionic_steam_import_failed);
 		}
@@ -139,6 +141,7 @@ final class BionicSteamRuntime {
 	}
 
 	static File verifiedDirectory(Context context) throws BionicSteamMode.Failure {
+		BionicSteamMode.requireSupported(context);
 		File directory = new File(context.getNoBackupFilesDir(), BUILD);
 		try {
 			if (verified(directory)) return directory;
@@ -164,7 +167,8 @@ final class BionicSteamRuntime {
 	}
 
 	static void verifySteamworks(Context context) throws BionicSteamMode.Failure {
-		File wrapper = new File(context.getFilesDir(), ".godot/mono/publish/arm64/Steamworks.NET.dll");
+		BionicSteamMode.requireSupported(context);
+		File wrapper = new File(AndroidRuntimeEnvironment.publishDir(context), "Steamworks.NET.dll");
 		try {
 			if (OsConstants.S_ISREG(ModInstallStore.modeNoFollow(wrapper))) {
 				try (InputStream input = new FileInputStream(wrapper)) {

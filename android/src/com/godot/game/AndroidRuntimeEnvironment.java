@@ -19,12 +19,18 @@ import java.io.IOException;
 public final class AndroidRuntimeEnvironment {
 	private static final String DEFAULT_TAG = "Sts2RuntimeEnv";
 	static final String CORECLR_MARKER = "coreclr.runtime";
+	static final boolean IS_ARM64 = BuildConfig.RUNTIME_ABI.equals("arm64-v8a");
+	private static final String PUBLISH_PATH = ".godot/mono/publish/" + (IS_ARM64 ? "arm64" : BuildConfig.RUNTIME_ABI);
 	private static final String RUNTIME_ENV = "STS2_MANAGED_RUNTIME";
 	private static String loadedRuntime;
 	private static boolean homeConfigured;
 	private static String configuredPath;
 
 	private AndroidRuntimeEnvironment() {
+	}
+
+	static File publishDir(Context context) {
+		return new File(context.getFilesDir(), PUBLISH_PATH);
 	}
 
 	private static boolean hasAsset(Context context, String name) {

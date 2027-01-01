@@ -92,6 +92,8 @@
 
 ## 4. APK 打包与本体重导出关键红线
 
+- [x86_64](../build/building-and-packaging.md#x86-64) 仅由 `tools/package/build_importer_x86_64.sh` 显式启用。不得将目标 ABI 写入共用 `.env`、`gradle.properties` 或修改默认 ARM 输出。只在 `.agent/x86_64/project.*` 运行隔离的 runtime 同步、兼容包构建和 Gradle，原生缓存位于 `.agent/x86_64/native`。`native_recipes.py` 的公共补丁清单与 ARM 构建脚本保持一致，x64 单独追加宿主 RID 和早期 FMOD 扩展选择；不得改用户 PCK。Mono 的 CoreLib/PAL 和 CoreCLR/JIT 取各自 Android RID；不能把 ARM 原生补丁或桌面辅助库打进 x64 包。跑 `python3 tools/package/test_x86_64_importer.py` 和两种 ABI 下的 `CompatLaunchReadinessTest`、`CompatPackBundledDowngradeProtectionTest`、`BionicSteamModeTest`、`BionicSteamRuntimeTest`、`AndroidRuntimeEnvironmentTest`。不改真机 ARM 性能基准限制。
+
 - CoreCLR / dual：`pack_runtime.py` 只生成构建目录中的资产视图；共用、CoreCLR 和 Mono 分组 XZ，APK 中不得二次压缩。`MonoMod.Utils.dll` 与 `STS2Mobile.dll` 必须独立以支持热启动修复。命中缓存只读索引、不解压；缓存失效只顺序释放所选组，校验末尾后才能提交缓存标志。`verify-libs.py` 用实际解压内容核对原始运行时 SHA。回归 `CompatPackBundledDowngradeProtectionTest`、`CompatLaunchReadinessTest`。
 
 - **导入版 APK**：`tools/package/build_importer_apk.sh` → 依次执行 `sync-runtime-from-references.sh` → `build-port-mod.sh` → `stage-bundled-compat-artifacts.sh`（默认验签内置官方 ZIP + offline bootstrap）→ `assembleMonoRelease` → 签名与证书连续性校验 → 输出 `android/build/outputs/apk/mono/release/sts2-re.apk` 与稳定副本 `dist/sts2-re-importer.apk`。

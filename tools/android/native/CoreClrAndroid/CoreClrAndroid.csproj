@@ -4,8 +4,9 @@
     <TargetFramework>net9.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <RuntimeDir Condition="'$(RuntimeDir)' == ''">$(MSBuildThisFileDirectory)../../../../android/assets/dotnet_bcl</RuntimeDir>
   </PropertyGroup>
   <ItemGroup>
-    <Reference Include="Mono.Cecil" HintPath="$(MSBuildThisFileDirectory)../../../../android/assets/dotnet_bcl/Mono.Cecil.dll" />
+    <Reference Include="Mono.Cecil" HintPath="$(RuntimeDir)/Mono.Cecil.dll" />
   </ItemGroup>
 </Project>

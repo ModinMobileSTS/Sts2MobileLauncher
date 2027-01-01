@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pin the FMOD inputs and check the final ARM64 APK, including transitive zstd users."""
+"""Pin FMOD inputs and check the final single-ABI APK, including transitive zstd users."""
 
 import argparse
 import hashlib
@@ -16,6 +16,8 @@ import zipfile
 PAGE = 16384
 BRIDGE = 'libGodotFmod.android.template_release.arm64.so'
 SPINE = 'libspine_godot.android.template_release.arm64.so'
+X64_BRIDGE = 'libGodotFmod.android.template_release.x86_64.so'
+X64_SPINE = 'libspine_godot.android.template_release.x86_64.so'
 WORKSHOP = 'libworkshop_zstd.so'
 ENGINES = {
     'libfmod.so': '39b30fa72de6b9abbed0336bc8c40dc00976af9ba3804d84e3ebd49f5a7fc2d6',
@@ -37,6 +39,8 @@ EXPORTS = {
     SPINE: 'spine_godot_library_init',
     WORKSHOP: 'Java_top_apricityx_workshop_workshop_AndroidZstdBridge_decompressNative',
 }
+X64_EXPORTS = {X64_BRIDGE: EXPORTS[BRIDGE], X64_SPINE: EXPORTS[SPINE], WORKSHOP: EXPORTS[WORKSHOP]}
+X64_PINNED_LIBS = {X64_SPINE, X64_BRIDGE, *ENGINES}
 
 
 def digest(path):
@@ -47,15 +51,17 @@ def digest(path):
     return sha.hexdigest()
 
 
-def verify_elf(path, upstream=False):
+def verify_elf(path, upstream=False, *, x86_64=False):
+    exports = X64_EXPORTS if x86_64 else EXPORTS
     sdk = Path(os.environ['ANDROID_HOME'])
     reader = sdk / 'ndk/28.1.13356709/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf'
     cmd = [reader, '--elf-output-style=JSON', '-l', '--needed-libs']
-    if path.name in EXPORTS:
+    if path.name in exports:
         cmd.append('--dyn-syms')
     info, = json.loads(subprocess.check_output([*cmd, path]))
-    if info['FileSummary']['Format'] != 'elf64-littleaarch64':
-        raise ValueError(f'{path.name}: expected ARM64 ELF')
+    expected = 'elf64-x86-64' if x86_64 else 'elf64-littleaarch64'
+    if info['FileSummary']['Format'] != expected:
+        raise ValueError(f'{path.name}: expected {expected}')
     programs = [entry['ProgramHeader'] for entry in info['ProgramHeaders']]
     loads = [p for p in programs if p['Type']['Name'] == 'PT_LOAD']
     if not loads:
@@ -75,14 +81,14 @@ def verify_elf(path, upstream=False):
     needed = set(info['NeededLibraries'])
     if 'libzstd.so' in needed:
         raise ValueError(f'{path.name}: still requires libzstd.so')
-    if path.name == BRIDGE and {n for n in needed if n.startswith('libfmod')} != ENGINES.keys():
+    if path.name == (X64_BRIDGE if x86_64 else BRIDGE) and {n for n in needed if n.startswith('libfmod')} != ENGINES.keys():
         raise ValueError(f'{path.name}: expected FMOD Core and Studio release dependencies')
-    if path.name in EXPORTS:
+    if path.name in exports:
         symbols = (entry['Symbol'] for entry in info['DynamicSymbols'])
-        if not any(s['Name']['Name'] == EXPORTS[path.name] and s['Type']['Name'] == 'Function'
+        if not any(s['Name']['Name'] == exports[path.name] and s['Type']['Name'] == 'Function'
                    and s['Binding']['Name'] == 'Global' and s['Section']['Value'] != 0
                    and s['Other']['Value'] == 0 for s in symbols):
-            raise ValueError(f'{path.name}: missing public entry {EXPORTS[path.name]}')
+            raise ValueError(f'{path.name}: missing public entry {exports[path.name]}')
 
 
 def packed_digests(archive):
@@ -126,9 +132,10 @@ def packed_digests(archive):
     return hashes
 
 
-def verify_dual(archive, libs):
+def verify_dual(archive, libs, *, x86_64=False):
+    helper = 'libsts2_monomod_x86_64.so' if x86_64 else 'libsts2_monomod_arm64.so'
     expected = {'libgodot_android.so', 'libcoreclr.so', 'libclrjit.so', 'libmonosgen-2.0.so',
-                'libsts2_monomod_arm64.so', 'libmono-component-marshal-ilgen.so',
+                helper, 'libmono-component-marshal-ilgen.so',
                 'libmono-component-debugger.so', 'libmono-component-diagnostics_tracing.so',
                 'libmono-component-hot_reload.so'}
     for suffix in ('Native', 'Globalization.Native', 'IO.Compression.Native', 'Security.Cryptography.Native.Android'):
@@ -177,12 +184,29 @@ def verify_managed(archive, dual):
     print(f'Checked {len(packed)} packed files, {len(managed)} CoreCLR entries, {len(names)} Mono entries')
 
 
-def verify_apk(apk, bridge_sha):
-    prefix = 'lib/arm64-v8a/'
+def verify_x64_layout(archive):
+    files = set(archive.namelist())
+    if any(name.startswith('assets/payload/') and not name.endswith('/') for name in files):
+        raise ValueError('The x86_64 importer must not contain a game payload')
+    if any(name.startswith('lib/') and not name.endswith('/') and not name.startswith('lib/x86_64/') for name in files):
+        raise ValueError('Unexpected ABI in x86_64 importer')
+    if 'assets/dotnet_bcl/dual.runtime' not in files or not archive.getinfo('assets/bootstrap.pck').file_size:
+        raise ValueError('Expected a dual-runtime importer')
+    for name in ('libsts2_steam.so', 'libsteam_api.so', 'libsteamclient.so', 'libsts2_monomod_arm64.so'):
+        if 'lib/x86_64/' + name in files:
+            raise ValueError(f'Unexpected native component: {name}')
+
+
+def verify_apk(apk, bridge_sha, *, x64_libs=None):
+    x86_64 = x64_libs is not None
+    abi = 'x86_64' if x86_64 else 'arm64-v8a'
+    prefix = f'lib/{abi}/'
     seen = set()
     with zipfile.ZipFile(apk) as archive, tempfile.TemporaryDirectory() as tmp:
         if len(set(archive.namelist())) != len(archive.infolist()):
             raise ValueError('Duplicate archive members')
+        if x86_64:
+            verify_x64_layout(archive)
         if os.environ.get('STS2_NATIVE_MODE') == 'dual' and 'assets/dotnet_bcl/dual.runtime' not in archive.namelist():
             raise ValueError('Dual runtime requested but not packaged')
         for entry in archive.infolist():
@@ -195,26 +219,31 @@ def verify_apk(apk, bridge_sha):
             path = Path(tmp) / name
             with archive.open(entry) as src, path.open('wb') as out:
                 shutil.copyfileobj(src, out, 1 << 20)
+            if x86_64 and name in X64_PINNED_LIBS and digest(path) != digest(x64_libs / name):
+                raise ValueError(f'Packaged {name} differs from staged x86_64 build')
             if name == SPINE and os.environ.get('STS2_NATIVE_MODE') == 'dual':
                 original = Path(os.environ['STS2_NATIVE_ROOT']) / 'out/spine' / SPINE
                 if digest(path) != digest(original):
                     raise ValueError('Packaged Spine extension differs from the pinned dual build')
-            if name == BRIDGE and digest(path) not in (bridge_sha, STRIPPED[bridge_sha]):
+            if name == BRIDGE and (x86_64 or digest(path) not in (bridge_sha, STRIPPED[bridge_sha])):
                 raise ValueError('Packaged FMOD bridge differs from staged input')
-            verify_elf(path, upstream=name == BRIDGE and bridge_sha == UPSTREAM)
+            verify_elf(path, upstream=name == BRIDGE and bridge_sha == UPSTREAM, x86_64=x86_64)
             path.unlink()
         if 'assets/dotnet_bcl/dual.runtime' in archive.namelist():
-            verify_dual(archive, seen)
+            verify_dual(archive, seen, x86_64=x86_64)
         elif 'assets/dotnet_bcl/coreclr.runtime' in archive.namelist():
             verify_managed(archive, False)
         overhead = apk.stat().st_size - sum(e.compress_size for e in archive.infolist())
         print(f'APK: {apk.stat().st_size / 2**20:.2f} MiB, including {overhead / 2**20:.2f} MiB ZIP layout and signatures')
-    missing = (ENGINES.keys() | EXPORTS.keys()) - seen
+    required = ENGINES.keys() | (X64_EXPORTS if x86_64 else EXPORTS).keys()
+    if x86_64:
+        required.update({'libc++_shared.so', 'libarchive-jni.so', 'libsts2_frame_trace.so', 'libmonomod_android_libc_shim.so'})
+    missing = required - seen
     if missing:
-        raise ValueError(f'Missing ARM64 libraries: {sorted(missing)}')
+        raise ValueError(f'Missing {abi} libraries: {sorted(missing)}')
     zipalign = Path(os.environ['ANDROID_HOME']) / 'build-tools/35.0.0/zipalign'
     subprocess.run([zipalign, '-c', '-P', '16', '4', apk], check=True)
-    print(f'Checked {len(seen)} ARM64 libraries, static Workshop zstd and APK ZIP alignment')
+    print(f'Checked {len(seen)} {"x86_64" if x86_64 else "ARM64"} libraries, static Workshop zstd and APK ZIP alignment')
 
 
 def main():
@@ -223,8 +252,14 @@ def main():
     parser.add_argument('--allow-upstream-bridge', action='store_true',
                         help='Also accept the exact 4 KiB bridge from addons.zip (not 16 KiB compatible)')
     parser.add_argument('--apk', type=Path)
+    parser.add_argument('--x86-64', action='store_true', help='Check a staged x86_64 importer only')
     args = parser.parse_args()
     try:
+        if args.x86_64:
+            if not args.apk or args.allow_upstream_bridge or args.fmod_dir.name != 'x86_64':
+                parser.error('--x86-64 requires the private x86_64 library directory and --apk')
+            verify_apk(args.apk, None, x64_libs=args.fmod_dir)
+            return
         for name, expected in ENGINES.items():
             if digest(args.fmod_dir / name) != expected:
                 raise ValueError(f'Expected the pinned FMOD 2.03.06 {name}')
@@ -239,7 +274,7 @@ def main():
         else:
             verify_elf(bridge, upstream=sha == UPSTREAM)
             print(f'FMOD 2.03.06: {bridge} SHA-256={sha}')
-    except (OSError, ValueError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
+    except (KeyError, OSError, ValueError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
         parser.exit(1, f'Native verification failed: {error}\n')
 
 

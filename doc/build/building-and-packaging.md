@@ -3,7 +3,34 @@
 ## 0. 启动器发布：先内测，再公开
 
 1. **网盘内测。** 递增启动器末位版本号和 versionCode，按 [§9](#9-构建导入版-apk) 与 [§10](#10-构建直装版-apk) 依次打包。核对版本、签名和游戏本体是否随包，留存两个 APK、简洁的中英发布说明及 SHA-256。在指定的两个个人网盘分别准备当前版本文件夹，放入重命名后的 `导入版.apk` 和 `直装版.apk`。核对后每盘只分享该文件夹，不设提取码：夸克分享永久，钛盘文件按 `model=2` 保留 7 天。两个链接只在私聊交付。此阶段不打 tag、不推送、不创建 GitHub Release（含草稿）。具体目录和 CLI 命令见本地 `.agent/agent-docs/release-process.md`。
-2. **GitHub 正式发布。** 用户明确确认内测通过后，提交对应源码、推送发布 tag，使用原样归档的内测导入版创建草稿并核对附件 SHA-256，再公开发布。唯一 APK 附件命名为 `sts2-re-<版本>-importer.apk`；不上传直装版、本体或网盘链接。候选 APK 有变化时，重新走网盘内测。
+2. **GitHub 正式发布。** 用户明确确认内测通过后，提交对应源码、推送发布 tag，使用原样归档的内测导入版创建草稿并核对附件 SHA-256，再公开发布。ARM64 附件命名为 `sts2-re-<版本>-importer.apk`。可在同一 Release 追加[独立 x86_64 导入版](#x86-64)，不上传直装版、本体或网盘链接。ARM64 候选 APK 有变化时，重新走网盘内测。
+
+<a id="x86-64"></a>
+### GitHub 可选附件：x86_64 导入版（实验性）
+
+日常开发、默认导入版、直装版和网盘内测仍只构建 ARM64。x86_64 是独立的 64 位 Android 包，不是 32 位 x86 或通用包。不提供原版 Steam 联机；不改变 LAN 和启动器 Steam 服务。不要把 Linux x64 的 `.so` 放进 Android 包。两种 APK 共用应用 ID 和证书，不能并排安装；换架构前备份存档。
+
+除 [ARM64 双运行时](#coreclr)的工具链和参考输入，还需要 NASM、独立的 Godot 4.5.1 和 dotnet/runtime 9.0.7 源码目录，以及合法取得的 [FMOD Engine Android 2.03.06 SDK](https://www.fmod.com/download)。先确认 FMOD、Spine 的分发许可。源码和中间产物都放在 `.agent/x86_64/native/` 中，不要链接到 ARM 工作树。可从同一固定修订的本地仓库克隆；Spine 的两个仓库只读取 Git 对象。
+
+```bash
+native="$PWD/.agent/x86_64/native"
+mkdir -p "$native" local-inputs
+git clone --depth 1 --branch 4.5.1-stable https://github.com/godotengine/godot.git "$native/godot"
+git clone --depth 1 --branch v9.0.7 https://github.com/dotnet/runtime.git "$native/runtime"
+export STS2_X86_64_FMOD_SDK=/path/to/fmodstudioapi20306android
+export STS2_X86_64_FMOD_SHA256SUMS="$PWD/local-inputs/fmod-android-x86_64.sha256"
+# 仅从核对来源和版本后的 SDK 建立基线，独立保存；不要在每次构建时重算并覆盖它。
+(cd "$STS2_X86_64_FMOD_SDK" && sha256sum api/core/lib/x86_64/libfmod.so api/studio/lib/x86_64/libfmodstudio.so) > "$STS2_X86_64_FMOD_SHA256SUMS"
+# 以下命令使用与 ARM 相同的 SCons 版本、Spine 输入和 FMOD 插件源码，见 §4.4。
+tools/android/native/x86_64/build-fmod.sh "$native" .agent/reference-repos/fmod-gdextension-6.1.0 .agent/reference-repos/fmod-ue-203
+tools/android/native/x86_64/build-native.sh dual-godot
+tools/android/native/x86_64/build-native.sh mono
+tools/android/native/x86_64/build-native.sh spine .agent/dual
+```
+
+- 显式开发验证：`tools/package/build_importer_x86_64.sh`，仅本地 matrix，输出 `dist/sts2-re-importer-x86_64.apk`，**不用于发布**。可用 `tools/package/build_importer_x86_64.sh --test-shell --tests com.godot.game.CompatLaunchReadinessTest` 检查启动器 JVM 逻辑和 x86_64 JNI 依赖，不生成 APK。
+- 仅确认 ARM64 内测通过后：在与内测候选相同的源码版本运行 `tools/package/build_importer_x86_64.sh --github "dist/release/$RELEASE_VERSION/导入版.apk"`。校验已固定的官方签名兼容包、单架构、无本体、版本号和同一证书，生成 `dist/github/<版本>/sts2-re-<版本>-importer-x86_64.apk`。不会重编 ARM、上传、改 tag 或覆盖已有归档。
+- 发布前单独用原生 x86_64 Android 验证两套 VM 切换、主菜单、首战、保存重进、声音、Spine、Harmony 和 LAN。未通过或缺少依赖时不上传 x86_64 附件，不以开发包、其他架构或旧版本替代；不影响已验收的 ARM64 版本。通过后仅附加到**同一 GitHub Release**，核对两个附件各自的 SHA-256 和大小，在说明中标注实验性及原版 Steam 联机限制。
 
 ## 1. 本地配置入口
 
