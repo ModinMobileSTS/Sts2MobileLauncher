@@ -57,6 +57,8 @@ import static org.robolectric.Shadows.shadowOf;
 public class SteamWorkshopManagementTest {
 	private static final long CREATOR = 76561198000000001L;
 	private static volatile int authorPages;
+	private static volatile int searchPages;
+	private static volatile int subscriptionPages;
 	private static volatile boolean previewOffline;
 	private static volatile boolean failFirstCheck;
 	private ActivityController<SteamWorkshopActivity> host;
@@ -74,7 +76,19 @@ public class SteamWorkshopManagementTest {
 		@Implementation protected SteamWorkshopCatalog.SearchResult search(String query, int page, int size,
 			SteamWorkshopCatalog.SortOption sort, SteamWorkshopCatalog.TimeWindow time) throws java.io.IOException {
 			if (previewOffline) throw new java.io.IOException("Offline");
+			if ("relics".equals(query)) {
+				searchPages++;
+				List<SteamWorkshopCatalog.Item> items = new ArrayList<>();
+				for (int i = (page - 1) * size; i < Math.min(61, page * size); i++) {
+					items.add(item(String.valueOf(91000 + i), "Result " + i, "Relics"));
+				}
+				return new SteamWorkshopCatalog.SearchResult(61, page, items);
+			}
 			return new SteamWorkshopCatalog.SearchResult(1, page, List.of(item("90001", "Atlas", "Cards")));
+		}
+		@Implementation protected SteamWorkshopCatalog.SearchResult loadSubscriptions(int page, int size) {
+			subscriptionPages++;
+			return new SteamWorkshopCatalog.SearchResult(1, page, List.of(item("90005", "Subscribed item", "Cards")));
 		}
 		@Implementation protected SteamWorkshopCatalog.SearchResult searchByAuthor(long id, int page, int size) {
 			assertEquals(CREATOR, id);
@@ -105,6 +119,8 @@ public class SteamWorkshopManagementTest {
 
 	@Before public void setUp() {
 		authorPages = 0;
+		searchPages = 0;
+		subscriptionPages = 0;
 		previewOffline = false;
 		failFirstCheck = false;
 		host = Robolectric.buildActivity(SteamWorkshopActivity.class);
@@ -126,6 +142,9 @@ public class SteamWorkshopManagementTest {
 		View list = field("searchList");
 		View screen = field("screenHost");
 		String retry = activity.getString(R.string.workshop_preview_retry);
+		await(() -> find(list, "Saved item") != null && find(screen, retry) != null);
+		find(list, "by Author").performClick();
+		activity.onBackPressed(); // Before the author request or its first layout can complete.
 		await(() -> find(list, "Saved item") != null && find(screen, retry) != null);
 		previewOffline = false;
 		find(screen, retry).performClick();
@@ -192,6 +211,87 @@ public class SteamWorkshopManagementTest {
 		activity.onBackPressed();
 		await(() -> find(list, "Atlas") != null);
 		assertFalse(activity.isFinishing());
+	}
+
+	@Test public void authorBackRestoresScrolledSearchAndContinuesPaging() throws Exception {
+		checkAuthorReturn(false);
+	}
+
+	@Test @Config(qualifiers = "en-rUS-w800dp-h960dp-mdpi")
+	public void authorOpenedFromDetailsRestoresGridRowAndOffset() throws Exception {
+		checkAuthorReturn(true);
+	}
+
+	private static void awaitAuthorPage(RecyclerView list) throws Exception {
+		await(() -> find(list, "Hidden") != null && list.getAdapter().getItemCount() == 2);
+		list.scrollToPosition(1);
+		await(() -> find(list, "Visible") != null);
+	}
+
+	private void checkAuthorReturn(boolean viaDetail) throws Exception {
+		host.setup();
+		RecyclerView list = field("searchList");
+		GridLayoutManager grid = (GridLayoutManager) list.getLayoutManager();
+		await(() -> find(list, "Atlas") != null);
+		((View) field("workshopListSearchButton")).performClick();
+		((TextView) field("searchInput")).setText("relics");
+		((AlertDialog) ShadowDialog.getLatestDialog()).getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+		await(() -> find(list, "Result 0") != null);
+		list.scrollToPosition(29);
+		await(() -> list.getAdapter().getItemCount() == 60);
+		grid.scrollToPositionWithOffset(36, -37);
+		await(() -> grid.findFirstVisibleItemPosition() == 36 && find(list, "Result 36") != null);
+		View row = grid.findViewByPosition(36);
+		int top = row.getTop();
+		if (viaDetail) {
+			assertTrue(grid.getSpanCount() > 1);
+			row.performClick();
+			View detail = field("detailContainer");
+			await(() -> find(detail, "by Author") != null);
+			find(detail, "by Author").performClick();
+		} else {
+			find(row, "by Author").performClick();
+		}
+		awaitAuthorPage(list);
+		activity.onBackPressed();
+		await(() -> find(list, "Result 36") != null);
+		assertEquals(36, grid.findFirstVisibleItemPosition());
+		assertEquals(top, grid.findViewByPosition(36).getTop());
+		assertEquals(2, searchPages);
+		list.scrollToPosition(59);
+		await(() -> list.getAdapter().getItemCount() == 61 && list.getAdapter().getItemViewType(60) == list.getAdapter().getItemViewType(59));
+		list.scrollToPosition(60);
+		await(() -> find(list, "Result 60") != null);
+		assertEquals(3, searchPages);
+	}
+
+	@Test public void authorBackRestoresSubscriptionsOnlyForTheOriginalLogin() throws Exception {
+		var prefs = activity.getSharedPreferences("sts2_steam_auth", Application.MODE_PRIVATE);
+		prefs.edit().putString("account_name", "first").putString("refresh_token", "synthetic")
+			.putLong("last_auth_at_ms", 1L).commit();
+		host.setup();
+		View drawer = field("drawerContent");
+		String subscribed = activity.getString(R.string.workshop_subscribed_mods);
+		await(() -> find(drawer, subscribed) != null);
+		((View) find(drawer, subscribed).getParent()).performClick();
+		RecyclerView list = field("searchList");
+		await(() -> find(list, "Subscribed item") != null);
+		find(list, "by Author").performClick();
+		awaitAuthorPage(list);
+		activity.onBackPressed();
+		await(() -> find(list, "Subscribed item") != null);
+		assertEquals(subscribed, ((TextView) field("workshopListTitle")).getText().toString());
+		assertEquals(1, subscriptionPages);
+
+		find(list, "by Author").performClick();
+		awaitAuthorPage(list);
+		host.pause();
+		prefs.edit().clear().commit();
+		host.resume();
+		activity.onBackPressed();
+		await(() -> find(list, "Atlas") != null);
+		assertNull(find(list, "Subscribed item"));
+		assertEquals(1, subscriptionPages);
 	}
 
 	@Test public void localModIntentOpensDetailAndNotesForTheRequestedId() throws Exception {

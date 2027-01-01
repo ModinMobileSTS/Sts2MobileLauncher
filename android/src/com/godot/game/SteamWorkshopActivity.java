@@ -145,6 +145,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	private long authorId;
 	private long requestedAuthor;
 	private String authorLabel = "";
+	private BrowseReturn beforeAuthor;
 	private Set<String> blockedTags = Collections.emptySet();
 	private LinearLayout settingsContainer;
 	private LinearLayout drawerContent;
@@ -583,7 +584,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			return;
 		}
 		if (Integer.valueOf(SCREEN_LIST).equals(tag) && authorId != 0) {
-			loadWorkshopList("", false);
+			returnFromAuthor();
 			return;
 		}
 		if (tag instanceof Integer && ((Integer) tag) != SCREEN_LIST) {
@@ -1014,6 +1015,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		accountGeneration++;
 		steamStatus = null;
 		observedSteamAccountKey = "";
+		discardStaleSubscriptionReturn();
 		if (showingSubscriptions) {
 			// Don't display even an already-loaded page while the returning identity is unknown.
 			clearSubscriptionResults();
@@ -1051,6 +1053,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		boolean changedLogin = steamStatus != null && !status.sameLogin(steamStatus);
 		steamStatus = status; // Display only. The catalog and downloader read their own current credentials.
 		observedSteamAccountKey = steamAccountKey(status);
+		discardStaleSubscriptionReturn();
 		if (showingSubscriptions && (changedLogin || !subscriptionsAccountKey.equals(observedSteamAccountKey))) {
 			clearSubscriptionResults();
 			showingSubscriptions = false;
@@ -1171,6 +1174,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 				dialog.dismiss();
 				if (which == current.ordinal()) return;
 				SteamWorkshopPreferences.setChoice(this, "language", SteamWorkshopPreferences.Language.values()[which]);
+				beforeAuthor = null; // Never append pages in a different content language.
 				loadingFirstPage = false;
 				requestFirstPage(currentQuery, showingSubscriptions);
 			}).setNegativeButton(android.R.string.cancel, null).show();
@@ -1342,6 +1346,50 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		return hasNonZero && (value.length() < 20 || value.compareTo("18446744073709551615") <= 0);
 	}
 
+	// Only the originating list is retained, never a stack of author pages or a Bundle of MODs.
+	private record BrowseReturn(String query, SteamAuthStore.AuthSnapshot subscriber,
+		SteamWorkshopCatalog.SearchResult result, boolean hasMore, boolean preview,
+		SteamWorkshopCatalog.Item firstItem, int offset) {}
+
+	private void rememberBrowseList() {
+		if (authorId != 0 || lastSearchResult == null) return;
+		GridLayoutManager grid = (GridLayoutManager) searchList.getLayoutManager();
+		int first = grid.findFirstVisibleItemPosition();
+		View row = first == RecyclerView.NO_POSITION ? null : grid.findViewByPosition(first);
+		beforeAuthor = new BrowseReturn(currentQuery, showingSubscriptions ? steamStatus : null,
+			lastSearchResult, hasMoreResults, previewNotice.getVisibility() == View.VISIBLE,
+			row != null && first < searchAdapter.items.size() ? searchAdapter.items.get(first) : null,
+			row == null ? 0 : grid.getDecoratedTop(row) - searchList.getPaddingTop());
+	}
+
+	private void discardStaleSubscriptionReturn() {
+		if (beforeAuthor != null && beforeAuthor.subscriber != null
+			&& (!beforeAuthor.subscriber.sameLogin(steamStatus) || steamStatus.needsLogin())) beforeAuthor = null;
+	}
+
+	private void returnFromAuthor() {
+		discardStaleSubscriptionReturn();
+		BrowseReturn previous = beforeAuthor;
+		beforeAuthor = null;
+		authorId = 0;
+		if (previous == null) {
+			requestFirstPage("", false);
+			return;
+		}
+		activateList(previous.query, previous.subscriber != null);
+		loadingFirstPage = false;
+		if (previous.preview) {
+			previewNotice.setVisibility(View.VISIBLE);
+			offerPreviewRefresh();
+		}
+		updateTopSpinner();
+		showSearchResults(previous.result, previous.hasMore);
+		// Tag filters may have changed while browsing the author.
+		int first = previous.firstItem == null ? -1 : searchAdapter.items.indexOf(previous.firstItem);
+		GridLayoutManager grid = (GridLayoutManager) searchList.getLayoutManager();
+		grid.scrollToPositionWithOffset(Math.max(0, first), first < 0 ? 0 : previous.offset);
+	}
+
 	private void loadWorkshopList(String query, boolean subscriptions) {
 		if (isUiUnavailable()) return;
 		if (subscriptions && observedSteamAccountKey.isEmpty()) {
@@ -1349,26 +1397,31 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			showMessage(getString(R.string.workshop_subscriptions_login_required));
 			return;
 		}
+		beforeAuthor = null;
 		authorId = 0;
 		if (!Integer.valueOf(SCREEN_LIST).equals(screenHost.getTag())) showScreen(SCREEN_LIST);
 		requestFirstPage(query, subscriptions);
 	}
 
-	private void requestFirstPage(String query, boolean subscriptions) {
-		if (catalog == null || isUiUnavailable()) return;
-		String normalizedQuery = query == null ? "" : query.trim();
-		String accountKey = subscriptions ? observedSteamAccountKey : "";
-		if (loadingFirstPage && requestedAuthor == authorId && showingSubscriptions == subscriptions && currentQuery.equals(normalizedQuery)
-			&& accountKey.equals(subscriptionsAccountKey) && requestedSort == currentSortOption && requestedWindow == currentTimeWindow) return;
+	private void activateList(String query, boolean subscriptions) {
+		listGeneration++;
 		requestedAuthor = authorId;
 		requestedSort = currentSortOption;
 		requestedWindow = currentTimeWindow;
-		final int generation = ++listGeneration;
 		reloadSubscriptions = false;
 		showingSubscriptions = subscriptions;
-		subscriptionsAccountKey = accountKey;
-		currentQuery = normalizedQuery;
+		subscriptionsAccountKey = subscriptions ? observedSteamAccountKey : "";
+		currentQuery = query;
 		refreshFilterLabels();
+	}
+
+	private void requestFirstPage(String query, boolean subscriptions) {
+		if (catalog == null || isUiUnavailable()) return;
+		String normalizedQuery = query == null ? "" : query.trim();
+		if (loadingFirstPage && requestedAuthor == authorId && showingSubscriptions == subscriptions && currentQuery.equals(normalizedQuery)
+			&& (!subscriptions || observedSteamAccountKey.equals(subscriptionsAccountKey))
+			&& requestedSort == currentSortOption && requestedWindow == currentTimeWindow) return;
+		activateList(normalizedQuery, subscriptions);
 		currentPage = 1;
 		lastSearchResult = null;
 		previewTouched = false;
@@ -1380,7 +1433,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		hasMoreResults = true;
 		searchAdapter.replace(Collections.emptyList(), false);
 		searchList.scrollToPosition(0);
-		loadListPage(generation, 1);
+		loadListPage(listGeneration, 1);
 	}
 
 	private boolean isCurrentListRequest(int generation, String accountKey) {
@@ -1389,9 +1442,13 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 	}
 
 	private void showSearchResults(SteamWorkshopCatalog.SearchResult result) {
+		showSearchResults(result, hasMoreSearchResults(result.getItems().size(), result));
+	}
+
+	private void showSearchResults(SteamWorkshopCatalog.SearchResult result, boolean hasMore) {
 		lastSearchResult = result;
 		currentPage = Math.max(1, result.getPage());
-		hasMoreResults = hasMoreSearchResults(result.getItems().size(), result);
+		hasMoreResults = hasMore;
 		loadingMoreResults = false;
 		searchAdapter.replace(visibleItems(result.getItems()), !hasMoreResults);
 		searchList.post(this::maybeLoadMoreSearchResults);
@@ -4409,6 +4466,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		int generation = listGeneration;
 		view.setOnClickListener(id <= 0 ? null : v -> {
 			if (generation != listGeneration) return;
+			rememberBrowseList();
 			authorId = id;
 			authorLabel = getString(R.string.workshop_by_author, name);
 			openedFromMods = false;

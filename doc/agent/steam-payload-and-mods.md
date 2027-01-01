@@ -96,6 +96,7 @@
   - 公开详情 POST、目录和工坊列表/条目页要为第二条线路保留时间，首条限时覆盖重定向和正文。仅对这些公开读取处理无效正文及兼容线路的 403/429；不重试原站授权拒绝、合法的 Steam 条目错误、取消或中断。`STS2WorkshopDirect` 不写 URL、响应、凭据或原始异常。回归：`SteamWorkshopDirectAccessTest`（本地双向限时、错误页、目录探测、查更新及下载）、`SteamWorkshopCatalogParsingTest`、`WorkshopImageCancellationTest`。
   - **已订阅 MOD**：仅 Steam 中心已登录时在侧栏显示，与普通浏览/已下载分离；用当前账号 CM 会话调 `PublishedFile.GetUserFiles#1`（`type=mysubscriptions`、`appid=2868840`、`sortmethod=subscriptiondate`），失败不得回落公开列表，禁用旧 UCM 或公开订阅页；按服务端 total 和已请求页结束分页；注销/切换账号清空旧结果并用 generation + 账号身份拒迟到回调。回归：`SteamWorkshopSubscriptionsTest`。
   - 侧栏记住普通排序、时间、内容语言及自定义标签（按完整标签忽略大小写过滤，按未过滤分页位置继续，不过滤前置检查）；作者按 Steam 身份查本游戏作品；三页分开保存自动/列表/网格布局。
+  - 作者页返回复用进入前的结果、查询、翻页边界与首个可见条目的偏移，不重查首页；切换列表代次拒绝迟到的作者页。订阅返回状态只在同一有效登录下复用，不进 Bundle。回归：`SteamWorkshopManagementTest`、`SteamWorkshopSubscriptionsTest`。
 - **分支解析与下载队列**：
   - “下载分支”默认 `auto`（优先 payload 的 `source.steam.branch`，其次兼容包 target 的 `steam_branch`，都无才询问），也可固定或“每次询问”。
   - 普通 Steam 下载和 Steam 来源记录检查更新在公开详情不可用时才用已登录 CM；校验 app、条目 ID、结果和内容身份，拒绝与取消不重试。分支选择跨队列传递时只在内存保留此次解析所需详情并复查账号；不能让补给站请求或它的前置查询打开账号。回归：`SteamPublishedFileClientTest`、`PublishedFileResolverReuseTest`、`SteamWorkshopCatalogParsingTest`。
