@@ -98,6 +98,8 @@
   - 侧栏记住普通排序、时间、内容语言及自定义标签（按完整标签忽略大小写过滤，按未过滤分页位置继续，不过滤前置检查）；作者按 Steam 身份查本游戏作品；三页分开保存自动/列表/网格布局。
 - **分支解析与下载队列**：
   - “下载分支”默认 `auto`（优先 payload 的 `source.steam.branch`，其次兼容包 target 的 `steam_branch`，都无才询问），也可固定或“每次询问”。
+  - 普通 Steam 下载和 Steam 来源记录检查更新在公开详情不可用时才用已登录 CM；校验 app、条目 ID、结果和内容身份，拒绝与取消不重试。分支选择跨队列传递时只在内存保留此次解析所需详情并复查账号；不能让补给站请求或它的前置查询打开账号。回归：`SteamPublishedFileClientTest`、`PublishedFileResolverReuseTest`、`SteamWorkshopCatalogParsingTest`。
+  - 普通更新保留安装来源和分支。条目详情与下载记录状态均可显式重选来源；站点须已开启，旧站点默认分支改用 Steam 时询问。切源不是覆盖授权，不复用同源更新豁免；索引提交前核对作用域、安装身份与冲突。缺失时间时只凭已验证的同内容详情恢复安装基准，未知单列，不拿当前时间、其他分支快照或不匹配的默认清单填充。回归：`SteamWorkshopManagementTest`、`SteamWorkshopTransferServiceTest`、`SteamWorkshopUpdateWatermarkTest`、`SteamWorkshopInstallVersionTest`。
   - 解析顺序：`PublishedFile.GetItemInfo#1` author snapshots → `PublishedFile.GetChangeHistory#1` saved snapshots → 默认 manifest（可派生目标分支的按分支请求默认 manifest 候选并标 fallback 原因）→ 公开 WebAPI `hcontent_file`/`file_url`。固定分支或 `auto` 已推断时直接进后台任务内部解析，避免串行阻塞一键队列；选定 branch 传给 `ContentServerDirectory.GetManifestRequestCode#1`。
   - 下载前检查 Steam 依赖：普通条目同版本、5 分钟内的 `num_children` 才可用，显式零或数量一致且 ID 有效、唯一、非自身的 `children` 才是完整结果；`children=[]` 但数量大于零必须继续查，旧预览不得作依据。校验社区页身份、完整性和 `RequiredItems`，失败再用匿名 `PublishedFile.GetDetails#1`；批量先按 ID 去重，最多 100 项一批，仅缺项再分组并发取页面。同一条目/更新时间/语言的成功详情可复用 60 秒。每次仍结合 `<files>/workshop/library/index.json` 与当前作用域 item 目录内真实 manifest 核查，失败不自动排队，重试重新核查。回归：`SteamPublishedFileClientTest`、`SteamWorkshopCatalogParsingTest`、`SteamWorkshopManagementTest`。
   - 安装边界为 `<group>/<branch>/<published_file_id>/`，索引按 `published_file_id@workshop_branch` 记录，更新沿用已安装分支并覆盖清理旧 legacy 索引。`.download_identity` 等下载辅助文件不能参与单归档判断或进入导入目录。
@@ -105,7 +107,8 @@
 - **尖塔补给站（`SpireSupplyStationClient`）**：
   - 开关 `sts2_steam_workshop.supply_station_enabled`（默认 `false`，非 `settings.save`/C# 协议），排队时锁定下载源和分支推断结果。
   - 授权刷新后以新描述的节点和主机凭证为准，旧节点全部撤销也能重选；每轮有限次刷新，内容身份变化立即拒绝。站点 401/403 处理、跨主机凭证隔离与站点请求超时不得改动普通 Steam 下载策略。回归：`SpireSupplyStationClientTest`、`SteamCdnTransportTest`。
-  - 下载失败时区分 Steam 检查、补给站请求阶段和本地导入；站点失败摘要写入任务 `download.log`。重试行、最终提示和日志均不能拼接原始网络异常、响应或签名链接。回归：`WorkshopDownloadFailureTest`、`SteamWorkshopManagementTest`、`SteamWorkshopTransferServiceTest`。
+  - DIRECT 直链授权过期或 401/403 时只向原站点有限次刷新，核实同条目、分支和内容版本，不能复用身份不明的残片。两种来源都要校验 206 范围与总长度、416 或失效断点的有界全量恢复、发布前长度和取消。回归：`DirectWorkshopDownloaderTest`、`SpireSupplyStationClientTest`、`WorkshopDownloadIdentityTest`。
+  - `STS2Workshop` 区分前置、分支、检查、下载和导入失败；两种下载源均写任务 `download.log` 的最终阶段与脱敏原因。重试行、最终提示、metadata 和日志不得拼接原始网络异常、响应或签名链接，导入失败不误报为 Steam 授权错误。回归：`WorkshopDownloadFailureTest`、`SteamWorkshopManagementTest`、`SteamWorkshopTransferServiceTest`。
   - 用 `/api/workshop/versions` 的 `MATCH` 候选支持询问；条目未启用多分支匹配（`enabled=false`）时回退提供 `public`/`public-beta` 默认分支选项并记录 `fallbackReason`（`enabled=true` 但无 `MATCH` 不回退）；用 `gameBranch` 请求 descriptor/CDN 授权，拒绝分支或 manifest 不符的响应，不回退未验证默认内容或 Steam。
   - **禁止**读 Steam refresh token 或先走 CM 分支解析；复用 `UgcWorkshopDownloader.downloadAuthorized` 与现有导入流程。新记录用实际分支和 `resolution_source=spire_supply_station`（`supply-station-default` 只留给旧记录）。仅 Steam 授权失败才提示开启站点（普通网络/权限失败不提示）；关于图标保留在开关左侧含说明/鸣谢/版权/外链；浏览/前置/更新元数据仍用 Steam，前置失败须显式确认才可只下当前项；凭证不写日志/metadata。回归：`SpireSupplyStationClientTest`、`SteamWorkshopDownloadQueueTest`。
 - **工坊性能与图片取消护栏**：

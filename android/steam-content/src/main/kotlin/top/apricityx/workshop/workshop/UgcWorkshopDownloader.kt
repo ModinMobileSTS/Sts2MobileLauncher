@@ -61,7 +61,7 @@ class UgcWorkshopDownloader(
                 )
             }.getOrElse {
                 it.throwIfCancellation()
-                log("Manifest request code unavailable for branch=${request.branch}, retrying without request code: ${it.message}")
+                log("Manifest request code unavailable, retrying without request code: ${it.transferFailureDetail()}")
                 0uL
             }
 
@@ -78,9 +78,7 @@ class UgcWorkshopDownloader(
                 "Selected ${serverPool.downloadServers.size} weighted CDN entries " +
                     "from ${downloadServers.size} physical servers",
             )
-            serverPool.proxyServer?.let { proxy ->
-                log("Detected CDN proxy host=${proxy.host} template=${proxy.proxyRequestPathTemplate ?: "(none)"}")
-            }
+            if (serverPool.proxyServer != null) log("Detected CDN proxy")
             val cdnAuthTokenCache = SteamCdnAuthTokenCache()
 
             val depotKey = if (contentClient == null) null else runCatching {
@@ -92,7 +90,7 @@ class UgcWorkshopDownloader(
                 log("Loaded depot key for depot=${item.depotId}")
             }.onFailure {
                 it.throwIfCancellation()
-                log("Depot key request failed for depot=${item.depotId}: ${it.message}")
+                log("Depot key request failed for depot=${item.depotId}: ${it.transferFailureDetail()}")
             }.getOrNull()
 
             downloadAuthorized(
@@ -141,7 +139,7 @@ class UgcWorkshopDownloader(
             request.useSupplyStation -> manifest.decryptFilenames(requireNotNull(depotKey) { "Encrypted manifest requires a depot key" })
             depotKey != null -> runCatching { manifest.decryptFilenames(depotKey) }.getOrElse {
                 it.throwIfCancellation()
-                log("Manifest filename decryption failed; continuing with encoded names: ${it.message}")
+                log("Manifest filename decryption failed; continuing with encoded names: ${it.transferFailureDetail()}")
                 manifest
             }
             else -> {

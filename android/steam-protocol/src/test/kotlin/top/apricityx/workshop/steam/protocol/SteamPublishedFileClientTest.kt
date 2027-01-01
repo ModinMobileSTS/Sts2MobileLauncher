@@ -2,6 +2,7 @@ package top.apricityx.workshop.steam.protocol
 
 import com.google.protobuf.MessageLite
 import com.google.protobuf.Parser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
@@ -14,12 +15,14 @@ import top.apricityx.workshop.steam.proto.CPlayer_GetPlayerLinkDetails_Request
 import top.apricityx.workshop.steam.proto.CPlayer_GetPlayerLinkDetails_Response
 import top.apricityx.workshop.steam.proto.CPublishedFile_GetDetails_Request
 import top.apricityx.workshop.steam.proto.CPublishedFile_GetDetails_Response
+import top.apricityx.workshop.steam.proto.CPublishedFile_GetItemInfo_Response
 import top.apricityx.workshop.steam.proto.CPublishedFile_GetUserFiles_Request
 import top.apricityx.workshop.steam.proto.CPublishedFile_GetUserFiles_Response
 import top.apricityx.workshop.steam.proto.CPublishedFile_QueryFiles_Request
 import top.apricityx.workshop.steam.proto.CPublishedFile_QueryFiles_Response
 import top.apricityx.workshop.steam.proto.PublishedFileDetails
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class SteamPublishedFileClientTest {
@@ -83,6 +86,54 @@ class SteamPublishedFileClientTest {
         assertEquals(101L, file.creatorSteamId)
         assertEquals("", file.authorName)
         assertEquals(listOf("Cards", "Relics"), file.tags)
+    }
+
+    @Test fun signedInDetailsOnlyAcceptUnambiguousMatchingSteamRows() = runBlocking {
+        val ids = listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L, -2L)
+        val rows = client { method, request ->
+            assertEquals("PublishedFile.GetDetails#1", method)
+            val query = request as CPublishedFile_GetDetails_Request
+            assertEquals(2868840, query.appid)
+            assertEquals(ids, query.publishedfileidsList)
+            assertEquals(7, query.language)
+            assertTrue(query.includemetadata && query.includekvtags)
+            CPublishedFile_GetDetails_Response.newBuilder()
+                .addPublishedfiledetails(file(1, 10).toBuilder().setFileUrl("https://example.invalid/item").setFilename("file.zip"))
+                .addPublishedfiledetails(file(2, 10).toBuilder().setResult(15))
+                .addPublishedfiledetails(file(3, 10).toBuilder().setConsumerAppid(123))
+                .addPublishedfiledetails(file(4, 10).toBuilder().clearResult())
+                .addPublishedfiledetails(file(5, 10).toBuilder().setVisibility(2))
+                .addPublishedfiledetails(file(6, 10).toBuilder().setBanned(true))
+                .addPublishedfiledetails(file(7, 10))
+                .addPublishedfiledetails(file(7, 10).toBuilder().setResult(9))
+                .addPublishedfiledetails(file(8, 10))
+                .addPublishedfiledetails(file(-2, 10).toBuilder().setHcontentFile(-3L).setFileSize(100L))
+                .build()
+        }.getDetails(account, 2868840u, ids.map(Long::toULong), STEAM_LANGUAGE_TRADITIONAL_CHINESE)
+        assertEquals(setOf(1uL, ULong.MAX_VALUE - 1uL), rows.keys)
+        assertEquals("file.zip", rows.getValue(1uL).filename)
+        assertEquals("https://example.invalid/item", rows.getValue(1uL).fileUrl)
+        val manifest = rows.getValue(ULong.MAX_VALUE - 1uL)
+        assertEquals(ULong.MAX_VALUE - 2uL, manifest.hcontentFile)
+        assertEquals(100L, manifest.item.fileSizeBytes)
+        assertEquals(2147483649L, manifest.item.timeUpdatedEpochSeconds)
+        assertEquals("2.1.3", manifest.item.keyValueTags["version"])
+    }
+
+    @Test fun missingLoginCancelledAndPrivateDetailsNeverTryAnotherMethod() = runBlocking {
+        val methods = mutableListOf<String>()
+        val api = client { method, _ ->
+            methods.add(method)
+            if (method == "PublishedFile.GetItemInfo#1") {
+                CPublishedFile_GetItemInfo_Response.newBuilder().addPrivateItems(42L).build()
+            } else throw CancellationException()
+        }
+        for (invalid in listOf(account.copy(steamId = 0), account.copy(refreshToken = ""))) {
+            assertFailsWith<SteamProtocolException> { api.getDetails(invalid, 2868840u, listOf(42uL)) }
+        }
+        assertFailsWith<CancellationException> { api.getDetails(account, 2868840u, listOf(42uL)) }
+        assertFailsWith<SteamPrivateItemException> { api.getItemInfo(account, 2868840u, listOf(42uL)) }
+        assertEquals(listOf("PublishedFile.GetDetails#1", "PublishedFile.GetItemInfo#1"), methods)
     }
 
     @Test fun publicDependenciesKeepUnsignedIdsAndRejectIncompleteOrUnrelatedRows() = runBlocking {

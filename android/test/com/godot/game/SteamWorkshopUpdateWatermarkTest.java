@@ -86,10 +86,40 @@ public class SteamWorkshopUpdateWatermarkTest {
 		SteamWorkshopLibrary.UpdateSummary summary = library.updateCheckResults(details);
 
 		assertEquals(0, summary.availableCount);
+		assertEquals(2, summary.unknownCount);
+		assertEquals(2, summary.currentCount);
 		for (SteamWorkshopLibrary.Entry entry : library.listEntries()) {
 			assertNotEquals("available", entry.updateStatus);
 			assertFalse(activityHasUpdate(details.get(entry.publishedFileId), entry));
 		}
+	}
+
+	@Test public void oldPrerequisiteRecoversOnlyWithMatchingContentThenTracksLaterReleases() throws Exception {
+		seed(entry("90001", "public", 0L, 300_000L), entry("90001", "public-beta", 0L, 400_000L)
+			.put("resolved_manifest_id", "123"));
+		for (SteamWorkshopLibrary.Entry previous : library.listEntries()) assertEquals("unknown", previous.updateStatus);
+		SteamWorkshopCatalog.Item checked = new SteamWorkshopCatalog.Item(2868840, "90001", "Demo", "", "", "", 0L,
+			0L, 0, 0, 200L, 0L, List.of(), "", null, "18446744073709551614");
+		SteamWorkshopLibrary.UpdateSummary first = library.updateCheckResults(Map.of("90001", checked));
+		assertEquals(1, first.unknownCount);
+		assertEquals(1, first.currentCount);
+		assertEquals(0, first.availableCount);
+		List<SteamWorkshopLibrary.Entry> entries = library.listEntries();
+		assertEquals(0L, entries.get(0).installedRemoteUpdatedAtMs);
+		assertEquals("unknown", entries.get(0).updateStatus);
+		assertEquals(200_000L, entries.get(1).installedRemoteUpdatedAtMs);
+		SteamWorkshopLibrary.UpdateSummary next = library.updateCheckResults(Map.of("90001", item("90001", 201L)));
+		assertEquals(1, next.availableCount);
+		assertEquals(1, next.unknownCount);
+		assertEquals("available", library.listEntries().get(1).updateStatus);
+	}
+
+	@Test public void mismatchedItemCannotSeedTheInstallTimeOrReplaceTheTitle() throws Exception {
+		seed(entry("90001", "public", 0L, 300_000L));
+		assertEquals(1, library.updateCheckResults(Map.of("90001", item("90002", 200L))).failedCount);
+		SteamWorkshopLibrary.Entry stored = library.listEntries().get(0);
+		assertEquals("Synthetic 90001", stored.title);
+		assertEquals(0L, stored.installedRemoteUpdatedAtMs);
 	}
 
 	@SuppressWarnings("unchecked")

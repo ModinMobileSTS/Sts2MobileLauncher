@@ -242,14 +242,17 @@ final class WorkshopTransfers {
 	private void download(DownloadTask task, PendingDownload request) {
 		Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
 		SteamWorkshopDownloadCleaner.beginTransfer();
+		String stage = "admission";
 		try {
 			task.cancellationToken.throwIfCancelled();
 			requireDownloadAllowed(request);
 			SteamWorkshopDownloader.BranchOption option = request.selectedOption;
 			if (TextUtils.isEmpty(option.getManifestId()) && TextUtils.isEmpty(option.getSource())) {
+				stage = "branch";
 				option = downloader.loadBranchOption(request.item, option.getBranch());
 			}
 			task.cancellationToken.throwIfCancelled();
+			stage = "download";
 			SteamWorkshopDownloader.Result result = downloader.download(request.item, option, progress -> {
 				if (!task.cancelled && task.progress.getAndSet(progress) == null && progressPosted.compareAndSet(false, true)) {
 					main.postDelayed(this::publishProgress, PROGRESS_INTERVAL_MS);
@@ -269,7 +272,9 @@ final class WorkshopTransfers {
 			});
 		} catch (Exception error) {
 			SteamWorkshopDownloadCleaner.endTransfer();
-			main.post(() -> failed(task, error));
+			if (!task.cancelled) WorkshopFailures.report(stage, task.item, SteamWorkshopActivity.usesSupplyStation(request.selectedOption), error);
+			Exception notice = "admission".equals(stage) ? error : WorkshopFailures.forNetworkUi(error);
+			main.post(() -> failed(task, notice));
 		}
 	}
 
@@ -345,7 +350,7 @@ final class WorkshopTransfers {
 			if (!installed.installRoot.getCanonicalPath().startsWith(pending.request.scope.rootDir.getCanonicalPath() + File.separator)) {
 				throw new IOException(app.getString(R.string.workshop_local_files_other_scope));
 			}
-			library.recordInstall(task.item, installed.installRoot, installed.installedEntries,
+			library.recordInstall(result.getItem(), installed.installRoot, installed.installedEntries,
 				SteamWorkshopLibrary.InstallContext.fromDownloadResult(result));
 			repository.finalizeWorkshopModImport(installed);
 			String imported = installed.importedName;
@@ -367,7 +372,10 @@ final class WorkshopTransfers {
 				}
 			}
 			if (error instanceof ModInstallStore.BusyException) main.post(() -> waiting(task, null));
-			else main.post(() -> failed(task, error));
+			else {
+				if (!task.cancelled) WorkshopFailures.report("import", task.item, SteamWorkshopActivity.usesSupplyStation(task.selectedOption), error);
+				main.post(() -> failed(task, error));
+			}
 		}
 	}
 
@@ -390,6 +398,12 @@ final class WorkshopTransfers {
 		// Only a live, same-source installation in the exact destination can be an
 		// implicit update. Conflicting manifests elsewhere still require approval.
 		SteamWorkshopLibrary.Entry original = pending.request.installation;
+		if (!pending.request.updateExisting && original != null) {
+			// Source selection is permission to download, not approval to overwrite a new installation.
+			if (library.listEntries().stream().noneMatch(original::sameInstallation)) {
+				throw new IOException(app.getString(R.string.workshop_installed_mod_missing));
+			}
+		}
 		if (pending.request.updateExisting && original != null) {
 			File root = repository.getWorkshopItemInstallDir(pending.groupName, id, branch).getCanonicalFile();
 			for (SteamWorkshopLibrary.Entry entry : library.listEntries()) {

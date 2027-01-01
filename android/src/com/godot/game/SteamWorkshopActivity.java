@@ -2014,8 +2014,9 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		if (!TextUtils.isEmpty(item.getModVersion())) {
 			detailActions.addView(detailLine(R.string.mod_detail_version, item.getModVersion()));
 		}
-		if (libraryReady) {
-			List<ExtraSettingsRepository.ModEntry> mods = librarySnapshot.installedMods(findLibraryEntry(item.getPublishedFileId(), true));
+		SteamWorkshopLibrary.Entry entry = libraryReady ? findLibraryEntry(item.getPublishedFileId(), true) : null;
+		if (entry != null) {
+			List<ExtraSettingsRepository.ModEntry> mods = librarySnapshot.installedMods(entry);
 			for (ExtraSettingsRepository.ModEntry mod : mods) {
 				if (!TextUtils.isEmpty(mod.version)) detailActions.addView(detailLine(R.string.workshop_installed_version,
 					mods.size() == 1 ? mod.version : mod.modId + " · " + mod.version));
@@ -2023,6 +2024,11 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		}
 		detailButtons.bind(item);
 		detailActions.addView(detailButtons.row, fullWidthTopMargin(6));
+		if (librarySnapshot.installState(entry) == WorkshopInstallState.INSTALLED) {
+			MaterialButton source = ExtraSettingsUi.outlineButton(this, R.string.workshop_redownload_from, R.drawable.ic_sync_24);
+			source.setOnClickListener(localClick(true, () -> showDownloadSources(item, entry)));
+			detailActions.addView(source, fullWidthTopMargin(6));
+		}
 	}
 
 	// The catalog and detail page share a stable action row. Only the primary control
@@ -2761,12 +2767,16 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 				absent.put(required.getPublishedFileId(), required);
 			}
 			return (Runnable) () -> confirmDownloadSelection(selected, missing, details, absent, session);
-		}, Runnable::run, error -> showPrerequisiteFailure(session, () -> checkReinstallPrerequisites(selected, missing),
-			R.string.workshop_download_selected, () -> queueDownloads(selected)), false);
+		}, Runnable::run, error -> {
+			WorkshopFailures.report("prerequisites", null, false, error);
+			boolean stationOnly = missing.stream().allMatch(entry -> SpireSupplyStationClient.SOURCE.equals(entry.resolutionSource));
+			showPrerequisiteFailure(session, () -> checkReinstallPrerequisites(selected, missing),
+				R.string.workshop_download_selected, stationOnly ? () -> queueDownloads(selected) : null);
+		}, false);
 	}
 
 	private void showPrerequisiteFailure(int session, Runnable retry, int overrideLabel, Runnable downloadOnly) {
-		boolean station = SteamWorkshopPreferences.isSupplyStationEnabled(this);
+		boolean station = downloadOnly != null && SteamWorkshopPreferences.isSupplyStationEnabled(this);
 		MaterialAlertDialogBuilder dialog = new MaterialAlertDialogBuilder(this)
 			.setTitle(R.string.workshop_supply_station_prerequisites_title)
 			.setMessage(station ? R.string.workshop_supply_station_prerequisites_failed : R.string.workshop_prerequisites_retry)
@@ -2997,6 +3007,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		if (state != WorkshopInstallState.INSTALLED) return getString(R.string.workshop_incomplete);
 		if ("available".equals(entry.updateStatus)) return getString(R.string.workshop_updates);
 		if ("failed".equals(entry.updateStatus)) return getString(R.string.workshop_check_failed);
+		if ("unknown".equals(entry.updateStatus)) return getString(R.string.workshop_version_unknown);
 		return getString(R.string.workshop_installed);
 	}
 
@@ -3009,8 +3020,15 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		info.append(getString(R.string.workshop_installed_size, formatBytes(entry.installedBytes))).append('\n');
 		appendLine(info, getString(R.string.workshop_sort_installed), formatDate(entry.installedAtMs));
 		appendLine(info, getString(R.string.workshop_updated_label), formatDate(entry.installedRemoteUpdatedAtMs));
-		localActionDialog = new MaterialAlertDialogBuilder(this).setTitle(entry.title).setMessage(info)
-			.setPositiveButton(android.R.string.ok, null).show();
+		MaterialAlertDialogBuilder dialog = new MaterialAlertDialogBuilder(this).setTitle(entry.title).setMessage(info)
+			.setPositiveButton(android.R.string.ok, null);
+		if (state == WorkshopInstallState.INSTALLED) {
+			int session = localSession;
+			dialog.setNeutralButton(R.string.workshop_redownload_from, (d, which) -> {
+				if (localSessionReady(session)) showDownloadSources(entryToItem(entry), entry);
+			});
+		}
+		localActionDialog = dialog.show();
 	}
 
 	private String workshopInstallStateLabel(WorkshopInstallState state, SteamWorkshopLibrary.Entry entry) {
@@ -3355,6 +3373,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 				exception -> {
 					if (checking.cancelled) return;
 					finishDownloadTask(item.getPublishedFileId());
+					WorkshopFailures.report("prerequisites", item, false, exception);
 					showPrerequisiteFailure(session, () -> downloadAndImport(item),
 						R.string.workshop_download_current_only, () -> downloadAndImport(item, false));
 				},
@@ -3379,7 +3398,44 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			cancelDownload(item.getPublishedFileId());
 			return;
 		}
+		if (SpireSupplyStationClient.SOURCE.equals(entry.resolutionSource) && !SteamWorkshopPreferences.isSupplyStationEnabled(this)) {
+			showDownloadSources(item, entry);
+			return;
+		}
 		enqueueDownload(pendingWorkshopUpdate(item, entry));
+	}
+
+	private void showDownloadSources(SteamWorkshopCatalog.Item item, SteamWorkshopLibrary.Entry entry) {
+		if (!entry.sameInstallation(librarySnapshot.byKey.get(entry.key()))) return;
+		if (downloadTasks.containsKey(entry.publishedFileId)) {
+			showMessage(getString(R.string.workshop_operation_busy));
+			return;
+		}
+		int session = localSession;
+		boolean station = SpireSupplyStationClient.SOURCE.equals(entry.resolutionSource);
+		boolean enabled = SteamWorkshopPreferences.isSupplyStationEnabled(this);
+		String branch = SpireSupplyStationClient.LEGACY_DEFAULT_BRANCH.equals(entry.workshopBranch)
+			? getString(R.string.workshop_download_branch_ask_short) : entry.workshopBranch;
+		String message = getString(R.string.workshop_redownload_prompt, entry.title,
+			getString(station ? R.string.workshop_supply_station_source : R.string.workshop_source_steam), branch);
+		if (!enabled) message += "\n\n" + getString(R.string.workshop_station_opt_in);
+		MaterialAlertDialogBuilder dialog = new MaterialAlertDialogBuilder(this)
+			.setTitle(R.string.workshop_redownload_from).setMessage(message)
+			.setNegativeButton(android.R.string.cancel, null)
+			.setPositiveButton(R.string.workshop_source_steam, (d, which) -> redownload(session, item, entry, false));
+		if (enabled) dialog.setNeutralButton(R.string.workshop_supply_station_source,
+			(d, which) -> redownload(session, item, entry, true));
+		localActionDialog = dialog.show();
+	}
+
+	private void redownload(int session, SteamWorkshopCatalog.Item item, SteamWorkshopLibrary.Entry entry, boolean station) {
+		if (!localSessionReady(session) || !entry.sameInstallation(librarySnapshot.byKey.get(entry.key()))
+			|| librarySnapshot.installState(entry) != WorkshopInstallState.INSTALLED || downloadTasks.containsKey(entry.publishedFileId)) return;
+		String branch = entry.workshopBranch;
+		// The old station sentinel never identified a Steam branch. Ask rather than guessing public.
+		if (!station && SpireSupplyStationClient.LEGACY_DEFAULT_BRANCH.equals(branch)) branch = "";
+		boolean sameSource = station == SpireSupplyStationClient.SOURCE.equals(entry.resolutionSource);
+		enqueueDownload(new PendingDownload(item, fixedWorkshopBranchOption(branch, station), sameSource, entry));
 	}
 
 	private PendingDownload pendingWorkshopUpdate(SteamWorkshopCatalog.Item item, SteamWorkshopLibrary.Entry entry) {
@@ -3391,8 +3447,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 				branch = inferred;
 			}
 		}
-		boolean useSupplyStation = installedFromStation || SteamWorkshopPreferences.isSupplyStationEnabled(this);
-		return new PendingDownload(item, fixedWorkshopBranchOption(branch, useSupplyStation), installedFromStation == useSupplyStation, entry);
+		return new PendingDownload(item, fixedWorkshopBranchOption(branch, installedFromStation), true, entry);
 	}
 
 	private void enqueueDownload(PendingDownload request) {
@@ -3462,7 +3517,8 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 			exception -> {
 				if (resolving.cancelled) return;
 				finishChoosingBranch(request);
-				showError(exception);
+				WorkshopFailures.report("branch", item, usesSupplyStation(request.selectedOption), exception);
+				showError(WorkshopFailures.forNetworkUi(exception));
 				pumpDownloadQueue();
 			},
 			false
@@ -3479,6 +3535,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		SteamWorkshopCatalog.Item item = request.item;
 		if (options == null || options.isEmpty()) {
 			finishChoosingBranch(request);
+			WorkshopFailures.report("branch_empty", item, usesSupplyStation(request.selectedOption), null);
 			showMessage(getString(R.string.workshop_branch_dialog_empty));
 			pumpDownloadQueue();
 			return;
@@ -3572,7 +3629,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		if ("cm_get_change_history_snapshot".equals(source)) {
 			return getString(R.string.workshop_branch_source_change_history);
 		}
-		if ("cm_get_item_info_manifest_id".equals(source)) {
+		if ("cm_get_item_info_manifest_id".equals(source) || "cm_get_details_hcontent_file".equals(source)) {
 			return getString(R.string.workshop_branch_source_cm_manifest);
 		}
 		if ("requested_branch_default_manifest".equals(source)) {
@@ -3857,18 +3914,23 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		runOperation(() -> {
 			List<SteamWorkshopLibrary.Entry> entries = library.listEntries();
 			Set<String> ids = new LinkedHashSet<>();
+			Set<String> steamIds = new LinkedHashSet<>();
 			for (SteamWorkshopLibrary.Entry entry : entries) {
 				ids.add(entry.publishedFileId);
+				if (!SpireSupplyStationClient.SOURCE.equals(entry.resolutionSource)) steamIds.add(entry.publishedFileId);
 			}
-			Map<String, SteamWorkshopCatalog.Item> details = catalog.loadDetails(ids);
+			Map<String, SteamWorkshopCatalog.Item> details = catalog.loadUpdateDetails(ids, steamIds);
 			requireLocalSession(session);
 			return library.updateCheckResults(details);
 		}, summary -> {
 			requestLibraryRefresh();
 			if (showLibraryWhenDone && libraryVisible) {
-				if (summary != null) showMessage(getString(R.string.workshop_update_summary, summary.availableCount, summary.currentCount, summary.failedCount));
+				if (summary != null) showMessage(getString(R.string.workshop_update_summary, summary.availableCount, summary.currentCount, summary.unknownCount, summary.failedCount));
 			}
-		}, error -> showErrorMessage(getString(R.string.workshop_update_failed, emptyToDash(error.getMessage()))), false);
+		}, error -> {
+			WorkshopFailures.report("updates", null, false, error);
+			showErrorMessage(getString(R.string.workshop_update_failed, WorkshopFailures.detail(error)));
+		}, false);
 	}
 
 	private void maybeAutoCheckTrackedUpdates() {
@@ -4328,6 +4390,7 @@ public class SteamWorkshopActivity extends AppCompatActivity {
 		if ("failed".equals(entry.updateStatus)) {
 			return getString(R.string.workshop_update_failed, emptyToDash(entry.lastError));
 		}
+		if ("unknown".equals(entry.updateStatus)) return getString(R.string.workshop_version_unknown);
 		return getString(R.string.workshop_update_unknown);
 	}
 

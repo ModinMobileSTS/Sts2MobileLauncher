@@ -3,13 +3,14 @@ package top.apricityx.workshop.workshop
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ConnectException
+import java.net.ProtocolException
 import java.net.UnknownHostException
 import java.util.zip.ZipException
 import javax.net.ssl.SSLException
 
 // Request exceptions can contain signed URLs, response excerpts or the entire manifest path.
 // Unwrap the transport, but never print an arbitrary message, even for an intermediate retry.
-internal fun Throwable.transferFailureDetail(): String {
+fun Throwable.transferFailureDetail(): String {
     var reason = "transfer failed"
     for (error in generateSequence(this) { it.cause }) {
         when (error) {
@@ -17,6 +18,10 @@ internal fun Throwable.transferFailureDetail(): String {
             is StationEndpointsChanged -> return "CDN endpoints changed"
             is CdnHttpFailure -> return "HTTP ${error.status}"
             is DirectHttpFailure -> return "HTTP ${error.status}"
+            is DirectIntegrityFailure -> return "file size or range mismatch"
+            is PublishedFileWebApiUnavailable -> return error.detail
+            is PublishedFileHttpFailure -> return "HTTP ${error.status}"
+            is ProtocolException -> return "invalid response"
             is InterruptedIOException -> return "timeout"
             is UnknownHostException -> return "DNS lookup failed"
             is ConnectException -> return "connection failed"
@@ -28,18 +33,12 @@ internal fun Throwable.transferFailureDetail(): String {
     return reason
 }
 
-internal fun Throwable.userVisibleDownloadFailureMessage(): String {
-    val messages = generateSequence(this) { it.cause }
-        .mapNotNull { throwable ->
-            throwable.message
-                ?.trim()
-                ?.takeIf(String::isNotBlank)
-        }
-        .toList()
-
-    return messages.lastOrNull(::isSteamAuthorizationFailure)
-        ?: messages.firstOrNull()
-        ?: (this::class.simpleName ?: "Download failed")
+fun Throwable.userVisibleDownloadFailureMessage(): String {
+    val detail = transferFailureDetail()
+    if (detail.startsWith("HTTP ")) return detail
+    // The protocol may wrap an authorization failure. Classify it without copying its text.
+    if (generateSequence(this) { it.cause }.any { isSteamAuthorizationFailure(it.message) }) return "Steam access denied"
+    return detail
 }
 
 fun isSteamAuthorizationFailure(message: String?): Boolean {

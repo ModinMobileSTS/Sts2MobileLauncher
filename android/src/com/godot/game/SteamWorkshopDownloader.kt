@@ -10,7 +10,6 @@ import java.io.File
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.collect
@@ -20,7 +19,9 @@ import top.apricityx.workshop.workshop.SpireSupplyStationClient
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Protocol
-import kotlinx.serialization.json.Json
+import top.apricityx.workshop.steam.protocol.STEAM_LANGUAGE_ENGLISH
+import top.apricityx.workshop.steam.protocol.STEAM_LANGUAGE_SIMPLIFIED_CHINESE
+import top.apricityx.workshop.steam.protocol.STEAM_LANGUAGE_TRADITIONAL_CHINESE
 import top.apricityx.workshop.steam.protocol.SteamAccountSession
 import top.apricityx.workshop.steam.protocol.SteamDirectoryClient
 import top.apricityx.workshop.steam.protocol.SteamPublishedFileClient
@@ -36,15 +37,33 @@ import top.apricityx.workshop.workshop.WorkshopItemResolution
 import top.apricityx.workshop.workshop.WorkshopResolvedVariant
 import top.apricityx.workshop.workshop.WorkshopVariantCandidate
 import top.apricityx.workshop.workshop.WorkshopVariantResolver
+import top.apricityx.workshop.workshop.WorkshopVariantResolver.Companion.SOURCE_CM_HCONTENT_FILE
 import top.apricityx.workshop.workshop.normalizeWorkshopBranch
+import top.apricityx.workshop.workshop.transferFailureDetail
+
+// A branch snapshot date and an item's global time_updated are different clocks. Never
+// promote a later default-manifest timestamp to the baseline of another installed branch.
+internal fun installedItem(
+    item: SteamWorkshopCatalog.Item,
+    details: PublishedFileWebApiDetails?,
+    resolution: WorkshopItemResolution?,
+): SteamWorkshopCatalog.Item {
+    if (details == null || resolution == null || details.timeUpdatedEpochSeconds <= 0L) return item
+    if (details.consumerAppId != null && details.consumerAppId != item.appId.toLong()) return item
+    val matches = if (resolution.manifestId != null) resolution.manifestId == details.hcontentFile
+        else !details.fileUrl.isNullOrBlank()
+    return if (matches && details.timeUpdatedEpochSeconds != item.timeUpdatedEpochSeconds) {
+        item.copy(timeUpdatedEpochSeconds = details.timeUpdatedEpochSeconds)
+    } else item
+}
 
 class SteamWorkshopDownloader(private val context: Context) {
-    private data class CachedDetails(
+    internal class BranchDetails(
+        val appId: UInt,
+        val publishedFileId: ULong,
         val details: PublishedFileWebApiDetails,
-        val expiresAtMs: Long,
+        val login: SteamAuthStore.AuthSnapshot?,
     )
-
-    private val detailsCache = ConcurrentHashMap<String, CachedDetails>()
     // Share sockets, not account sessions or per-download authorization caches.
     private val metadataClient by lazy {
         SteamWorkshopDirectAccess.buildClient(context.applicationContext) {
@@ -105,7 +124,11 @@ class SteamWorkshopDownloader(private val context: Context) {
         val timestampEpochSeconds: Long,
         val title: String,
         val fileSizeBytes: Long,
-    )
+    ) {
+        // The prompt and transfer use different downloader instances. Carry the exact response
+        // on this in-memory choice, outside constructor/equality/toString (it may hold a URL).
+        internal var boundDetails: BranchDetails? = null
+    }
 
     data class Result(
         val item: SteamWorkshopCatalog.Item,
@@ -119,7 +142,8 @@ class SteamWorkshopDownloader(private val context: Context) {
         val matchedBranchMax: String,
     )
 
-    class SupplyStationDownloadException(message: String) : IOException(message)
+    class SupplyStationDownloadException(message: String, val detail: String) : IOException(message)
+    internal class TransferFailure(detail: String) : IOException(detail)
 
     fun loadBranchOptions(item: SteamWorkshopCatalog.Item, useSupplyStation: Boolean): List<BranchOption> = runBlocking {
         if (!useSupplyStation) return@runBlocking loadBranchOptions(item, emptyList())
@@ -128,13 +152,12 @@ class SteamWorkshopDownloader(private val context: Context) {
         try {
             SpireSupplyStationClient(metadataClient).loadBranchOptions(resolveAppId(item), publishedFileId).map { it.toBranchOption() }
         } catch (error: IOException) {
-            throw supplyStationFailure(publishedFileId, error.message.orEmpty())
+            throw supplyStationFailure(publishedFileId, error.transferFailureDetail())
         }
     }
 
     private fun supplyStationFailure(id: ULong, detail: String): SupplyStationDownloadException {
-        Log.w("STS2Workshop", "Supply station item=$id: $detail")
-        return SupplyStationDownloadException(context.getString(R.string.workshop_supply_station_failure, detail, id.toString()))
+        return SupplyStationDownloadException(context.getString(R.string.workshop_supply_station_failure, detail, id.toString()), detail)
     }
 
     fun loadBranchOption(item: SteamWorkshopCatalog.Item, branch: String): BranchOption = runBlocking {
@@ -149,24 +172,34 @@ class SteamWorkshopDownloader(private val context: Context) {
         extraBranches: Collection<String>,
     ): List<BranchOption> {
         val appContext = context.applicationContext
-        val identity = SteamClientIdentity(appContext)
-        val account = createAccountSession(appContext, identity)
         val appId = resolveAppId(item)
-        val publishedFileId = item.publishedFileId.toULongOrNull()
-            ?: throw IOException("Invalid Steam Workshop file id: ${item.publishedFileId}")
+        if (appId.toInt() != SteamWorkshopPreferences.DEFAULT_APP_ID) throw IOException("Unexpected Steam Workshop app")
+        val publishedFileId = item.publishedFileId.toULongOrNull()?.takeIf { it > 0uL && it.toString() == item.publishedFileId }
+            ?: throw IOException("Invalid Steam Workshop file id")
+        val identity = SteamClientIdentity(appContext)
+        val login = SteamAuthStore.readSnapshot(appContext)
+        val account = createAccountSession(appContext, identity)
         val publishedFileClient = SteamPublishedFileClient(
             directoryClient = SteamDirectoryClient(metadataClient),
             sessionFactory = { identity.createSession(metadataClient, WORKSHOP_CM_CONNECT_MS) },
         )
-        val publishedFileResolver = PublishedFileResolver(
-            client = metadataClient,
-            json = Json { ignoreUnknownKeys = true },
-            language = SteamWorkshopPreferences.getLanguage(appContext),
-        )
-        val details = publishedFileResolver.loadDetails(appId, publishedFileId)
-        rememberDetails(item, details)
-        // Snapshot history is optional, not a second full connection budget after CM timed out.
-        val deadline = SystemClock.elapsedRealtime() + 10_000L
+        val language = SteamWorkshopPreferences.getLanguage(appContext)
+        val publishedFileResolver = PublishedFileResolver(client = metadataClient, language = language)
+        // Start the existing shared CM budget only after the public routes have finished.
+        val deadline by lazy { SystemClock.elapsedRealtime() + 10_000L }
+        val details = if (account == null) {
+            publishedFileResolver.loadDetails(appId, publishedFileId)
+        } else publishedFileResolver.loadDetails(appId, publishedFileId) {
+            val code = when (language) {
+                "tchinese" -> STEAM_LANGUAGE_TRADITIONAL_CHINESE
+                "schinese" -> STEAM_LANGUAGE_SIMPLIFIED_CHINESE
+                else -> STEAM_LANGUAGE_ENGLISH
+            }
+            val rows = withTimeoutOrNull(deadline - SystemClock.elapsedRealtime()) {
+                publishedFileClient.workshopDetails(login, account, listOf(publishedFileId), code)
+            } ?: throw java.net.SocketTimeoutException("Steam Workshop detail lookup timed out")
+            rows[publishedFileId]
+        }
         val resolver = WorkshopVariantResolver(
             publishedFileResolver = publishedFileResolver,
             itemInfoProvider = PublishedFileItemInfoProvider { providerAppId, providerPublishedFileId ->
@@ -181,8 +214,21 @@ class SteamWorkshopDownloader(private val context: Context) {
                 } ?: throw IOException("Steam Workshop history lookup timed out")
             },
         )
-        val options = resolver.resolveCandidates(appId, publishedFileId, details).map { it.toBranchOption() }
-        return addDefaultManifestBranchFallbackOptions(appContext, options, extraBranches)
+        val candidates = resolver.resolveCandidates(appId, publishedFileId, details)
+        if (details.fromAuthenticatedCm) login.requireWorkshopLogin(account)
+        return branchOptions(candidates, extraBranches, BranchDetails(appId, publishedFileId, details,
+            login.takeIf { details.fromAuthenticatedCm }))
+    }
+
+    internal fun branchOptions(
+        candidates: List<WorkshopVariantCandidate>,
+        extraBranches: Collection<String>,
+        snapshot: BranchDetails,
+    ): List<BranchOption> {
+        val options = addDefaultManifestBranchFallbackOptions(context.applicationContext,
+            candidates.map { it.toBranchOption() }, extraBranches)
+        options.forEach { it.boundDetails = snapshot }
+        return options
     }
 
     fun download(
@@ -201,7 +247,7 @@ class SteamWorkshopDownloader(private val context: Context) {
         val publishedFileId = item.publishedFileId.toULongOrNull()
             ?: throw IOException("Invalid Steam Workshop file id: ${item.publishedFileId}")
         val outputDir = prepareOutputDir(appContext, item, selectedOption)
-        val knownDetails = if (useSupplyStation) null else takeCachedDetails(item)
+        val knownDetails = if (useSupplyStation) null else takeDetails(item, selectedOption, account)
         val workers = SteamWorkshopPreferences.getConcurrentChunks(appContext)
         val engine = WorkshopDownloadEngine.createDefault(
             client = client,
@@ -291,14 +337,14 @@ class SteamWorkshopDownloader(private val context: Context) {
                 }
                 is DownloadEvent.Failed -> {
                     if (useSupplyStation) throw supplyStationFailure(publishedFileId, event.message)
-                    throw IOException(event.message)
+                    throw TransferFailure(event.message)
                 }
                 is DownloadEvent.LogAppended -> Unit
             }
         }
         val finalResolution = resolvedResolution
         Result(
-            item = item,
+            item = installedItem(item, knownDetails, finalResolution),
             outputDir = outputDir,
             branch = branch,
             manifestId = finalResolution?.manifestId?.toString() ?: selectedOption.manifestId,
@@ -368,7 +414,7 @@ class SteamWorkshopDownloader(private val context: Context) {
         val defaultManifestOption = options.firstOrNull { option ->
             option.manifestId.isNotBlank() && option.source == SOURCE_CM_MANIFEST_ID
         } ?: options.firstOrNull { option ->
-            option.manifestId.isNotBlank() && option.source == SOURCE_WEBAPI_HCONTENT_FILE
+            option.manifestId.isNotBlank() && (option.source == SOURCE_WEBAPI_HCONTENT_FILE || option.source == SOURCE_CM_HCONTENT_FILE)
         } ?: options.firstOrNull { option ->
             option.manifestId.isNotBlank()
         } ?: return options
@@ -408,14 +454,14 @@ class SteamWorkshopDownloader(private val context: Context) {
         )
     }
 
-    private fun selectBranchOption(options: List<BranchOption>, branch: String): BranchOption? {
+    internal fun selectBranchOption(options: List<BranchOption>, branch: String): BranchOption? {
         val normalizedBranch = normalizeWorkshopBranch(branch).ifBlank { "public" }
         options.firstOrNull { normalizeWorkshopBranch(it.branch) == normalizedBranch }?.let { return it }
         val direct = options.firstOrNull { it.source == SOURCE_DIRECT_FILE_URL } ?: return null
         return direct.copy(
             branch = normalizedBranch,
             fallbackReason = "direct_file_url_ignores_branch=$normalizedBranch",
-        )
+        ).also { it.boundDetails = direct.boundDetails }
     }
 
     private fun selectedPayloadBranches(context: Context): List<String> {
@@ -448,7 +494,7 @@ class SteamWorkshopDownloader(private val context: Context) {
         SOURCE_CHANGE_HISTORY_SNAPSHOT -> 1
         SOURCE_CM_MANIFEST_ID -> 2
         SOURCE_BRANCH_DEFAULT_MANIFEST -> 3
-        SOURCE_WEBAPI_HCONTENT_FILE -> 4
+        SOURCE_CM_HCONTENT_FILE, SOURCE_WEBAPI_HCONTENT_FILE -> 4
         SOURCE_DIRECT_FILE_URL -> 5
         else -> 9
     }
@@ -532,22 +578,20 @@ class SteamWorkshopDownloader(private val context: Context) {
         }
     }
 
-    private fun detailsKey(item: SteamWorkshopCatalog.Item): String =
-        "${resolveAppId(item)}:${item.publishedFileId}"
-
-    private fun rememberDetails(item: SteamWorkshopCatalog.Item, details: PublishedFileWebApiDetails) {
-        if (detailsCache.size >= MAX_CACHED_DETAILS) {
-            detailsCache.keys.firstOrNull()?.let(detailsCache::remove)
+    internal fun takeDetails(
+        item: SteamWorkshopCatalog.Item,
+        option: BranchOption,
+        account: SteamAccountSession?,
+    ): PublishedFileWebApiDetails {
+        val snapshot = option.boundDetails ?: throw IOException("Missing Steam Workshop branch details")
+        if (snapshot.appId != resolveAppId(item) || snapshot.publishedFileId.toString() != item.publishedFileId) {
+            throw IOException("Steam Workshop branch belongs to a different item")
         }
-        detailsCache[detailsKey(item)] = CachedDetails(
-            details = details,
-            expiresAtMs = System.currentTimeMillis() + DETAILS_CACHE_TTL_MS,
-        )
-    }
-
-    private fun takeCachedDetails(item: SteamWorkshopCatalog.Item): PublishedFileWebApiDetails? {
-        val cached = detailsCache.remove(detailsKey(item)) ?: return null
-        return cached.details.takeIf { cached.expiresAtMs > System.currentTimeMillis() }
+        if (snapshot.details.fromAuthenticatedCm) {
+            val login = snapshot.login ?: throw IOException("Missing Steam Workshop branch login")
+            login.requireWorkshopLogin(account)
+        }
+        return snapshot.details
     }
 
     private fun authSteamIdOrZero(context: Context): Long =
@@ -575,8 +619,6 @@ class SteamWorkshopDownloader(private val context: Context) {
         private const val WORKSHOP_WRITE_TIMEOUT_SECONDS = 75L
         private const val WORKSHOP_CALL_TIMEOUT_SECONDS = 120L
         private const val DOWNLOAD_FINGERPRINT_LENGTH = 24
-        private const val MAX_CACHED_DETAILS = 128
-        private const val DETAILS_CACHE_TTL_MS = 30_000L
 
         private const val SOURCE_AUTHOR_SNAPSHOT = "cm_get_item_info_author_snapshot"
         private const val SOURCE_CHANGE_HISTORY_SNAPSHOT = "cm_get_change_history_snapshot"

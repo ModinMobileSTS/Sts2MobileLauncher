@@ -56,13 +56,13 @@ class WorkshopDownloadEngine(
         try {
             logFile.writeText("")
             send(DownloadEvent.StateChanged(DownloadState.Resolving))
-            val branch = if (!request.useSupplyStation) request.branch else when (request.branch) {
+            val branch = when (request.branch) {
                 "public", "public-beta", SpireSupplyStationClient.LEGACY_DEFAULT_BRANCH -> request.branch
                 else -> "custom"
             }
             emitLog("Resolving workshop metadata for app=${request.appId} publishedFileId=${request.publishedFileId} branch=$branch")
 
-            stage = "Descriptor"
+            stage = if (request.useSupplyStation) "Descriptor" else "Metadata"
             val stationDownload = if (request.useSupplyStation) supplyStationClient.resolve(request) else null
             val resolved = stationDownload?.item
                 ?: resolver.resolve(
@@ -73,7 +73,7 @@ class WorkshopDownloadEngine(
                     knownDetails,
                 )
             stage = "Local files"
-            prepareOutputForResolvedItem(request, resolved)
+            prepareOutputForResolvedItem(request, resolved, stationDownload?.directContentIdentity)
             send(DownloadEvent.Resolved(resolved.resolution))
             metadataFile.writeText(resolved.metadataJson)
             emitLog("Metadata saved to ${metadataFile.name}")
@@ -83,20 +83,22 @@ class WorkshopDownloadEngine(
                     stage = "Direct file"
                     send(DownloadEvent.StateChanged(DownloadState.Downloading))
                     emitLog("Using file_url direct download path source=${resolved.resolution.source}")
-                    directDownloader.download(request, resolved, ::emitEvent, ::emitLog)
+                    if (stationDownload != null) {
+                        stationDownload.downloadDirect(directDownloader, ::emitEvent, ::emitLog)
+                    } else {
+                        directDownloader.download(request, resolved, ::emitEvent, ::emitLog)
+                    }
                 }
 
                 is ResolvedWorkshopItem.UgcManifestItem -> {
                     send(DownloadEvent.StateChanged(DownloadState.Connecting))
                     val identity = "Using UGC manifest path manifest=${resolved.manifestId} depot=${resolved.depotId} " +
                         "branch=$branch source=${resolved.resolution.source}"
+                    stage = "Manifest"
+                    emitLog(identity)
                     if (stationDownload != null) {
-                        stage = "Manifest"
-                        emitLog(identity)
                         stationDownload.downloadUgc(ugcWorkshopDownloader, ::emitEvent, ::emitLog)
                     } else {
-                        emitLog("$identity matched=${resolved.resolution.matchedBranchMin}..${resolved.resolution.matchedBranchMax} " +
-                            "fallback=${resolved.resolution.fallbackReason}")
                         ugcWorkshopDownloader.download(request, resolved, ::emitEvent, ::emitLog)
                     }
                 }
@@ -111,20 +113,14 @@ class WorkshopDownloadEngine(
             send(DownloadEvent.Completed(files))
         } catch (error: CancellationException) {
             throw error
-        } catch (error: Throwable) {
-            val failureMessage = if (request.useSupplyStation) {
-                val detail = error.transferFailureDetail()
-                if (error is StationRequestFailure) detail else "$stage: $detail"
-            } else error.userVisibleDownloadFailureMessage()
-            if (request.useSupplyStation) {
-                try {
-                    emitLog("Download failed: $failureMessage")
-                } catch (_: IOException) {
-                    // A full/unwritable staging directory must not hide the original failure.
-                    send(DownloadEvent.LogAppended("Could not save download log: $failureMessage"))
-                }
-            } else {
-                send(DownloadEvent.LogAppended("Download failed: $failureMessage"))
+        } catch (error: Exception) {
+            val detail = if (request.useSupplyStation) error.transferFailureDetail() else error.userVisibleDownloadFailureMessage()
+            val failureMessage = if (error is StationRequestFailure) detail else "$stage: $detail"
+            try {
+                emitLog("Download failed: $failureMessage")
+            } catch (_: IOException) {
+                // A full staging directory must not hide the original failure.
+                send(DownloadEvent.LogAppended("Could not save download log: $failureMessage"))
             }
             send(DownloadEvent.StateChanged(DownloadState.Failed))
             send(DownloadEvent.Failed(failureMessage))
@@ -170,22 +166,21 @@ private const val DOWNLOAD_IDENTITY_FILE_NAME = ".download_identity"
 internal fun prepareOutputForResolvedItem(
     request: WorkshopDownloadRequest,
     item: ResolvedWorkshopItem,
+    stationDirectIdentity: String? = null,
 ) {
     val outputDir = request.outputDir
     val identityFile = File(outputDir, DOWNLOAD_IDENTITY_FILE_NAME)
-    val identity = resolvedDownloadIdentity(request, item)
+    val identity = resolvedDownloadIdentity(request, item, stationDirectIdentity)
     val previous = if (identityFile.isFile) {
         runCatching { identityFile.readText() }.getOrNull()
     } else {
         null
     }
-    val hasPayload = outputDir.listFiles().orEmpty().any { child ->
-        child.name !in setOf(DOWNLOAD_IDENTITY_FILE_NAME, "download.log", "metadata.json")
-    }
-    if (previous != identity || (previous == null && hasPayload)) {
-        outputDir.listFiles().orEmpty().forEach { child ->
-            if (child.name != "download.log") {
-                child.deleteRecursively()
+    if (previous != identity) {
+        val children = outputDir.listFiles() ?: throw WorkshopDownloadException("Unable to inspect workshop download directory")
+        for (child in children) {
+            if (child.name != "download.log" && !child.deleteRecursively()) {
+                throw WorkshopDownloadException("Unable to clear stale workshop download")
             }
         }
     }
@@ -205,6 +200,7 @@ internal fun prepareOutputForResolvedItem(
 internal fun resolvedDownloadIdentity(
     request: WorkshopDownloadRequest,
     item: ResolvedWorkshopItem,
+    stationDirectIdentity: String? = null,
 ): String {
     val raw = buildString {
         append(request.appId)
@@ -215,10 +211,23 @@ internal fun resolvedDownloadIdentity(
         append('|')
         when (item) {
             is ResolvedWorkshopItem.DirectUrlItem -> {
-                append("direct|")
-                append(item.fileUrl)
-                append('|')
+                // Never reuse files published before range/length validation was enforced.
+                append("direct-v2|")
+                append(if (request.useSupplyStation) "station|" else "steam|")
                 append(item.size ?: -1L)
+                append('|')
+                append(item.fileName.length)
+                append(':')
+                append(item.fileName)
+                append('|')
+                if (stationDirectIdentity != null) {
+                    append(stationDirectIdentity)
+                } else {
+                    // Steam may reuse a URL and length for a different time_updated or content ID.
+                    append(item.metadataJson)
+                    append('|')
+                    append(item.fileUrl)
+                }
             }
             is ResolvedWorkshopItem.UgcManifestItem -> {
                 append("ugc|")

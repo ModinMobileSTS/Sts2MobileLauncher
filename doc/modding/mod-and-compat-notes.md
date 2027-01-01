@@ -152,13 +152,16 @@ MOD 卡片默认折叠，只显示左侧拖拽手柄、名称、版本/作者和
 
 启动器用 `<files>/workshop/library/index.json` 中记录的 `published_file_id` 与当前 launch profile MOD 根下对应 item 目录内真实存在的 MOD manifest 对照；若前置 item 未安装或本地文件已缺失，会弹出前置列表，用户可取消、只下载当前条目，或把缺失前置和当前条目放入队列一键下载。
 
-每个队列项仍先落到 `<files>/workshop/downloads/<published_file_id>-<stable_fingerprint>/`，下载线程在后台运行，列表/详情按钮会立即显示圆形进度环和居中的方形停止按钮，下载页实时显示“下载中”；下载完成后调用 `ExtraSettingsRepository.prepareDownloadedModDirectory()` 把下载目录复制到 MOD 导入 staging，并检查 incoming MOD ID 是否与 item 目录外的已安装 MOD 冲突。提交成功后，启动器会把该 Workshop item 安装到设置中的导入分组（默认 `workshop`）下的 `<branch>/<published_file_id>/` 目录，更新同一 item 时固定沿用已安装记录的分支并直接覆盖同 ID 旧项，不再弹出覆盖确认；同一分支仍整体替换该目录，并在 `<files>/workshop/library/index.json` 按 `published_file_id@workshop_branch` 记录 `published_file_id`、`workshop_branch`、resolved manifest、解析来源、匹配 branch min/max、远端更新时间、导入的 MOD ID、item 安装根目录、大小和内容 SHA-1 摘要；导入成功的原始 `<files>/workshop/downloads/<published_file_id>-<stable_fingerprint>/` 下载目录会立即静默删除，启动器/创意工坊页还会每天最多一次静默清理残留下载 staging；若记录已是当前版本且 item 目录仍能找到本地 MOD，列表/详情下载按钮会变为“详细信息”，点击后打开该 item 目录内 MOD 的本地详情；已下载页条目卡片和条目图标按钮会进入应用内 Workshop 详情，而不是跳转到 Steam App；若只有下载记录但 item 目录已找不到 MOD manifest，则显示本地文件已删除并把按钮改为重新下载。已下载页可删除单条下载记录，删除时可勾选同时删除对应 `published_file_id` item 目录。更新检查通过 Steam published file details 获取远端 `time_updated`，与记录的安装远端更新时间比较，标记 `available` / `current` / `failed`；重新下载更新固定沿用已安装记录分支，直接替换旧项；索引会隐藏并淘汰加分支前的 legacy 记录，避免更新后继续显示旧记录。
+工坊下载在后台运行，点进度环中央的停止按钮可取消。文件先保存到 `<files>/workshop/downloads/<published_file_id>-<stable_fingerprint>/`，下载完成后检查 MOD ID 和已有文件是否冲突。安装位置为导入分组（默认 `workshop`）下的 `<branch>/<published_file_id>/`，同一条目按分支整体替换。普通更新沿用原来源和分支，只有原安装目录内属于此次更新的内容才免于再次确认。安装成功后清理下载目录，保留索引中的来源、分支、清单、时间和文件摘要。
+
+「已下载」可查看本地 MOD 详情、打开工坊条目、重新下载缺失文件，或删除单条记录并选择是否同时删除对应的本地文件。无需先删除记录即可[切换下载源](#41-可选的尖塔补给站下载)。
 已下载页同样使用 RecyclerView adapter，只为可见行创建活动下载卡片和已安装卡片，不再把全部记录一次性挂到 LinearLayout；索引刷新在后台解析当前 launch profile 的 MOD 作用域，并区分已安装、记录缺失、目录属于其他作用域和目录存在但 manifest 不完整。旧索引没有作用域字段时按安装根路径迁移到 `global` 或 `profile:<id>`，已有现代作用域记录会淘汰对应未作用域旧记录。更新提交先把旧 item 目录原子移到同级备份，再发布 staging 目录；提交失败恢复备份，进程重启时会清理/恢复遗留事务目录，避免更新后索引与本地文件脱节。
 
 - 页面忙于前置检查等操作时，新下载点击明确提示稍后重试，不先生成没有 worker 的转圈任务；已经开始的下载仍可通过原停止按钮取消。
 - 一键下载前置只合并队列，不清空已有等待项；保留已有请求的相对顺序、分支/manifest 与更新身份，新前置放在对应待下载条目前。相同 item 的另一显式分支等待当前安装结束，不因 item ID 相同而丢弃。
 - author snapshot、saved history 与 WebAPI 的 manifest ID 全程按无符号 64 位保存，包括最高位为 1 的值；零值、null 或缺字段不产生 manifest 候选，候选优先级不变。
-- 更新只比较新远端更新时间与安装时记录的远端水位，不与手机本地安装时间取最大值；手机快钟或下载期间发布的更新不会因此被遮盖。未知远端水位不宣称有更新，本地安装时间仍用于展示排序。
+- 更新只比较 Steam 记录的远端时间，不用手机时钟判断。若前置或旧记录没有安装版本时间，只有确认远端清单与安装清单相同才补记时间；其余显示「版本未知」，不计入已最新或可更新。可以重新下载来建立新的安装记录。
+- 普通 Steam 下载或更新检查遇到公开详情接口网络故障时，可用已登录账号通过 Steam CM 查询同一游戏的条目。不会自动登录、绕过访问拒绝或改变所选下载源。尖塔补给站的下载不使用此账号查询。
 
 创意工坊下载参考 `Apricityx/WorkshopAndroidDownloader`。公开 `file_url` 走直链，UGC 内容按所选分支和 manifest 从 SteamPipe CDN 分块下载。未登录可尝试匿名会话及公开 CDN，受限内容仍需权限。UGC 默认在非计费网络用 6 路并发、计费网络用 2 路，手动设置的 1–8 路优先。后台传输仍使用低优先级，成功下载的文件按普通 MOD 导入。
 
@@ -170,11 +173,13 @@ MOD 卡片默认折叠，只显示左侧拖拽手柄、名称、版本/作者和
 
 如能浏览却无法查更新或下载，可在「工坊 → 设置」只关闭「创意工坊兼容访问」，保持下载源不变再试。排查时可查看 `STS2WorkshopDirect` 中的阶段、线路、结果、耗时和是否尝试备用线路。预热不登录账号；Steam Cloud、登录、文件下载与授权不走工坊兼容线路。
 
-工坊任务目录按 app/item/分支/来源/manifest 的稳定指纹命名，不再每次使用随机 UUID。`.chunks`、直链 `.part` 和已组装文件会在同一内容身份下复用；manifest、直链 URL 或 depot 身份变化时会清理旧内容后重新开始。失败或进程中断的任务最多保留 7 天供重试，成功导入仍立即删除 staging。
+工坊任务目录按游戏、条目、分支、来源和清单区分。同一内容可以复用分块、直链断点和已组装文件。直链续传会核对服务端返回的范围和总长度，断点失效时可从头重下；已知文件大小不符时不会导入。失败或中断的任务最多保留 7 天供重试，导入成功后立即清理。
 
 ### 4.1 可选的尖塔补给站下载
 
-“创意工坊 → 设置”新增 **使用尖塔补给站下载**，说明为“使用apricityx的尖塔补给站实现不登录匿名下载”，默认关闭。开关左侧的“关于”图标可查看服务说明、鸣谢、版权声明，并跳转 [尖塔补给站](https://workshop.apricityx.top)、[关于页面](https://workshop.apricityx.top/about)、[版权声明](https://workshop.apricityx.top/legal/copyright) 和 [用户协议](https://workshop.apricityx.top/legal/terms)。
+“创意工坊 → 设置”中的 **使用尖塔补给站下载** 默认关闭，开启后新下载使用该站点。开关左侧的“关于”图标可查看服务说明、鸣谢、版权声明，并跳转 [尖塔补给站](https://workshop.apricityx.top)、[关于页面](https://workshop.apricityx.top/about)、[版权声明](https://workshop.apricityx.top/legal/copyright) 和 [用户协议](https://workshop.apricityx.top/legal/terms)。
+
+**换源不需要卸载。** 在条目详情页点「选择下载源重新下载」，或在「已下载」点该条目的状态，再选择下载源。即使没有更新也可以操作。选择 Steam 不要求先关闭补给站；要选补给站需先在设置中开启。换源只影响该条目，安装成功后才改记录；遇到同 ID 冲突仍须确认。旧版补给站记录没有真实分支时，改用 Steam 会询问分支。
 
 - 开启后，`SpireSupplyStationClient` 直接从站点获取下载描述和短期 CDN 授权，不读取 Steam 登录令牌，也不通过 Steam CM 解析下载分支。UGC 文件仍经现有 Kotlin manifest/chunk 解密、解压、校验和 staging 导入流程；不安装或执行站点的浏览器脚本。关闭时使用原 Steam 下载路径，下载失败不会自动切源。
 - **下载分支**设置两种下载源共用。自动模式仍优先使用本体记录的 Steam 分支，其次使用当前兼容包的分支；无法推断或设为“每次询问”时，补给站对 `/api/workshop/versions` 返回 `enabled=true` 的条目只列出 `MATCH` 候选，对未启用多分支快照（`enabled=false`）的单版本条目则回退提供 `public` 与 `public-beta` 两个默认分支选项并标注回退原因。固定分支（含自定义）和用户选中的分支用 `gameBranch` 请求下载描述；站点无法匹配时会报错或提示没有候选，不会退回未验证默认内容。选择候选后也会核对返回的 manifest。分支匹配不代表 MOD 可在 Android 上正常运行。
@@ -183,13 +188,14 @@ MOD 卡片默认折叠，只显示左侧拖拽手柄、名称、版本/作者和
 - Steam 下载的 401/403、`NoLicense`、`AccessDenied` 等授权错误会提示可在设置中开启该功能；普通网络或本地文件权限错误不添加该引导。站点自身授权失败不误报为用户需要登录 Steam。
 - CDN token、depot key、request code 与签名 URL 不写入安装 metadata 或下载日志；授权刷新时校验内容身份，不能在同一任务混用不同 manifest。站点及 CDN 的 TLS 校验保持开启。服务不保证所有条目可匿名下载；使用和分发仍需遵守 Steam、站点及 MOD 作者许可。
 - 站点下载描述或 CDN token 回应可能把 CDN origin 标为 `http://`；启动器仅把它当作同主机端点标识，校验主机/端口/路径后仍经 HTTPS 443 请求 manifest/chunk，站点专用 CDN transport 不跟随 HTTPS→HTTP 降级重定向。HTTPS 证书无效或主机不支持 TLS 时会尝试其他合法端点，不改用明文；普通 Steam 源的重定向策略不变。
-- 补给站的版本和授权请求使用独立超时。下载中授权更新时，继续使用站点为同一版本新提供的节点；若内容已变，重新选择分支并开始下载，不混用两个版本的文件。
+- 补给站的版本和授权请求使用独立超时。下载中授权更新时，继续使用站点为同一版本新提供的节点或直链；若内容已变，重新选择分支并开始下载，不混用两个版本的文件。
 
 **如何判断失败发生在哪一步：**
 
 - 已下载页显示“Steam 检查失败”：点状态查看详情。即使启用了补给站，更新检查也由 Steam 提供；这个状态不代表补给站已经尝试下载。
 - “尖塔补给站下载失败”：反馈工坊编号、所选分支和提示中的阶段（版本列表、下载描述、授权、清单、分块或直链）以及 HTTP 状态或错误类型。无需提供账号、密钥或授权链接。
 - “下载已完成，本地 MOD 导入失败”：按下方提示检查本地文件和当前 MOD 目录。不需要重新登录 Steam。
+- 开启日志时，失败后可立即在“查看日志”中打包最新日志。`sts2.log` 的 `STS2Workshop` 记录前置、分支、下载和导入阶段及错误类别；下载任务目录仍在时也可查看 `download.log`。分享前请检查并移除个人信息，不要公开账号、验证码或授权链接。
 
 回归入口：`tools/android/gradle-with-s2-env.sh :steam-content:test :testMonoReleaseUnitTest --tests 'com.godot.game.SteamWorkshop*'`，覆盖站点分支候选、描述与所选分支/manifest 不一致时拒绝下载、旧站点记录、CDN 授权刷新和下载队列中的分支/来源隔离。
 

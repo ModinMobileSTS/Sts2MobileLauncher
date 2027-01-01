@@ -31,6 +31,7 @@ import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.LooperMode;
+import org.robolectric.shadows.ShadowLog;
 
 import java.io.File;
 import java.io.IOException;
@@ -68,6 +69,7 @@ public class SteamWorkshopTransferServiceTest {
 	private static volatile CountDownLatch allowProgress;
 	private static volatile CountDownLatch allowDownload;
 	private static volatile boolean missingDownload;
+	private static volatile boolean failBranchLookup;
 	private Application app;
 	private WorkshopTransfers work;
 	private SteamWorkshopLibrary library;
@@ -99,7 +101,8 @@ public class SteamWorkshopTransferServiceTest {
 			return Collections.singletonList(option("public", station ? SpireSupplyStationClient.SOURCE : "steam"));
 		}
 
-		@Implementation protected SteamWorkshopDownloader.BranchOption loadBranchOption(SteamWorkshopCatalog.Item item, String branch) {
+		@Implementation protected SteamWorkshopDownloader.BranchOption loadBranchOption(SteamWorkshopCatalog.Item item, String branch) throws IOException {
+			if (failBranchLookup) throw new java.net.SocketTimeoutException("https://example.invalid/?token=private-branch");
 			return option(branch, "steam");
 		}
 
@@ -131,6 +134,7 @@ public class SteamWorkshopTransferServiceTest {
 		allowProgress = new CountDownLatch(0);
 		allowDownload = new CountDownLatch(1);
 		missingDownload = false;
+		failBranchLookup = false;
 		app = RuntimeEnvironment.getApplication();
 		shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS);
 		SteamWorkshopPreferences.setDownloadBranchMode(app, SteamWorkshopPreferences.BRANCH_MODE_PUBLIC);
@@ -261,8 +265,74 @@ public class SteamWorkshopTransferServiceTest {
 		View message = dialog().getWindow().getDecorView();
 		assertNotNull(find(message, app.getString(R.string.workshop_import_failed)));
 		assertNotNull(find(message, app.getString(R.string.workshop_download_missing_directory)));
+		assertTrue(ShadowLog.getLogsForTag("STS2Workshop").stream()
+			.anyMatch(line -> line.msg.contains("stage=import source=station item=" + ID)));
 		assertNull(find(message, app.getString(R.string.workshop_download_login_hint)));
 		assertTrue(library.listEntries().isEmpty());
+	}
+
+	@Test public void fixedBranchFailureIsDiagnosedBeforeStagingWithoutExposingRequestText() throws Exception {
+		failBranchLookup = true;
+		enqueue(new PendingDownload(item(ID), new SteamWorkshopDownloader.BranchOption(
+			"public", "", "", "", "", "", "", 0L, "", 0L), false));
+		startService();
+		await(() -> dialog() != null && !work.hasService());
+		assertEquals(0, starts.get());
+		List<ShadowLog.LogItem> lines = ShadowLog.getLogsForTag("STS2Workshop");
+		assertTrue(lines.stream().anyMatch(line -> line.msg.contains("stage=branch source=steam item=" + ID) && line.msg.contains("timeout")));
+		assertFalse(lines.stream().anyMatch(line -> line.msg.contains("private-branch") || line.throwable != null));
+		assertNull(find(dialog().getWindow().getDecorView(), "private-branch"));
+	}
+
+	@Test @Config(qualifiers = "en-rUS-w360dp-h800dp-mdpi") @GraphicsMode(GraphicsMode.Mode.NATIVE)
+	public void disabledStationUpdateWithNoRealBranchAsksForSteamBranchInsteadOfUsingSentinel() throws Exception {
+		String legacy = SpireSupplyStationClient.LEGACY_DEFAULT_BRANCH;
+		File target = repository.getWorkshopItemInstallDir("workshop", ID, legacy);
+		writeMod(target, ID, "1");
+		library.recordInstall(item(ID), target, repository.listInstalledModManifestsUnder(target),
+			new SteamWorkshopLibrary.InstallContext(legacy, "manual", "", "", "", "17", SpireSupplyStationClient.SOURCE, "", "", ""));
+		library.updateCheckResults(Map.of(ID, new SteamWorkshopCatalog.Item(2868840, ID, "Demo", "", "", "", 0L, 0L, 0, 0, 5L)));
+		destroyHost();
+		open(new Intent().putExtra(SteamWorkshopActivity.EXTRA_SHOW_DOWNLOADS, true));
+		View list = (View) field("downloadsList");
+		String update = app.getString(R.string.workshop_redownload);
+		await(() -> find(list, update) != null);
+		find(list, update).performClick();
+		AlertDialog source = (AlertDialog) field("localActionDialog");
+		assertEquals("Steam", source.getButton(DialogInterface.BUTTON_POSITIVE).getText().toString());
+		source.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+		await(() -> field("localActionDialog") != source && field("localActionDialog") != null && !(boolean) field("busy"));
+		AlertDialog chooser = (AlertDialog) field("localActionDialog");
+		assertNotNull(find(chooser.getWindow().getDecorView(), app.getString(R.string.workshop_branch_dialog_title)));
+		assertFalse(work.hasService());
+		chooser.getButton(DialogInterface.BUTTON_NEGATIVE).performClick();
+		await(() -> work.tasks.isEmpty() && work.queue.isEmpty());
+		assertEquals(legacy, library.listEntries().get(0).workshopBranch);
+		assertEquals(0, starts.get());
+	}
+
+	@Test public void switchingSourceDoesNotApproveConflictsOrReplaceTheIndexBeforeCommit() throws Exception {
+		File target = repository.getWorkshopItemInstallDir("workshop", ID, "public-beta");
+		writeMod(target, ID, "1");
+		SteamWorkshopLibrary.Entry original = library.recordInstall(item(ID), target, repository.listInstalledModManifestsUnder(target),
+			new SteamWorkshopLibrary.InstallContext("public-beta", "manual", "", "", "", "17", SpireSupplyStationClient.SOURCE, "", "", ""));
+		enqueue(new PendingDownload(item(ID), option("public-beta", "steam"), false, original));
+		startService();
+		allowDownload.countDown();
+		await(() -> dialog() != null && !work.hasService());
+		assertNotNull(work.tasks.get(ID).pendingImport.conflicts);
+		assertEquals(SpireSupplyStationClient.SOURCE, library.listEntries().get(0).resolutionSource);
+		assertEquals("1", repository.listInstalledModManifestsUnder(target).get(0).version);
+		dialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+		await(work::hasService);
+		startService();
+		await(() -> !work.hasService() && work.tasks.isEmpty());
+		assertEquals(1, starts.get());
+		assertEquals(1, library.listEntries().size());
+		SteamWorkshopLibrary.Entry updated = library.listEntries().get(0);
+		assertEquals("steam", updated.resolutionSource);
+		assertEquals("public-beta", updated.workshopBranch);
+		assertEquals("2", repository.listInstalledModManifestsUnder(target).get(0).version);
 	}
 
 	@Test public void missingRecordNeverApprovesAConflictAndChangedApprovalIsShownAgain() throws Exception {

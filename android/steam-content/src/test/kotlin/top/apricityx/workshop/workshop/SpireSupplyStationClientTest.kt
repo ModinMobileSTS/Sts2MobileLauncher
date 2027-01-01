@@ -504,6 +504,147 @@ class SpireSupplyStationClientTest {
     }
 
     @Test
+    fun directRenewalPinsTheStationVersionAndResumesAcrossSignatureAndHostRotation() = runBlocking {
+        for (denied in listOf(401, 403)) withOutput { output ->
+            val requests = mutableListOf<Request>()
+            var signature = "signature-first"
+            val client = client { http ->
+                requests += http
+                when (http.url.host) {
+                    "workshop.apricityx.top" -> {
+                        val refresh = http.url.queryParameter("refresh") == "true"
+                        val url = if (refresh) "https://new.example/object?sig=signature-fresh"
+                            else "https://old.example/object?sig=$signature"
+                        response(http, directDescriptor(url))
+                    }
+                    "old.example" -> response(http, "untrusted-response", denied)
+                    "new.example" -> response(http, "cde", 206).newBuilder().header("Content-Range", "bytes 2-4/5").build()
+                    else -> error("Unexpected host")
+                }
+            }
+            val request = request(output)
+            val first = SpireSupplyStationClient(client).resolve(request)
+            prepareOutputForResolvedItem(request, first.item, first.directContentIdentity)
+            File(output, "file.zip.part").writeText("ab")
+            signature = "signature-stale"
+            requests.clear()
+
+            val events = engine(client).download(request).toList()
+            assertTrue(events.last() is DownloadEvent.Completed, events.toString())
+            assertEquals("abcde", File(output, "file.zip").readText())
+            assertEquals(listOf("workshop.apricityx.top", "old.example", "workshop.apricityx.top", "new.example"),
+                requests.map { it.url.host })
+            val descriptors = requests.filter { it.url.host == "workshop.apricityx.top" }
+            assertTrue(descriptors.all { it.url.encodedPath.endsWith("/descriptor") && it.url.queryParameter("gameBranch") == "public-beta" })
+            assertEquals(listOf(null, "direct:42"), descriptors.map { it.url.queryParameter("versionId") })
+            val direct = requests.filter { it.url.host != "workshop.apricityx.top" }
+            assertTrue(direct.all { it.header("Range") == "bytes=2-" && it.tag(SteamContentRequest::class.java) != null })
+            assertTrue(requests.all { it.header("Authorization") == null && it.header("Cookie") == null })
+            assertEquals(listOf("signature-stale", "signature-fresh"), direct.map { it.url.queryParameter("sig") })
+            assertNoDirectSecrets(output, events)
+        }
+    }
+
+    @Test
+    fun renewedDirectDescriptorCannotChangeThePinnedItemBranchModeOrFile() = runBlocking {
+        val replacement = directDescriptor("https://new.example/file?sig=signature-fresh")
+        val invalid = listOf(
+            replacement.replace("2868840", "1"),
+            replacement.replace("\"7\"", "\"8\""),
+            replacement.replace("public-beta", "public"),
+            replacement.replace("DIRECT", "UGC"),
+            replacement.replace("direct:42", "direct:43"),
+            replacement.replace("fixture-v1", "fixture-v2"),
+            replacement.replace("file.zip", "changed.zip"),
+            replacement.replace("\"fileSizeBytes\":5", "\"fileSizeBytes\":6"),
+            replacement.replace("2100-", "2000-"),
+            replacement.replace("https://new", "http://new"),
+        )
+        for (descriptor in invalid) withOutput { output ->
+            val hosts = mutableListOf<String>()
+            val client = client { http ->
+                hosts += http.url.host
+                when {
+                    http.url.host == "old.example" -> response(http, "untrusted-response", 403)
+                    http.url.queryParameter("refresh") == "true" -> response(http, descriptor)
+                    else -> response(http, directDescriptor())
+                }
+            }
+            val events = engine(client).download(request(output)).toList()
+            assertTrue(events.last() is DownloadEvent.Failed)
+            assertEquals(listOf("workshop.apricityx.top", "old.example", "workshop.apricityx.top"), hosts)
+            assertTrue(events.none { it is DownloadEvent.FileCompleted })
+            assertNoDirectSecrets(output, events)
+        }
+    }
+
+    @Test
+    fun directDenialsRefreshOnlyOnceAndNeverReplayTheSameRejectedUrl() = runBlocking {
+        for (rotate in listOf(true, false)) withOutput { output ->
+            val signatures = mutableListOf<String?>()
+            var descriptors = 0
+            val client = client { http ->
+                if (http.url.encodedPath.endsWith("/descriptor")) {
+                    descriptors++
+                    val sig = if (rotate) "signature-$descriptors" else "signature-same#$descriptors"
+                    response(http, directDescriptor("https://cdn.example/file?sig=$sig"))
+                } else {
+                    signatures += http.url.queryParameter("sig")
+                    response(http, "untrusted-response", 401)
+                }
+            }
+            val events = engine(client).download(request(output)).toList()
+            assertTrue(events.last() is DownloadEvent.Failed)
+            assertEquals(2, descriptors)
+            val expected: List<String?> = if (rotate) listOf("signature-1", "signature-2") else listOf("signature-same")
+            assertEquals(expected, signatures)
+            assertFalse(File(output, "file.zip").exists())
+            assertNoDirectSecrets(output, events)
+        }
+    }
+
+    @Test
+    fun unversionedDirectContentDoesNotAppendBytesFromAnOlderGrant() = runBlocking {
+        withOutput { output ->
+            val ranges = mutableListOf<String?>()
+            val client = client { http ->
+                when {
+                    http.url.encodedPath.endsWith("/descriptor") -> {
+                        val host = if (http.url.queryParameter("refresh") == null) "old.example" else "new.example"
+                        response(http, directDescriptor("https://$host/file").replace("fixture-v1", "").replace("\"direct:42\"", "null"))
+                    }
+                    else -> {
+                        ranges += http.header("Range")
+                        if (http.url.host == "old.example") response(http, "denied", 403)
+                        else response(http, "abcde")
+                    }
+                }
+            }
+            val request = request(output)
+            val initial = SpireSupplyStationClient(client).resolve(request)
+            prepareOutputForResolvedItem(request, initial.item, initial.directContentIdentity)
+            File(output, "file.zip.part").writeText("xx")
+            val events = engine(client).download(request).toList()
+            assertTrue(events.last() is DownloadEvent.Completed)
+            assertEquals(listOf<String?>(null, null), ranges)
+            assertEquals("abcde", File(output, "file.zip").readText())
+        }
+    }
+
+    private fun directDescriptor(url: String = "https://old.example/file?sig=signature-old") = """{
+        "mode":"DIRECT","appId":2868840,"publishedFileId":"7","title":"fixture",
+        "fileName":"file.zip","fileSizeBytes":5,"contentVersion":"fixture-v1","versionId":"direct:42",
+        "gameBranch":"public-beta","directUrl":"$url","expiresAt":"2100-01-01T00:00:00Z"
+    }"""
+
+    private fun assertNoDirectSecrets(output: File, events: List<DownloadEvent>) {
+        val diagnostics = events.joinToString() + output.listFiles().orEmpty().joinToString { it.readText() }
+        for (secret in listOf("signature-", "untrusted-response", "https://", "direct:42")) {
+            assertFalse(diagnostics.contains(secret), "Leaked DIRECT authorization")
+        }
+    }
+
+    @Test
     fun keepsSteamPathWhenSupplyStationIsDisabled() = runBlocking {
         val content = "original Steam download"
         val client = client { request ->

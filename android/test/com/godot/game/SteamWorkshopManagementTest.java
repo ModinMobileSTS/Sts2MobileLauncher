@@ -398,6 +398,75 @@ public class SteamWorkshopManagementTest {
 		assertNotNull(find(detail, activity.getString(R.string.workshop_updated_label)));
 	}
 
+	@Test public void installedStationModCanChooseSteamWithoutAnUpdateOrChangingTheGlobalSource() throws Exception {
+		Entry station = Entry.fromJson(record("90044", "public-beta", 40).toJson()
+			.put("resolution_source", "spire_supply_station").put("update_status", "current"));
+		installAtlas(station, "1.0");
+		seed(station);
+		SteamWorkshopPreferences.setSupplyStationEnabled(activity, false);
+		SteamWorkshopPreferences.setDownloadBranchMode(activity, SteamWorkshopPreferences.BRANCH_MODE_PUBLIC);
+		activity.setIntent(new Intent().putExtra(SteamWorkshopActivity.EXTRA_SHOW_DOWNLOADS, true));
+		host.setup();
+		RecyclerView list = field("downloadsList");
+		await(() -> find(list, activity.getString(R.string.workshop_version_unknown)) != null);
+		((ViewGroup) list.findViewHolderForAdapterPosition(1).itemView).getChildAt(0).performClick();
+		View detail = field("detailContainer");
+		String choose = activity.getString(R.string.workshop_redownload_from);
+		await(() -> find(detail, choose) != null && find(detail, choose).getWidth() > 0);
+		View control = find(detail, choose);
+		android.graphics.Rect bounds = new android.graphics.Rect();
+		assertTrue(control.getGlobalVisibleRect(bounds));
+		assertEquals(control.getWidth(), bounds.width());
+		control.performClick();
+		AlertDialog confirm = (AlertDialog) ShadowDialog.getLatestDialog();
+		assertTrue(((TextView) confirm.findViewById(android.R.id.message)).getText().toString().contains("public-beta"));
+		assertFalse(confirm.getButton(AlertDialog.BUTTON_NEUTRAL).isShown());
+		confirm.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+		shadowOf(Looper.getMainLooper()).idle();
+		List<SteamWorkshopActivity.PendingDownload> queue = field("pendingDownloadQueue");
+		assertTrue(queue.isEmpty());
+		control.performClick();
+		confirm = (AlertDialog) ShadowDialog.getLatestDialog();
+		confirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+		await(() -> queue.size() == 1);
+		SteamWorkshopActivity.PendingDownload request = queue.get(0);
+		assertFalse(SteamWorkshopActivity.usesSupplyStation(request.selectedOption));
+		assertEquals("public-beta", request.selectedOption.getBranch());
+		assertFalse(request.updateExisting);
+		assertTrue(station.sameInstallation(request.installation));
+		assertEquals("spire_supply_station", library.listEntries().get(0).resolutionSource);
+		assertFalse(SteamWorkshopPreferences.isSupplyStationEnabled(activity));
+	}
+
+	@Test public void steamUpdateKeepsItsSourceButRecordDialogCanSelectStationExplicitly() throws Exception {
+		Entry installed = Entry.fromJson(record("90044", "public-beta", 40).toJson().put("resolution_source", "cm_get_item_info_manifest_id")
+			.put("update_status", "available").put("installed_remote_updated_at_ms", 10_000L).put("remote_updated_at_ms", 20_000L));
+		installAtlas(installed, "1.0");
+		seed(installed);
+		SteamWorkshopPreferences.setSupplyStationEnabled(activity, true);
+		activity.setIntent(new Intent().putExtra(SteamWorkshopActivity.EXTRA_SHOW_DOWNLOADS, true));
+		host.setup();
+		RecyclerView list = field("downloadsList");
+		String update = activity.getString(R.string.workshop_redownload);
+		await(() -> find(list, update) != null);
+		find(list, update).performClick();
+		List<SteamWorkshopActivity.PendingDownload> queue = field("pendingDownloadQueue");
+		await(() -> queue.size() == 1);
+		assertFalse(SteamWorkshopActivity.usesSupplyStation(queue.get(0).selectedOption));
+		assertTrue(queue.get(0).updateExisting);
+		find(list, activity.getString(R.string.workshop_updates)).performClick();
+		AlertDialog info = (AlertDialog) ShadowDialog.getLatestDialog();
+		info.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+		shadowOf(Looper.getMainLooper()).idle();
+		AlertDialog choice = (AlertDialog) ShadowDialog.getLatestDialog();
+		assertEquals(activity.getString(R.string.workshop_supply_station_source), choice.getButton(AlertDialog.BUTTON_NEUTRAL).getText());
+		choice.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+		await(() -> queue.size() == 2);
+		assertTrue(SteamWorkshopActivity.usesSupplyStation(queue.get(1).selectedOption));
+		assertFalse(queue.get(1).updateExisting);
+		assertEquals("public-beta", queue.get(1).selectedOption.getBranch());
+	}
+
 	@Test public void downloadDetailsShowAndDeleteOnlyTheBranchOpened() throws Exception {
 		Entry stable = record("90044", "public", 50);
 		Entry beta = record("90044", "public-beta", 40);
