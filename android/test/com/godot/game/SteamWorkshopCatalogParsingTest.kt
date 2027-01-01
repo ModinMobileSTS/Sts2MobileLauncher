@@ -1,6 +1,8 @@
 package com.godot.game
 
 import android.app.Application
+import java.io.IOException
+import java.io.InterruptedIOException
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -18,6 +20,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import top.apricityx.workshop.steam.protocol.SteamPublishedFileDetails
+import top.apricityx.workshop.steam.protocol.SteamPublishedFileItem
 import top.apricityx.workshop.steam.protocol.WorkshopChildren
 
 @RunWith(RobolectricTestRunner::class)
@@ -335,6 +339,70 @@ class SteamWorkshopCatalogParsingTest {
         assertTrue(items.values.drop(2).all { it.modVersion.isEmpty() })
     }
 
+    @Test fun updateFallbackUsesOnlyFailedSteamBatchesAndNeverOpensStationAccounts() {
+        val batches = mutableListOf<List<ULong>>()
+        val catalog = catalog(SteamWorkshopPreferences.Language.TCHINESE, updates = { ids, language ->
+            batches.add(ids)
+            assertEquals(7, language)
+            ids.associateWith { id ->
+                val item = SteamPublishedFileItem(id, 2868840u, "CM $id", "", "", AUTHOR, 120, 0, 0, 100, 1011L, 2099L,
+                    keyValueTags = mapOf("version" to "1.5"))
+                SteamPublishedFileDetails(item, 0, "", if (id == 103uL) "https://fixture.invalid/direct" else "", ULong.MAX_VALUE - 1uL)
+            }
+        }) { request ->
+            val ids = request.detailsIds("tchinese")
+            if (ids.first() > 100) throw IOException("public API unavailable")
+            details(ids) { id -> if (id == 2) put("result", 15) }
+        }
+        val ids = (1..103).map { it.toString() }
+        val result = catalog.loadUpdateDetails(ids, ids - "102")
+        assertEquals(listOf(listOf(101uL, 103uL)), batches)
+        assertEquals(ids - "2" - "102", result.keys.toList())
+        assertEquals("Unlocalized 1", result.getValue("1").title)
+        assertEquals(2099L, result.getValue("101").timeUpdatedEpochSeconds)
+        assertEquals("1.5", result.getValue("101").modVersion)
+        assertEquals("18446744073709551614", result.getValue("101").contentManifestId)
+        assertEquals("", result.getValue("103").contentManifestId)
+        assertThrows(IOException::class.java) { catalog.loadUpdateDetails(listOf("102"), emptySet()) }
+        assertThrows(IOException::class.java) { catalog.loadDetails(listOf("101")) }
+        assertEquals(listOf(listOf(101uL, 103uL)), batches)
+        val mixed = catalog.loadUpdateDetails((101..201).map { it.toString() }, listOf("201"))
+        assertEquals(setOf("201"), mixed.keys)
+        assertEquals(listOf(listOf(101uL, 103uL), listOf(201uL)), batches)
+    }
+
+    @Test fun cancelledUpdateChecksNeverUseSteamAccount() {
+        val catalog = catalog(SteamWorkshopPreferences.Language.ENGLISH, updates = { _, _ -> error("Unexpected CM call") }) {
+            throw InterruptedIOException()
+        }
+        assertThrows(InterruptedIOException::class.java) { catalog.loadUpdateDetails(listOf("1"), listOf("1")) }
+    }
+
+    @Test fun manifestBaselineRequiresAnExplicitMatchingConsumerAndNoDirectUrl() {
+        val catalog = catalog(SteamWorkshopPreferences.Language.ENGLISH) { request ->
+            details(request.detailsIds("english")) { id ->
+                put("hcontent_file", "18446744073709551614")
+                if (id > 2) put("consumer_app_id", 2868840)
+                when (id) {
+                    1 -> put("consumer_appid", 2868840)
+                    2 -> put("appid", 2868840)
+                    3 -> put("file_url", "https://fixture.invalid/direct")
+                    4 -> put("consumer_appid", 7)
+                    5 -> put("hcontent_file", "18446744073709551616")
+                    6 -> put("hcontent_file", "0")
+                    7 -> put("hcontent_file", "+12")
+                    8 -> put("hcontent_file", "-1")
+                    9 -> put("hcontent_file", 17)
+                }
+            }
+        }
+        val ids = (1..9).map(Int::toString)
+        val result = catalog.loadUpdateDetails(ids, ids)
+        assertEquals("18446744073709551614", result.getValue("1").contentManifestId)
+        for (id in 2..8) assertEquals("", result.getValue(id.toString()).contentManifestId)
+        assertEquals("17", result.getValue("9").contentManifestId)
+    }
+
     private fun note(date: String, body: String) = """
         <div class="detailBox workshopAnnouncement noFooter changeLogCtn">
             <div class="changelog headline">$date</div><div class="changelog author">by Author</div>
@@ -384,6 +452,7 @@ class SteamWorkshopCatalogParsingTest {
 
     private fun catalog(language: SteamWorkshopPreferences.Language,
         children: suspend (List<ULong>) -> Map<String, WorkshopChildren> = { emptyMap() },
+        updates: (suspend (List<ULong>, Int) -> Map<ULong, SteamPublishedFileDetails>)? = null,
         reply: (Request) -> String): SteamWorkshopCatalog {
         val context = RuntimeEnvironment.getApplication()
         SteamWorkshopPreferences.setChoice(context, "language", language)
@@ -392,7 +461,7 @@ class SteamWorkshopCatalogParsingTest {
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(reply(request).toResponseBody()).build()
         }.build()
-        return SteamWorkshopCatalog(context, children) { _, _ -> client }
+        return SteamWorkshopCatalog(context, children, updates) { _, _ -> client }
     }
 
     private companion object {

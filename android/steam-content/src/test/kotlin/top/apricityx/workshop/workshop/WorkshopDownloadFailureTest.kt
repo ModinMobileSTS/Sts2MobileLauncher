@@ -20,6 +20,51 @@ class WorkshopDownloadFailureTest {
     private val manifestCode = "164853907192753"
     private val ugc = fixture.descriptor(gameBranch = "public", requestCode = manifestCode)
 
+    @Test fun steamFailureWritesOnlySafeStageAndReasonForMetadataAndDirectTransfers() = runBlocking {
+        for (stage in listOf("Metadata", "Direct file")) {
+            val output = createTempDirectory("workshop-diagnostics-").toFile()
+            try {
+                val client = OkHttpClient.Builder().addInterceptor { chain ->
+                    val request = chain.request()
+                    if (stage == "Metadata" || request.url.host == "cdn.example") {
+                        throw SocketTimeoutException("untrusted-response: ${request.url}")
+                    }
+                    response(request, 200, """{"response":{"publishedfiledetails":[{"result":1,"publishedfileid":"7",
+                        "consumer_app_id":2868840,"filename":"demo.bin","file_url":"https://cdn.example/file?auth=signed-value"}]}}""")
+                }.build()
+                val events = WorkshopDownloadEngine.createDefault(client)
+                    .download(WorkshopDownloadRequest(2868840u, 7uL, output, branch = "user-private-branch")).toList()
+                val message = assertIs<DownloadEvent.Failed>(events.last()).message
+                assertTrue(message.contains(stage) && message.contains("timeout"), message)
+                val log = File(output, "download.log").readText()
+                assertTrue(log.contains(message))
+                val diagnostic = log + events.joinToString() + File(output, "metadata.json").takeIf(File::exists)?.readText().orEmpty()
+                for (secret in listOf("untrusted-response", "signed-value")) assertFalse(diagnostic.contains(secret))
+                assertFalse(log.contains("user-private-branch"))
+            } finally {
+                output.deleteRecursively()
+            }
+        }
+    }
+
+    @Test fun metadataFailuresPreserveOnlyTheTransportCategoryOrStatus() = runBlocking {
+        for ((expected, cause) in listOf(
+            "DNS lookup failed" to java.net.UnknownHostException("secret.host"),
+            "TLS failure" to javax.net.ssl.SSLException("secret certificate details"),
+            "HTTP 503" to null, "HTTP 403" to null,
+        )) {
+            val client = OkHttpClient.Builder().addInterceptor {
+                if (cause != null) throw cause
+                response(it.request(), expected.substringAfter(' ').toInt(), "secret response")
+            }.build()
+            val failure = kotlin.test.assertFailsWith<java.io.IOException> {
+                PublishedFileResolver(client).loadDetails(2868840u, 7uL)
+            }
+            assertTrue(failure.userVisibleDownloadFailureMessage() == expected)
+            assertFalse(failure.toString().contains("secret"))
+        }
+    }
+
     @Test fun descriptorRejectionSurvivesAnEmptyStagingDirectory() {
         failure("Descriptor", "429") { response(it, 429, "untrusted-response") }
     }

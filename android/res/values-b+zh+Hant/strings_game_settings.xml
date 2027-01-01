@@ -86,7 +86,7 @@
     <string name="workshop_direct_access_hint">自動選擇 Steam 直連或第三方相容線路存取公開頁面、圖片和 API。不切換 MOD 下載來源。</string>
     <string name="workshop_direct_access_disabled_notice">已改為直連 Steam，部分網路下頁面或前置檢查可能逾時。</string>
     <string name="workshop_supply_station">使用尖塔補給站下載</string>
-    <string name="workshop_supply_station_hint">使用apricityx的尖塔補給站實現不登入匿名下載</string>
+    <string name="workshop_supply_station_hint">新下載使用 apricityx 的尖塔補給站，無需登入。更新已安裝的 MOD 時沿用原下載來源。</string>
     <string name="workshop_supply_station_source">尖塔補給站</string>
     <string name="workshop_supply_station_about">關於尖塔補給站</string>
     <string name="workshop_supply_station_about_body">尖塔補給站是 apricityx 維護的第三方 Steam 工作坊索引與下載輔助服務。開啟後，啟動器透過站點取得下載描述和臨時授權，再從 Steam CDN 下載公開 MOD，無需向站點提供 Steam 帳號、密碼或登入權杖。此功能預設關閉，關閉後恢復原有 Steam 下載方式。服務可用性取決於站點和 Steam 上游，不能保證所有項目都可匿名下載。</string>
@@ -96,7 +96,7 @@
     <string name="workshop_supply_station_copyright_body">MOD 內容及署名歸各自原作者所有，網站名稱、頁面與程式權利歸其權利人所有。Steam / Valve 與 Mega Crit 的名稱及商標歸各自所有者所有；本啟動器與第三方站點不代表官方授權或關聯。\n\n此功能不提供遊戲本體，不授予遊戲或 MOD 的使用許可，也不保證檔案安全或版本相容性。請遵守 Steam、站點使用者協議及原作者授權，保留署名，不繞過存取限制，不將內容用於未經授權的分發或銷售。完整宣告及權利人聯絡方式請檢視站點連結。</string>
     <string name="workshop_supply_station_visit">存取尖塔補給站</string>
     <string name="workshop_supply_station_terms">使用者協議</string>
-    <string name="workshop_supply_station_failure">尖塔補給站下載失敗（工作坊 #%2$s）\n%1$s\n\n請稍後重試。若要改用 Steam，請關閉「使用尖塔補給站下載」，再從項目詳情頁重新下載。請勿在補給站輸入 Steam 帳號密碼。</string>
+    <string name="workshop_supply_station_failure">尖塔補給站下載失敗（工作坊 #%2$s）\n%1$s\n\n已安裝的 MOD 可在項目詳情頁選擇「選擇來源重新下載 → Steam」。新 MOD 請關閉「使用尖塔補給站下載」後重試。請勿在補給站輸入 Steam 帳號密碼。</string>
     <string name="workshop_supply_station_auth_hint">沒有 Steam 帳號，或目前帳號未購買遊戲時，也可以在「工作坊 → 設定」開啟「使用尖塔補給站下載」，嘗試透過 apricityx 的第三方服務匿名下載。部分項目仍可能不可用，請先閱讀開關左側「關於」中的說明和版權宣告。</string>
     <string name="workshop_supply_station_prerequisites_title">前置 MOD 檢查未完成</string>
     <string name="workshop_prerequisites_retry">未能從 Steam 確認完整的前置清單。請檢查網路或開啟工作坊相容存取後重試。</string>
@@ -104,7 +104,11 @@
     <string name="workshop_preview_retry">目前為上次的清單，點此重試</string>
     <string name="workshop_preview_ready">清單已更新，點此查看</string>
     <string name="workshop_supply_station_prerequisites_failed">無法從 Steam 取得前置 MOD 列表。你可以繼續透過尖塔補給站下載目前項目，但這不代表沒有依賴；請根據 MOD 說明和匯入後的依賴提示補齊前置。</string>
-    <string name="workshop_supply_station_disabled_update">此記錄來自尖塔補給站。請先在工作坊設定開啟「使用尖塔補給站下載」再更新；若要改用 Steam，請從項目頁面重新下載並選擇分支。</string>
+    <string name="workshop_supply_station_disabled_update">尖塔補給站已關閉。若要沿用原下載來源，請在工作坊設定中開啟；若要改用 Steam，請在已安裝項目詳情頁選擇「選擇來源重新下載 → Steam」。</string>
+    <string name="workshop_redownload_from">選擇來源重新下載</string>
+    <string name="workshop_source_steam">Steam</string>
+    <string name="workshop_redownload_prompt">%1$s\n目前來源：%2$s\n分支：%3$s\n\n請選擇本次重新下載的來源。匯入成功後才會更新安裝記錄，不會改變新下載的預設來源。</string>
+    <string name="workshop_station_opt_in">如需使用尖塔補給站，請先在工作坊設定中開啟。</string>
     <string name="workshop_download_group">匯入分組</string>
     <string name="workshop_download_group_hint">資料夾/分組名，例如 workshop</string>
     <string name="workshop_download_branch">下載分支</string>
@@ -170,7 +174,8 @@
     <string name="workshop_update_current">已是最新 · 檢查於 %1$s</string>
     <string name="workshop_update_failed">Steam 更新檢查失敗：%1$s</string>
     <string name="workshop_update_missing_detail">Steam 詳細資料介面沒有返回這個項目。</string>
-    <string name="workshop_update_summary">工作坊更新檢查：%1$d 個可更新，%2$d 個已最新，%3$d 個失敗。</string>
+    <string name="workshop_version_unknown">版本未知</string>
+    <string name="workshop_update_summary">工作坊：%1$d 個可更新，%2$d 個已最新，%3$d 個版本未知，%4$d 個檢查失敗。</string>
     <string name="workshop_menu">選單</string>
     <string name="workshop_detail_title">工作坊詳細資料</string>
     <string name="workshop_downloads_title">已下載</string>

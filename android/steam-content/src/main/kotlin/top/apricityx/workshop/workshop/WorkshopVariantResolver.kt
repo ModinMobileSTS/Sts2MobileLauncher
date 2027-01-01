@@ -1,6 +1,16 @@
 package top.apricityx.workshop.workshop
 
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.serialization.SerializationException
+import top.apricityx.workshop.steam.protocol.SteamAuthenticationException
+import top.apricityx.workshop.steam.protocol.SteamPrivateItemException
+import top.apricityx.workshop.steam.protocol.SteamProtocolException
+import top.apricityx.workshop.steam.protocol.SteamServiceMethodException
 import top.apricityx.workshop.steam.protocol.SteamPublishedFileAuthorSnapshot
 import top.apricityx.workshop.steam.protocol.SteamPublishedFileChangeLog
 import top.apricityx.workshop.steam.protocol.SteamPublishedFileItemInfo
@@ -28,9 +38,11 @@ class WorkshopVariantResolver(
         val depotId = webApiDetails.depotId(appId)
         val candidates = LinkedHashMap<String, WorkshopVariantCandidate>()
 
-        val itemInfoResult = runCatching { itemInfoProvider?.getItemInfo(appId, publishedFileId) }
-            .onFailure { if (it is CancellationException) throw it }
+        val itemInfoResult = optionalSnapshot { itemInfoProvider?.getItemInfo(appId, publishedFileId) }
         val itemInfo = itemInfoResult.getOrNull()
+        if (itemInfo != null && itemInfo.publishedFileId != publishedFileId) {
+            throw WorkshopDownloadException("Steam returned a different Workshop item")
+        }
         if (itemInfo != null) {
             itemInfo.authorSnapshots
                 .filter { it.manifestId > 0uL }
@@ -71,8 +83,7 @@ class WorkshopVariantResolver(
         }
 
         val changeHistoryResult = if (candidates.values.none { it.source == SOURCE_AUTHOR_SNAPSHOT }) {
-            runCatching { changeHistoryProvider?.getChangeHistory(publishedFileId).orEmpty() }
-                .onFailure { if (it is CancellationException) throw it }
+            optionalSnapshot { changeHistoryProvider?.getChangeHistory(publishedFileId).orEmpty() }
         } else {
             Result.success(emptyList())
         }
@@ -96,23 +107,20 @@ class WorkshopVariantResolver(
                 candidates.putIfAbsent(candidateKey(candidate), candidate)
             }
 
-        val cmFailure = listOf(
-            itemInfoResult.exceptionOrNull()?.message?.trim().orEmpty(),
-            changeHistoryResult.exceptionOrNull()?.message?.trim().orEmpty(),
-        ).filter(String::isNotBlank).joinToString("; ")
+        val cmFailure = itemInfoResult.isFailure || changeHistoryResult.isFailure
         if (webApiDetails.hcontentFile != null && webApiDetails.hcontentFile > 0uL) {
             val fallbackReason = when {
-                cmFailure.isNotBlank() -> "cm_get_item_info_failed: $cmFailure"
+                cmFailure -> "cm_snapshot_lookup_failed"
                 itemInfo == null -> "cm_get_item_info_unavailable"
                 candidates.isEmpty() -> "no_cm_manifest_candidate"
-                else -> "webapi_hcontent_file_fallback"
+                else -> "${webApiDetails.manifestSource}_fallback"
             }
             val candidate = WorkshopVariantCandidate(
                 branch = "public",
                 manifestId = webApiDetails.hcontentFile,
                 depotId = depotId,
                 title = title,
-                source = SOURCE_WEBAPI_HCONTENT_FILE,
+                source = webApiDetails.manifestSource,
                 fallbackReason = fallbackReason,
                 fileSizeBytes = webApiDetails.fileSize,
             )
@@ -121,7 +129,7 @@ class WorkshopVariantResolver(
 
         if (!webApiDetails.fileUrl.isNullOrBlank()) {
             val fallbackReason = when {
-                cmFailure.isNotBlank() -> "cm_get_item_info_failed: $cmFailure"
+                cmFailure -> "cm_snapshot_lookup_failed"
                 else -> "direct_file_url_fallback"
             }
             val candidate = WorkshopVariantCandidate(
@@ -142,6 +150,36 @@ class WorkshopVariantResolver(
                 .thenByDescending { it.timestampEpochSeconds }
                 .thenBy { it.manifestId?.toString().orEmpty() },
         )
+    }
+
+    // Optional network failure may leave the verified default content usable. Steam explicitly
+    // denying the item or account is different; never persist service text as a fallback reason.
+    private suspend inline fun <T> optionalSnapshot(lookup: () -> T): Result<T> = try {
+        currentCoroutineContext().ensureActive()
+        Result.success(lookup())
+    } catch (error: SteamProtocolException) {
+        if (error is SteamAuthenticationException || error is SteamPrivateItemException ||
+            error is SteamServiceMethodException && error.resultCode in deniedResults) {
+            throw WorkshopDownloadException("Steam Workshop snapshot unavailable for this account")
+        }
+        snapshotFailure(error)
+    } catch (error: IOException) {
+        snapshotFailure(error)
+    } catch (error: SerializationException) {
+        snapshotFailure(error)
+    }
+
+    private suspend fun <T> snapshotFailure(error: Exception): Result<T> {
+        currentCoroutineContext().ensureActive()
+        for (cause in generateSequence<Throwable>(error) { it.cause }) {
+            if (cause is CancellationException) throw cause
+            if (Thread.currentThread().isInterrupted || cause is InterruptedException ||
+                cause is InterruptedIOException && cause !is SocketTimeoutException && cause.message != "timeout" ||
+                cause is IOException && cause.message.equals("Canceled", ignoreCase = true)) {
+                throw CancellationException("Steam snapshot lookup cancelled")
+            }
+        }
+        return Result.failure(error)
     }
 
     private fun branchForSnapshot(snapshot: SteamPublishedFileAuthorSnapshot): String =
@@ -178,7 +216,7 @@ class WorkshopVariantResolver(
         SOURCE_AUTHOR_SNAPSHOT -> 0
         SOURCE_CHANGE_HISTORY_SNAPSHOT -> 1
         SOURCE_CM_MANIFEST_ID -> 2
-        SOURCE_WEBAPI_HCONTENT_FILE -> 3
+        SOURCE_CM_HCONTENT_FILE, SOURCE_WEBAPI_HCONTENT_FILE -> 3
         SOURCE_DIRECT_FILE_URL -> 4
         else -> 9
     }
@@ -190,6 +228,8 @@ class WorkshopVariantResolver(
     }
 
     companion object {
+        private val deniedResults = setOf(9, 15, 17, 21, 24, 40)
+        const val SOURCE_CM_HCONTENT_FILE = "cm_get_details_hcontent_file"
         const val SOURCE_AUTHOR_SNAPSHOT = "cm_get_item_info_author_snapshot"
         const val SOURCE_CHANGE_HISTORY_SNAPSHOT = "cm_get_change_history_snapshot"
         const val SOURCE_CM_MANIFEST_ID = "cm_get_item_info_manifest_id"

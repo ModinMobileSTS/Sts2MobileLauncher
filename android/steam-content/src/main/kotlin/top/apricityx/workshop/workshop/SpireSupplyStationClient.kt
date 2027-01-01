@@ -133,7 +133,8 @@ class SpireSupplyStationClient(private val client: OkHttpClient, metadataClient:
                     directUrl = null
                 }
                 "DIRECT" -> {
-                    directUrl = requireNotNull(descriptor.directUrl).toHttpUrl()
+                    // Fragments never reach the server and do not constitute a new authorization.
+                    directUrl = requireNotNull(descriptor.directUrl).toHttpUrl().newBuilder().fragment(null).build()
                     require(directUrl.isHttps && directUrl.username.isEmpty() && directUrl.password.isEmpty())
                     depotKey = null
                 }
@@ -152,6 +153,7 @@ class SpireSupplyStationClient(private val client: OkHttpClient, metadataClient:
         private var refreshFailure: StationRequestFailure? = null
         private val transport = SteamCdnTransport.shared(client, supplyStation = true)
         val item: ResolvedWorkshopItem
+        val directContentIdentity: String?
 
         init {
             val original = initial.descriptor
@@ -180,6 +182,11 @@ class SpireSupplyStationClient(private val client: OkHttpClient, metadataClient:
                         put("depotId", original.depotId?.toLong())
                     }
                     .toString()
+            // The station content version, not the rotating URL, binds resumable bytes. Include
+            // the optional version pin in the local digest without persisting it in metadata.
+            directContentIdentity = if (original.mode == "DIRECT" && original.contentVersion.isNotBlank()) {
+                "$metadata:${original.versionId.orEmpty()}"
+            } else null
             item =
                 when (original.mode) {
                     "UGC" -> {
@@ -203,6 +210,26 @@ class SpireSupplyStationClient(private val client: OkHttpClient, metadataClient:
                     }
                     else -> error("Unsupported supply station download mode")
                 }
+        }
+
+        suspend fun downloadDirect(
+            downloader: DirectWorkshopDownloader,
+            emit: suspend (DownloadEvent) -> Unit,
+            log: suspend (String) -> Unit,
+        ) {
+            downloader.downloadAuthorized(
+                request, item as ResolvedWorkshopItem.DirectUrlItem, emit, log,
+                allowResume = directContentIdentity != null,
+            ) { denial ->
+                // DIRECT is single-writer. A denial spends the same one-refresh budget as
+                // an expired initial descriptor; never replay an unchanged rejected URL.
+                if (refreshed) throw denial
+                refreshed = true
+                val replacement = loadDescriptor(request, current)
+                if (replacement.directUrl == current.directUrl) throw denial
+                current = replacement
+                requireNotNull(replacement.directUrl)
+            }
         }
 
         suspend fun downloadUgc(
@@ -321,7 +348,9 @@ class SpireSupplyStationClient(private val client: OkHttpClient, metadataClient:
             if (original != null && (descriptor.mode != original.mode ||
                     descriptor.manifestId != original.manifestId || descriptor.depotId != original.depotId ||
                     descriptor.contentVersion != original.contentVersion || descriptor.versionId != original.versionId ||
-                    descriptor.depotKeyBase64 != original.depotKeyBase64)) {
+                    descriptor.depotKeyBase64 != original.depotKeyBase64 ||
+                    (original.mode == "DIRECT" && (descriptor.fileName != original.fileName ||
+                        descriptor.fileSizeBytes != original.fileSizeBytes)))) {
                 throw StationRequestFailure(Stage.Descriptor, Reason.CONTENT)
             }
             val active = Authorization(descriptor)

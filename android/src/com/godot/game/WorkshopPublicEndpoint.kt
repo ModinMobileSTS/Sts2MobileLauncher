@@ -3,12 +3,13 @@ package com.godot.game
 import android.util.JsonReader
 import android.util.JsonToken
 import java.io.IOException
+import java.net.ProtocolException
 import okhttp3.FormBody
 import okhttp3.Request
 import okhttp3.Response
 import okio.ByteString.Companion.encodeUtf8
 
-internal class InvalidWorkshopResponse(endpoint: WorkshopPublicEndpoint) : IOException("Invalid Workshop $endpoint response")
+internal class InvalidWorkshopResponse(endpoint: WorkshopPublicEndpoint) : ProtocolException("Invalid Workshop $endpoint response")
 
 /** Only these anonymous reads may be retried after a relay error or a bogus HTTP 200. */
 internal enum class WorkshopPublicEndpoint(private val arrayName: String? = null) {

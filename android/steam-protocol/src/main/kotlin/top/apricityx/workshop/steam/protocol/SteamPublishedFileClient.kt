@@ -74,6 +74,17 @@ private fun PublishedFileDetails.workshopChildren(): WorkshopChildren? {
         childrenList.map { it.publishedfileid.toULong().toString() })
 }
 
+// Keep potentially signed file URLs out of general catalog results and their toString().
+class SteamPublishedFileDetails(
+    val item: SteamPublishedFileItem,
+    val fileType: Int,
+    val filename: String,
+    val fileUrl: String,
+    val hcontentFile: ULong,
+)
+
+class SteamPrivateItemException : SteamProtocolException("Steam Workshop item is private")
+
 data class SteamPublishedFileItemInfo(
     val publishedFileId: ULong,
     val timeUpdatedEpochSeconds: Long,
@@ -180,6 +191,49 @@ class SteamPublishedFileClient(
         }
     }
 
+    /** Only for signed-in Steam downloads and update checks. No anonymous session or profile lookup. */
+    suspend fun getDetails(
+        account: SteamAccountSession,
+        appId: UInt,
+        ids: List<ULong>,
+        language: Int = STEAM_LANGUAGE_SIMPLIFIED_CHINESE,
+    ): Map<ULong, SteamPublishedFileDetails> {
+        require(appId > 0u && ids.size in 1..100 && ids.all { it > 0uL })
+        if (account.steamId <= 0 || account.accountName.isBlank() || account.refreshToken.isBlank()) {
+            throw SteamProtocolException("Steam Workshop details require a signed-in account")
+        }
+        val servers = directoryClient.loadServers()
+        if (servers.isEmpty()) throw SteamProtocolException("No Steam Workshop CM servers available")
+        return sessionFactory().use { session ->
+            if (session.connectWithRefreshToken(servers, account).steamId != account.steamId) {
+                throw SteamProtocolException("Steam Workshop account changed")
+            }
+            val result = session.callServiceMethod(
+                methodName = "PublishedFile.GetDetails#1",
+                request = CPublishedFile_GetDetails_Request.newBuilder()
+                    .setAppid(appId.toInt()).setLanguage(language).setShortDescription(true)
+                    .setIncludemetadata(true).setIncludekvtags(true)
+                    .addAllPublishedfileids(ids.map { it.toLong() }).build(),
+                parser = CPublishedFile_GetDetails_Response.parser(),
+            )
+            val seen = mutableSetOf<ULong>()
+            buildMap {
+                for (row in result.publishedfiledetailsList) {
+                    val id = row.publishedfileid.toULong()
+                    if (id !in ids) continue
+                    // A second row (even a denial) makes this identity ambiguous.
+                    if (!seen.add(id)) {
+                        remove(id)
+                        continue
+                    }
+                    if (row.result != 1 || row.consumerAppid.toUInt() != appId || row.visibility == 2 ||
+                        row.banned || row.fileSize < 0L) continue
+                    put(id, SteamPublishedFileDetails(row.toItem(), row.fileType, row.filename, row.fileUrl, row.hcontentFile.toULong()))
+                }
+            }
+        }
+    }
+
     /** Public metadata only. Do not open the user's Steam account to check a station download. */
     suspend fun publicChildren(appId: UInt, ids: List<ULong>): Map<String, WorkshopChildren> {
         require(ids.size in 1..100)
@@ -245,6 +299,7 @@ class SteamPublishedFileClient(
                     request = request,
                     parser = CPublishedFile_GetItemInfo_Response.parser(),
                 )
+                if (response.privateItemsList.any { it.toULong() in ids }) throw SteamPrivateItemException()
                 response.workshopItemsList.mapNotNull(::toPublishedFileItemInfo)
             } catch (error: Throwable) {
                 throw when (error) {
@@ -258,16 +313,16 @@ class SteamPublishedFileClient(
     private fun toPublishedFileItemInfo(
         item: CPublishedFile_GetItemInfo_Response.WorkshopItemInfo,
     ): SteamPublishedFileItemInfo? =
-        item.publishedFileId.takeIf { it > 0L }?.toULong()?.let { publishedFileId ->
+        item.publishedFileId.takeIf { it != 0L }?.toULong()?.let { publishedFileId ->
             SteamPublishedFileItemInfo(
                 publishedFileId = publishedFileId,
-                timeUpdatedEpochSeconds = item.timeUpdated.toLong(),
+                timeUpdatedEpochSeconds = item.timeUpdated.toUInt().toLong(),
                 manifestId = item.manifestId.toULong(),
                 revision = item.revision.number,
                 authorSnapshots = item.authorSnapshotsList.mapNotNull { snapshot ->
                     snapshot.manifestId.toULong().takeIf { it > 0uL }?.let { manifestId ->
                         SteamPublishedFileAuthorSnapshot(
-                            timestampEpochSeconds = snapshot.timestamp.toLong(),
+                            timestampEpochSeconds = snapshot.timestamp.toUInt().toLong(),
                             gameBranchMin = snapshot.gameBranchMin,
                             gameBranchMax = snapshot.gameBranchMax,
                             manifestId = manifestId,
@@ -320,7 +375,7 @@ class SteamPublishedFileClient(
     ): SteamPublishedFileChangeLog? =
         change.manifestId.toULong().takeIf { it > 0uL }?.let { manifestId ->
             SteamPublishedFileChangeLog(
-                timestampEpochSeconds = change.timestamp.toLong(),
+                timestampEpochSeconds = change.timestamp.toUInt().toLong(),
                 savedSnapshot = change.savedSnapshot,
                 gameBranchMin = change.snapshotGameBranchMin,
                 gameBranchMax = change.snapshotGameBranchMax,
@@ -333,29 +388,31 @@ class SteamPublishedFileClient(
         val names = if (creators.isEmpty()) emptyMap() else creatorNames(creators)
         return details.mapNotNull { detail ->
             if (detail.publishedfileid == 0L || (detail.hasResult() && detail.result != 1)) return@mapNotNull null
-            SteamPublishedFileItem(
-                publishedFileId = detail.publishedfileid.toULong(),
-                appId = detail.consumerAppid.toUInt(),
-                title = detail.title,
-                description = detail.fileDescription.ifBlank { detail.shortDescription },
-                previewUrl = detail.previewUrl,
-                creatorSteamId = detail.creator,
-                fileSizeBytes = detail.fileSize,
-                subscriptions = detail.subscriptions,
-                lifetimeSubscriptions = detail.lifetimeSubscriptions,
-                views = detail.views,
-                timeCreatedEpochSeconds = detail.timeCreated.toUInt().toLong(),
-                timeUpdatedEpochSeconds = detail.timeUpdated.toUInt().toLong(),
-                authorName = names[detail.creator].orEmpty(),
-                tags = detail.tagsList.mapNotNull { tag ->
-                    tag.tag.ifBlank { tag.displayName }.trim().takeIf(String::isNotEmpty)
-                }.distinct(),
-                metadata = detail.metadata,
-                keyValueTags = if (detail.kvtagsCount == 0) emptyMap() else detail.kvtagsList.associate { it.key to it.value },
-                children = detail.workshopChildren(),
-            )
+            detail.toItem(names[detail.creator].orEmpty())
         }
     }
+
+    private fun PublishedFileDetails.toItem(authorName: String = "") = SteamPublishedFileItem(
+        publishedFileId = publishedfileid.toULong(),
+        appId = consumerAppid.toUInt(),
+        title = title,
+        description = fileDescription.ifBlank { shortDescription },
+        previewUrl = previewUrl,
+        creatorSteamId = creator,
+        fileSizeBytes = fileSize,
+        subscriptions = subscriptions,
+        lifetimeSubscriptions = lifetimeSubscriptions,
+        views = views,
+        timeCreatedEpochSeconds = timeCreated.toUInt().toLong(),
+        timeUpdatedEpochSeconds = timeUpdated.toUInt().toLong(),
+        authorName = authorName,
+        tags = tagsList.mapNotNull { tag ->
+            tag.tag.ifBlank { tag.displayName }.trim().takeIf(String::isNotEmpty)
+        }.distinct(),
+        metadata = metadata,
+        keyValueTags = if (kvtagsCount == 0) emptyMap() else kvtagsList.associate { it.key to it.value },
+        children = workshopChildren(),
+    )
 
     // PublishedFileDetails has IDs but no persona names. Resolve one page on the same
     // account session; an unavailable profile service must not hide subscriptions.

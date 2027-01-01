@@ -327,14 +327,18 @@ message PublishedFileDetails {
   optional fixed64 creator = 3;
   optional uint32 creator_appid = 4;
   optional uint32 consumer_appid = 5;
+  optional string filename = 7;
   optional uint64 file_size = 8;
+  optional string file_url = 10;
   optional string preview_url = 11;
+  optional fixed64 hcontent_file = 14;
   optional string title = 16;
   optional string file_description = 17;
   optional string short_description = 18;
   optional uint32 time_created = 19;
   optional uint32 time_updated = 20;
   optional uint32 visibility = 21;
+  optional bool banned = 28;
   optional uint32 file_type = 34;
   optional uint32 subscriptions = 36;
   optional uint32 lifetime_subscriptions = 39;
@@ -421,7 +425,10 @@ message CPublishedFile_GetChangeHistory_Response {
 message CPublishedFile_GetDetails_Request {
   repeated fixed64 publishedfileids = 1;
   optional bool includechildren = 4;
+  optional bool includekvtags = 5;
   optional bool short_description = 8;
+  optional bool includemetadata = 11;
+  optional int32 language = 12;
   optional uint32 appid = 14;
 }
 

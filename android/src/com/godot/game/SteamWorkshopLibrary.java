@@ -222,6 +222,7 @@ public final class SteamWorkshopLibrary {
 		if (installedRelativePath.isEmpty()) throw new IOException(context.getString(R.string.workshop_local_files_other_scope));
 		String installedRootPath = installRoot.getAbsolutePath();
 		long now = System.currentTimeMillis();
+		long version = remoteTimeMs(item);
 		Entry updated = new Entry(
 			Integer.toString(item.getAppId()),
 			item.getPublishedFileId(),
@@ -230,11 +231,11 @@ public final class SteamWorkshopLibrary {
 			item.getDescription(),
 			item.getPreviewUrl(),
 			item.getFileSizeBytes(),
-			item.getTimeUpdatedEpochSeconds() * 1000L,
+			version,
 			now,
 			now,
-			item.getTimeUpdatedEpochSeconds() * 1000L,
-			"current",
+			version,
+			version > 0L ? "current" : "unknown",
 			"",
 			installedRootPath,
 			modIds,
@@ -277,31 +278,48 @@ public final class SteamWorkshopLibrary {
 		}
 	}
 
+	private static long remoteTimeMs(SteamWorkshopCatalog.Item item) {
+		long seconds = item.getTimeUpdatedEpochSeconds();
+		return seconds > 0L && seconds <= Long.MAX_VALUE / 1000L ? seconds * 1000L : 0L;
+	}
+
 	private UpdateSummary updateCheckResultsLocked(Map<String, SteamWorkshopCatalog.Item> details) throws Exception {
 		long now = System.currentTimeMillis();
 		List<Entry> entries = listEntriesLocked();
 		int available = 0;
 		int current = 0;
+		int unknown = 0;
 		int failed = 0;
 		List<Entry> updated = new ArrayList<>();
 		for (Entry entry : entries) {
 			SteamWorkshopCatalog.Item detail = details.get(entry.publishedFileId);
-			if (detail == null) {
+			if (detail == null || !entry.publishedFileId.equals(detail.getPublishedFileId())
+				|| (!entry.appId.isEmpty() && !entry.appId.equals(Integer.toString(detail.getAppId())))) {
 				failed++;
 				updated.add(entry.withCheckResult(now, entry.remoteUpdatedAtMs, "failed", context.getString(R.string.workshop_update_missing_detail)));
 				continue;
 			}
-			long remoteUpdatedAtMs = Math.max(0L, detail.getTimeUpdatedEpochSeconds() * 1000L);
-			boolean updateAvailable = entry.hasRemoteUpdate(remoteUpdatedAtMs);
-			if (updateAvailable) {
+			long remoteUpdatedAtMs = remoteTimeMs(detail);
+			long baseline = entry.installedRemoteUpdatedAtMs;
+			// An identical manifest proves the remote timestamp belongs to installed content.
+			// An unrelated default-branch manifest says nothing about a beta snapshot.
+			if (baseline == 0L && !entry.resolvedManifestId.isEmpty() && !"0".equals(entry.resolvedManifestId)
+				&& entry.resolvedManifestId.equals(detail.getContentManifestId())) baseline = remoteUpdatedAtMs;
+			String status;
+			if (baseline == 0L || remoteUpdatedAtMs == 0L) {
+				unknown++;
+				status = "unknown";
+			} else if (remoteUpdatedAtMs > baseline) {
 				available++;
+				status = "available";
 			} else {
 				current++;
+				status = "current";
 			}
-			updated.add(entry.withRemoteDetail(detail, now, remoteUpdatedAtMs, updateAvailable ? "available" : "current", ""));
+			updated.add(entry.withRemoteDetail(detail, now, baseline, remoteUpdatedAtMs, status));
 		}
 		writeEntries(updated);
-		return new UpdateSummary(available, current, failed, now);
+		return new UpdateSummary(available, current, unknown, failed, now);
 	}
 
 	public void clearEntries() throws Exception {
@@ -642,7 +660,8 @@ public final class SteamWorkshopLibrary {
 			this.installedAtMs = Math.max(0L, installedAtMs);
 			this.lastCheckedAtMs = Math.max(0L, lastCheckedAtMs);
 			this.remoteUpdatedAtMs = Math.max(0L, remoteUpdatedAtMs);
-			this.updateStatus = updateStatus == null ? "" : updateStatus;
+			this.updateStatus = "current".equals(updateStatus) && (this.installedRemoteUpdatedAtMs == 0L || this.remoteUpdatedAtMs == 0L)
+				? "unknown" : updateStatus == null ? "" : updateStatus;
 			this.lastError = lastError == null ? "" : lastError;
 			this.installedRootPath = installedRootPath == null ? "" : installedRootPath;
 			this.importedModIds = importedModIds == null ? new ArrayList<>() : new ArrayList<>(importedModIds);
@@ -685,8 +704,8 @@ public final class SteamWorkshopLibrary {
 			return new Entry(appId, publishedFileId, gameTitle, title, description, previewUrl, fileSizeBytes, installedRemoteUpdatedAtMs, installedAtMs, lastCheckedAtMs, remoteUpdatedAtMs, updateStatus, lastError, installedRootPath, importedModIds, installedBytes, installedSha1, workshopBranch, branchMode, payloadId, payloadVersion, payloadSts2DllSha256, resolvedManifestId, resolutionSource, matchedBranchMin, matchedBranchMax, fallbackReason, newScopeKey, newProfileId, newModsMode, newRelativePath);
 		}
 
-		Entry withRemoteDetail(SteamWorkshopCatalog.Item item, long checkedAtMs, long remoteUpdatedAtMs, String status, String error) {
-			return new Entry(appId, publishedFileId, gameTitle, item.getTitle(), item.getDescription(), item.getPreviewUrl(), item.getFileSizeBytes(), installedRemoteUpdatedAtMs, installedAtMs, checkedAtMs, remoteUpdatedAtMs, status, error, installedRootPath, importedModIds, installedBytes, installedSha1, workshopBranch, branchMode, payloadId, payloadVersion, payloadSts2DllSha256, resolvedManifestId, resolutionSource, matchedBranchMin, matchedBranchMax, fallbackReason, scopeKey, profileId, modsMode, installedRelativePath);
+		Entry withRemoteDetail(SteamWorkshopCatalog.Item item, long checkedAtMs, long baseline, long remoteUpdatedAtMs, String status) {
+			return new Entry(appId, publishedFileId, gameTitle, item.getTitle(), item.getDescription(), item.getPreviewUrl(), item.getFileSizeBytes(), baseline, installedAtMs, checkedAtMs, remoteUpdatedAtMs, status, "", installedRootPath, importedModIds, installedBytes, installedSha1, workshopBranch, branchMode, payloadId, payloadVersion, payloadSts2DllSha256, resolvedManifestId, resolutionSource, matchedBranchMin, matchedBranchMax, fallbackReason, scopeKey, profileId, modsMode, installedRelativePath);
 		}
 
 		Entry withCheckResult(long checkedAtMs, long remoteUpdatedAtMs, String status, String error) {
@@ -784,12 +803,14 @@ public final class SteamWorkshopLibrary {
 	public static final class UpdateSummary {
 		public final int availableCount;
 		public final int currentCount;
+		public final int unknownCount;
 		public final int failedCount;
 		public final long checkedAtMs;
 
-		UpdateSummary(int availableCount, int currentCount, int failedCount, long checkedAtMs) {
+		UpdateSummary(int availableCount, int currentCount, int unknownCount, int failedCount, long checkedAtMs) {
 			this.availableCount = availableCount;
 			this.currentCount = currentCount;
+			this.unknownCount = unknownCount;
 			this.failedCount = failedCount;
 			this.checkedAtMs = checkedAtMs;
 		}
