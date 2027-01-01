@@ -92,7 +92,8 @@
 
 - **浏览与登录（`SteamWorkshopActivity`）**：
   - 列表/详情/已下载/设置四屏。公开列表不等待账号或预热；空查询仅在首次进入时可读相同语言/排序/时间/页大小的公开首页（5 分钟内复用，5 分钟至 24 小时仅展示带提示的旧列表并后台刷新，单页 ≤512 KiB），刷新、搜索、作者、账号结果及订阅不读该缓存。用户已操作的列表不直接重排；失败保留旧列表并可重试，错误页不当成合法空结果。默认周热门的文本搜索有账号时优先 CM，限时回落公开；空查询的周热门可在公开请求失败时用等价 CM 条件，不能用来替代其他筛选。工坊 CM 建连总预算 7 秒，不改变登录事务/本体超时。回归：`SteamWorkshopCatalogParsingTest`、`SteamNetworkRoutesTest`。
-  - 默认开启“创意工坊兼容访问”：公开社区/媒体/API 可在原站和 `steamcommunity.rmbgame.net`/`steamstore.rmbgame.net` 间择优，关闭不探测第三方线路；启动预热只用无账号的 CM 握手和无凭据 HEAD。带 `Authorization`、`Cookie` 或 `SteamContentRequest`（直链/manifest/chunk/内容探测）的请求均不得改写到兼容线路。分块保留 Steam 指定 proxy → origin、区域重定向及授权刷新语义。
+  - 默认开启“创意工坊兼容访问”：公开社区/媒体/API 可在原站和 `steamcommunity.rmbgame.net`/`steamstore.rmbgame.net` 间择优，关闭不探测第三方线路。社区预热只接受无凭据 HEAD 2xx，API 按先返回可用 WebSocket 目录的线路预热一次匿名 CM 握手；不等待慢线路、不按语言猜地区。未知线路保留兼容优先，真实成功按当前网络和接口记忆，迟到的探测不能覆盖已验证的详情回退。带 `Authorization`、`Cookie` 或 `SteamContentRequest`（直链/manifest/chunk/内容探测）的请求均不得改写到兼容线路。分块保留 Steam 指定 proxy → origin、区域重定向及授权刷新语义。
+  - 公开详情 POST、目录和工坊列表/条目页要为第二条线路保留时间，首条限时覆盖重定向和正文。仅对这些公开读取处理无效正文及兼容线路的 403/429；不重试原站授权拒绝、合法的 Steam 条目错误、取消或中断。`STS2WorkshopDirect` 不写 URL、响应、凭据或原始异常。回归：`SteamWorkshopDirectAccessTest`（本地双向限时、错误页、目录探测、查更新及下载）、`SteamWorkshopCatalogParsingTest`、`WorkshopImageCancellationTest`。
   - **已订阅 MOD**：仅 Steam 中心已登录时在侧栏显示，与普通浏览/已下载分离；用当前账号 CM 会话调 `PublishedFile.GetUserFiles#1`（`type=mysubscriptions`、`appid=2868840`、`sortmethod=subscriptiondate`），失败不得回落公开列表，禁用旧 UCM 或公开订阅页；按服务端 total 和已请求页结束分页；注销/切换账号清空旧结果并用 generation + 账号身份拒迟到回调。回归：`SteamWorkshopSubscriptionsTest`。
   - 侧栏记住普通排序、时间、内容语言及自定义标签（按完整标签忽略大小写过滤，按未过滤分页位置继续，不过滤前置检查）；作者按 Steam 身份查本游戏作品；三页分开保存自动/列表/网格布局。
 - **分支解析与下载队列**：

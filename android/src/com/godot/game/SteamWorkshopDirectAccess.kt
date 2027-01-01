@@ -30,8 +30,8 @@ internal enum class WorkshopHttpRouteMode {
 }
 
 internal enum class WorkshopPreferredRoute {
-    COMPATIBILITY,
     ORIGINAL,
+    COMPATIBILITY,
 }
 
 internal object SteamWorkshopDirectAccess {
@@ -75,35 +75,16 @@ internal object SteamWorkshopDirectAccess {
         ignoreSslCertVerification = true,
     )
     private val ROUTES = listOf(COMMUNITY_ROUTE, STORE_ROUTE)
-    private val warmedRoutes = ConcurrentHashMap.newKeySet<String>()
-    private val preferredRoutes = ConcurrentHashMap<String, WorkshopPreferredRoute>()
+    // Swap rather than clear: a slow response from the previous network must not train the new one.
+    @Volatile private var preferences = ConcurrentHashMap<String, WorkshopPreferredRoute>()
 
-    internal fun routeNames(): List<String> = ROUTES.map(RouteProfile::name)
-
-    internal fun routeProbeHost(routeName: String): String? =
-        ROUTES.firstOrNull { it.name == routeName }?.primaryLogicalHost
-
-    internal fun preferredRoute(routeName: String): WorkshopPreferredRoute? =
-        preferredRoutes[routeName].takeIf { routeName in warmedRoutes }
-
-    internal fun markWarmupResult(routeName: String, route: WorkshopPreferredRoute) {
-        warmedRoutes += routeName
-        preferredRoutes[routeName] = route
+    internal fun markWarmupResult(host: String, route: WorkshopPreferredRoute): Boolean {
+        val group = requireNotNull(routeForLogicalHost(host))
+        return preferences.putIfAbsent(group.name, route) == null
     }
 
     internal fun resetWarmup() {
-        warmedRoutes.clear()
-        preferredRoutes.clear()
-    }
-
-    private fun rememberRouteSuccess(routeName: String, route: WorkshopPreferredRoute) {
-        if (routeName in warmedRoutes) preferredRoutes[routeName] = route
-    }
-
-    private fun rememberRouteFailure(routeName: String, route: WorkshopPreferredRoute) {
-        if (routeName in warmedRoutes) preferredRoutes[routeName] =
-            if (route == WorkshopPreferredRoute.COMPATIBILITY) WorkshopPreferredRoute.ORIGINAL
-            else WorkshopPreferredRoute.COMPATIBILITY
+        preferences = ConcurrentHashMap()
     }
 
     fun buildClient(
@@ -130,7 +111,7 @@ internal object SteamWorkshopDirectAccess {
             .eventListenerFactory { call ->
                 DirectAccessCancellationListener + baseClient.eventListenerFactory.create(call)
             }
-            .addInterceptor(DirectAccessInterceptor(appContext, mode, directClient))
+            .addInterceptor(DirectAccessInterceptor(appContext, mode, baseClient, directClient))
             .build()
     }
 
@@ -159,61 +140,117 @@ internal object SteamWorkshopDirectAccess {
     private class DirectAccessInterceptor(
         private val context: Context,
         private val mode: WorkshopHttpRouteMode,
+        private val originalClient: OkHttpClient,
         private val directClient: OkHttpClient,
     ) : Interceptor {
         override fun intercept(chain: Interceptor.Chain): Response {
             val request = chain.request()
             if (request.tag(SteamContentRequest::class.java) != null || request.header("Authorization") != null ||
-                request.header("Cookie") != null) return chain.proceed(request)
-            val routeName = routeForLogicalHost(request.url.host)?.name
-            if (mode == WorkshopHttpRouteMode.ORIGINAL_ONLY || routeName == null) {
+                request.header("Cookie") != null || request.header("Proxy-Authorization") != null ||
+                request.url.username.isNotEmpty() || request.url.password.isNotEmpty()) return chain.proceed(request)
+            val group = routeForLogicalHost(request.url.host) ?: return chain.proceed(request)
+            if (mode == WorkshopHttpRouteMode.ORIGINAL_ONLY) return chain.proceed(request)
+            if (!SteamWorkshopPreferences.isDirectAccessEnabled(context)) {
+                if (mode == WorkshopHttpRouteMode.DIRECT_ONLY) throw IOException("Workshop compatible access disabled")
                 return chain.proceed(request)
             }
-            if (mode == WorkshopHttpRouteMode.DEFAULT && !SteamWorkshopPreferences.isDirectAccessEnabled(context)) {
-                return chain.proceed(request)
-            }
-            val parentCall = chain.call()
-            val callState = parentCall.tag(DirectAccessCallState::class.java) { DirectAccessCallState() }
-            val order = when (mode) {
-                WorkshopHttpRouteMode.DIRECT_ONLY -> listOf(WorkshopPreferredRoute.COMPATIBILITY)
-                WorkshopHttpRouteMode.ORIGINAL_ONLY -> listOf(WorkshopPreferredRoute.ORIGINAL)
-                WorkshopHttpRouteMode.DEFAULT -> when (preferredRoute(routeName)) {
-                    WorkshopPreferredRoute.ORIGINAL -> listOf(WorkshopPreferredRoute.ORIGINAL, WorkshopPreferredRoute.COMPATIBILITY)
-                    else -> listOf(WorkshopPreferredRoute.COMPATIBILITY, WorkshopPreferredRoute.ORIGINAL)
-                }
-            }
-            var lastError: IOException? = null
-            for (choice in order) {
+            val endpoint = WorkshopPublicEndpoint.of(request)
+            // No other WebAPI operation may be sent to a relay, especially a non-idempotent POST.
+            if (group == STORE_ROUTE && endpoint == null) return chain.proceed(request)
+            val routes = preferences
+            val hint = routes[group.name]
+            val first = if (mode == WorkshopHttpRouteMode.DIRECT_ONLY) WorkshopPreferredRoute.COMPATIBILITY
+                else endpoint?.let { routes[it.name] } ?: hint ?: WorkshopPreferredRoute.COMPATIBILITY
+            val parent = chain.call()
+            val state = parent.tag(DirectAccessCallState::class.java) { DirectAccessCallState() }
+            val canRetry = mode == WorkshopHttpRouteMode.DEFAULT && request.body?.isOneShot() != true
+            val firstDeadline = if (canRetry && endpoint != null) primaryDeadline(parent) else null
+            var choice = first
+            while (true) {
+                val retry = canRetry && choice == first
+                val started = System.nanoTime()
+                val deadline = if (retry) firstDeadline else null
+                if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Workshop request interrupted")
+                if (parent.isCanceled()) throw IOException("Canceled")
+                if (choice != first && choice == WorkshopPreferredRoute.COMPATIBILITY &&
+                    !SteamWorkshopPreferences.isDirectAccessEnabled(context)) throw IOException("Workshop compatible access disabled")
                 try {
-                    val response = if (choice == WorkshopPreferredRoute.COMPATIBILITY) {
-                        executeDirectAccessRequest(request, directClient, parentCall, callState)
-                    } else {
-                        chain.proceed(request)
+                    val response = when {
+                        choice == WorkshopPreferredRoute.COMPATIBILITY ->
+                            executeDirectAccessRequest(request, directClient, parent, state, deadline)
+                        deadline != null -> executeChild(request, originalClient, parent, state, deadline)
+                        else -> chain.proceed(request)
                     }
-                    if (choice != order.last() && (response.code == 408 || response.code in 502..504)) {
-                        response.close()
-                        rememberRouteFailure(routeName, choice)
-                        continue
+                    val relayRejected = choice == WorkshopPreferredRoute.COMPATIBILITY && endpoint != null &&
+                        (response.code == 403 || response.code == 429)
+                    val switch = retry && (relayRejected || response.code == 408 || response.code in 502..504 ||
+                        endpoint != null && response.code == 500)
+                    if (response.isSuccessful && endpoint != null && mode == WorkshopHttpRouteMode.DEFAULT) {
+                        try {
+                            endpoint.validate(response)
+                        } catch (error: IOException) {
+                            response.close()
+                            throw error
+                        }
+                        // A cold compatibility-first success must not override a faster warmup
+                        // winner. A successful fallback, however, is evidence for this API only.
+                        if (!parent.isCanceled() && (hint != null || choice != first)) routes[endpoint.name] = choice
                     }
-                    if (mode == WorkshopHttpRouteMode.DEFAULT && response.isSuccessful) rememberRouteSuccess(routeName, choice)
-                    return response
+                    if (endpoint != null) trace(endpoint, choice, started, "http_${response.code}", switch)
+                    if (!switch) return response
+                    response.close()
                 } catch (error: InterruptedException) {
                     Thread.currentThread().interrupt()
-                    callState.cancel()
+                    state.cancel()
                     throw InterruptedIOException("Workshop direct-access request interrupted").apply { initCause(error) }
                 } catch (error: IOException) {
-                    if (Thread.currentThread().isInterrupted) {
-                        callState.cancel()
+                    if (Thread.currentThread().isInterrupted || parent.isCanceled()) {
+                        state.cancel()
                         throw error
                     }
-                    if (parentCall.isCanceled()) throw error
-                    if (mode == WorkshopHttpRouteMode.DEFAULT) rememberRouteFailure(routeName, choice)
-                    lastError = error
-                    Log.w(TAG, "Workshop $routeName ${choice.name.lowercase()} route failed: ${error.javaClass.simpleName}")
+                    if (endpoint != null) {
+                        val reason = when (error) {
+                            is InvalidWorkshopResponse -> "invalid_response"
+                            is InterruptedIOException -> "timeout"
+                            else -> "io_error"
+                        }
+                        trace(endpoint, choice, started, reason, retry)
+                    }
+                    if (!retry) throw error
                 }
+                choice = if (choice == WorkshopPreferredRoute.ORIGINAL) WorkshopPreferredRoute.COMPATIBILITY
+                    else WorkshopPreferredRoute.ORIGINAL
             }
-            throw lastError ?: IOException("Workshop route request failed")
         }
+
+        // The parent still owns the total timeout. Limit only the first child, including
+        // redirects and body reads; a slow first route cannot exhaust the fallback's time.
+        private fun primaryDeadline(parent: Call): Long? {
+            val timeout = parent.timeout()
+            val now = System.nanoTime()
+            var budget = timeout.timeoutNanos().takeIf { it > 0L } ?: Long.MAX_VALUE
+            if (timeout.hasDeadline()) budget = minOf(budget, timeout.deadlineNanoTime() - now)
+            if (budget == Long.MAX_VALUE) return null
+            return now + budget - minOf(budget / 3, TimeUnit.SECONDS.toNanos(6))
+        }
+
+        private fun trace(endpoint: WorkshopPublicEndpoint, route: WorkshopPreferredRoute, started: Long, result: String, retry: Boolean) {
+            val ms = (System.nanoTime() - started) / 1_000_000L
+            Log.i(TAG, "stage=$endpoint route=$route result=$result elapsed_ms=$ms fallback=$retry")
+        }
+    }
+
+    private fun executeChild(
+        request: Request,
+        client: OkHttpClient,
+        parent: Call,
+        state: DirectAccessCallState,
+        deadline: Long?,
+    ): Response {
+        val child = client.newCall(request)
+        if (deadline != null) child.timeout().deadlineNanoTime(deadline)
+        state.attach(parent, child)
+        return child.execute()
     }
 
     private fun executeDirectAccessRequest(
@@ -221,6 +258,7 @@ internal object SteamWorkshopDirectAccess {
         directClient: OkHttpClient,
         parentCall: Call,
         callState: DirectAccessCallState,
+        deadline: Long?,
     ): Response {
         var logicalRequest = initialLogicalRequest
         var followUpCount = 0
@@ -234,9 +272,7 @@ internal object SteamWorkshopDirectAccess {
                 throw IOException("Canceled")
             }
             val networkRequest = buildNetworkRequest(logicalRequest)
-            val childCall = directClient.newCall(networkRequest)
-            callState.attach(parentCall, childCall)
-            val response = childCall.execute()
+            val response = executeChild(networkRequest, directClient, parentCall, callState, deadline)
             val redirectTarget = response.redirectTarget(logicalRequest.url)
             if (redirectTarget == null) {
                 // Keep the last child attached: execute() returns before its body is consumed.
@@ -333,7 +369,10 @@ internal object SteamWorkshopDirectAccess {
         if (route == null || !SteamWorkshopPreferences.isDirectAccessEnabled(context)) {
             return listOf(WorkshopHttpRouteMode.ORIGINAL_ONLY)
         }
-        return if (preferredRoute(route.name) == WorkshopPreferredRoute.ORIGINAL) {
+        val routes = preferences
+        val preferred = if (route == COMMUNITY_ROUTE) routes[WorkshopPublicEndpoint.BROWSE.name] ?: routes[route.name]
+            else routes[route.name]
+        return if (preferred == WorkshopPreferredRoute.ORIGINAL) {
             listOf(WorkshopHttpRouteMode.ORIGINAL_ONLY, WorkshopHttpRouteMode.DIRECT_ONLY)
         } else listOf(WorkshopHttpRouteMode.DIRECT_ONLY, WorkshopHttpRouteMode.ORIGINAL_ONLY)
     }

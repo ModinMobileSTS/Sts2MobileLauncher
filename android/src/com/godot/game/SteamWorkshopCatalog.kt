@@ -53,7 +53,8 @@ class SteamWorkshopCatalog internal constructor(
             connectTimeout(3, TimeUnit.SECONDS)
             readTimeout(if (detail) 8 else 18, TimeUnit.SECONDS)
             writeTimeout(if (detail) 8 else 12, TimeUnit.SECONDS)
-            callTimeout(if (detail) 8 else 25, TimeUnit.SECONDS)
+            // Detail requests retain their original 8 seconds even when a backup is available.
+            callTimeout(if (detail) 12 else 25, TimeUnit.SECONDS)
             protocols(listOf(Protocol.HTTP_1_1))
             connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
             retryOnConnectionFailure(true)
@@ -777,7 +778,7 @@ class SteamWorkshopCatalog internal constructor(
             .build()
         val client = if (routeMode == WorkshopHttpRouteMode.DEFAULT) browseClient else clients(routeMode, false)
         val call = client.newCall(request)
-        if (itemPage) call.timeout().timeout(8, TimeUnit.SECONDS)
+        if (itemPage) call.timeout().timeout(12, TimeUnit.SECONDS)
         call.execute().use { response ->
             if (!response.isSuccessful) throw IOException("Steam workshop page failed: HTTP ${response.code}")
             return response.body?.string().orEmpty()
