@@ -3,20 +3,23 @@ package com.godot.game
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.util.Log
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.SerializationException
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
+import top.apricityx.workshop.steam.protocol.CmServer
 import top.apricityx.workshop.steam.protocol.OkHttpSteamCmSession
 import top.apricityx.workshop.steam.protocol.SteamDirectoryClient
 import top.apricityx.workshop.steam.protocol.SteamNetworkRoutes
+import top.apricityx.workshop.steam.protocol.SteamProtocolException
 import top.apricityx.workshop.workshop.SteamCdnWarmup
 
 internal const val WORKSHOP_CM_CONNECT_MS = 7_000L
@@ -51,96 +54,91 @@ internal object SteamWorkshopRouteWarmup {
         if (!enabled && !networkChanged) return
         Thread({
             runBlocking {
-                if (enabled) launch { probeLogicalRoutes(appContext, fingerprint) }
-                if (networkChanged) warmup(appContext)
+                if (networkChanged) launch(Dispatchers.IO) {
+                    val client = buildClient(appContext, WorkshopHttpRouteMode.DEFAULT)
+                    try {
+                        runCatching { SteamCdnWarmup.warmup(client, SteamWorkshopPreferences.DEFAULT_APP_ID.toUInt()) }
+                    } finally {
+                        release(client)
+                    }
+                }
+                for (route in WorkshopPreferredRoute.entries) {
+                    if (!enabled && route == WorkshopPreferredRoute.COMPATIBILITY) continue
+                    launch(Dispatchers.IO) {
+                        probe(appContext, route, fingerprint, enabled, networkChanged)
+                    }
+                }
             }
         }, "sts2-workshop-route-warmup").apply { isDaemon = true }.start()
     }
 
-    private suspend fun warmup(context: Context) = coroutineScope {
-        val client = buildClient(context)
-        val content = async {
-            runCatching { SteamCdnWarmup.warmup(client, SteamWorkshopPreferences.DEFAULT_APP_ID.toUInt()) }
-        }
-        val cm = async {
-            runCatching {
-                val servers = SteamDirectoryClient(client).loadServers()
-                OkHttpSteamCmSession(client, connectBudgetMs = WORKSHOP_CM_CONNECT_MS).use { session -> session.connect(servers) }
+    private suspend fun probe(
+        context: Context,
+        route: WorkshopPreferredRoute,
+        fingerprint: String,
+        enabled: Boolean,
+        networkChanged: Boolean,
+    ) {
+        val mode = if (route == WorkshopPreferredRoute.ORIGINAL) WorkshopHttpRouteMode.ORIGINAL_ONLY
+            else WorkshopHttpRouteMode.DIRECT_ONLY
+        val client = buildClient(context, mode)
+        try {
+            coroutineScope {
+                if (enabled) launch(Dispatchers.IO) {
+                    if (communityAvailable(client)) publish(fingerprint, "steamcommunity.com", route)
+                }
+                // Reuse the directory needed for CM warmup instead of timing HEAD on the API root.
+                val servers = directory(client)
+                if (servers.isNotEmpty() && publish(fingerprint, "api.steampowered.com", route) && networkChanged) {
+                    runCatching {
+                        OkHttpSteamCmSession(client, connectBudgetMs = WORKSHOP_CM_CONNECT_MS).use { it.connect(servers) }
+                    }
+                }
             }
+        } finally {
+            release(client)
         }
-        awaitAll(content, cm)
+    }
+
+    // Publish the first usable response immediately, even if the other route hangs.
+    @Synchronized
+    private fun publish(fingerprint: String, host: String, route: WorkshopPreferredRoute): Boolean {
+        if (warmedFingerprint !== fingerprint || !SteamWorkshopDirectAccess.markWarmupResult(host, route)) return false
+        Log.i("STS2WorkshopDirect", "stage=warmup group=${if (host == "steamcommunity.com") "community" else "api"} route=$route")
+        return true
+    }
+
+    internal fun communityAvailable(client: OkHttpClient): Boolean = try {
+        val request = Request.Builder().url("https://steamcommunity.com/").head().build()
+        client.newCall(request).execute().use { it.isSuccessful }
+    } catch (_: IOException) {
+        false
+    }
+
+    internal suspend fun directory(client: OkHttpClient): List<CmServer> = try {
+        SteamDirectoryClient(client).loadServers().takeIf { rows -> rows.all { it.endpoint.isNotBlank() } }.orEmpty()
+    } catch (_: IOException) {
+        emptyList()
+    } catch (_: SteamProtocolException) {
+        emptyList()
+    } catch (_: SerializationException) {
+        emptyList()
+    }
+
+    private fun release(client: OkHttpClient) {
         client.dispatcher.executorService.shutdown()
         client.connectionPool.evictAll()
     }
 
-    private suspend fun probeLogicalRoutes(context: Context, fingerprint: String) = coroutineScope {
-        SteamWorkshopDirectAccess.routeNames().map { routeName ->
-            async {
-                val host = SteamWorkshopDirectAccess.routeProbeHost(routeName) ?: return@async
-                val results = listOf(
-                    WorkshopPreferredRoute.COMPATIBILITY,
-                    WorkshopPreferredRoute.ORIGINAL,
-                ).map { route ->
-                    async(Dispatchers.IO) { route to probe(context, host, route) }
-                }.awaitAll().filter { it.second != null }.sortedBy { it.second }
-                val winner = results.firstOrNull()?.first ?: return@async
-                synchronized(this@SteamWorkshopRouteWarmup) {
-                    if (warmedFingerprint == fingerprint) SteamWorkshopDirectAccess.markWarmupResult(routeName, winner)
-                }
-            }
-        }.awaitAll()
-    }
-
-    private fun probe(
-        context: Context,
-        host: String,
-        route: WorkshopPreferredRoute,
-    ): Long? {
-        if (route == WorkshopPreferredRoute.COMPATIBILITY &&
-            !SteamWorkshopPreferences.isDirectAccessEnabled(context)) return null
-        val mode = if (route == WorkshopPreferredRoute.COMPATIBILITY) {
-            WorkshopHttpRouteMode.DIRECT_ONLY
-        } else {
-            WorkshopHttpRouteMode.ORIGINAL_ONLY
-        }
-        val client = SteamWorkshopDirectAccess.buildClient(context, mode) {
-            connectTimeout(WARMUP_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            readTimeout(WARMUP_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            writeTimeout(WARMUP_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            callTimeout(WARMUP_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            protocols(listOf(Protocol.HTTP_1_1))
-            connectionPool(ConnectionPool(1, 10, TimeUnit.SECONDS))
-            retryOnConnectionFailure(false)
-        }
-        return try {
-            val started = System.nanoTime()
-            val request = Request.Builder()
-                .url("https://$host/")
-                .head()
-                .build()
-            client.newCall(request).execute().use { response ->
-                if (response.code < 500) elapsedMillis(started) else null
-            }
-        } catch (_: Exception) {
-            null
-        } finally {
-            client.dispatcher.executorService.shutdown()
-            client.connectionPool.evictAll()
-        }
-    }
-
-    private fun buildClient(context: Context): OkHttpClient =
-        SteamWorkshopDirectAccess.buildClient(context) {
+    private fun buildClient(context: Context, mode: WorkshopHttpRouteMode): OkHttpClient =
+        SteamWorkshopDirectAccess.buildClient(context, mode) {
             connectTimeout(WARMUP_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             readTimeout(WARMUP_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             callTimeout(WARMUP_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             protocols(listOf(Protocol.HTTP_1_1))
             connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
-            retryOnConnectionFailure(true)
+            retryOnConnectionFailure(mode == WorkshopHttpRouteMode.DEFAULT)
         }
-
-    private fun elapsedMillis(started: Long): Long =
-        ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
 
     private fun networkFingerprint(context: Context): String {
         val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager

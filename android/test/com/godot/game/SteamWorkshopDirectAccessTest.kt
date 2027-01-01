@@ -27,20 +27,26 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.SocketFactory
+import kotlinx.coroutines.runBlocking
 import okhttp3.Call
 import okhttp3.Dns
 import okhttp3.EventListener
+import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.After
+import org.junit.Before
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
+import top.apricityx.workshop.steam.protocol.SteamDirectoryClient
+import top.apricityx.workshop.workshop.PublishedFileResolver
 import top.apricityx.workshop.workshop.SteamContentRequest
 
 @RunWith(RobolectricTestRunner::class)
@@ -49,7 +55,13 @@ class SteamWorkshopDirectAccessTest {
     private val clients = mutableListOf<OkHttpClient>()
     private val workers = mutableListOf<ExecutorService>()
 
+    @Before fun resetRoutes() {
+        SteamWorkshopDirectAccess.resetWarmup()
+    }
+
     @After fun tearDown() {
+        SteamWorkshopDirectAccess.resetWarmup()
+        SteamWorkshopPreferences.setDirectAccessEnabled(RuntimeEnvironment.getApplication(), true)
         clients.forEach { client ->
             client.dispatcher.cancelAll()
             client.connectionPool.evictAll()
@@ -57,6 +69,197 @@ class SteamWorkshopDirectAccessTest {
         }
         workers.forEach { it.shutdownNow() }
         workers.forEach { it.awaitTermination(WAIT_SECONDS, TimeUnit.SECONDS) }
+    }
+
+    @Test fun warmupRejectsFastErrorResponsesAndRequiresARealWebsocketDirectory() {
+        LocalPeer(Reply(403), Reply(429), Reply(204), Reply(body = "<html>Unavailable</html>"),
+            Reply(body = """{"response":{"serverlist":[{"type":"netfilter","endpoint":"other:443"}]}}"""),
+            Reply(body = DIRECTORY)).use { peer ->
+            val client = localClient(peer, LoopbackDns(), WorkshopHttpRouteMode.ORIGINAL_ONLY)
+            assertFalse(SteamWorkshopRouteWarmup.communityAvailable(client))
+            assertFalse(SteamWorkshopRouteWarmup.communityAvailable(client))
+            assertTrue(SteamWorkshopRouteWarmup.communityAvailable(client))
+            runBlocking {
+                assertTrue(SteamWorkshopRouteWarmup.directory(client).isEmpty())
+                assertTrue(SteamWorkshopRouteWarmup.directory(client).isEmpty())
+                assertEquals("cm.example:443", SteamWorkshopRouteWarmup.directory(client).single().endpoint)
+            }
+        }
+    }
+
+    @Test fun domesticAndOverseasWinnersServeBothUpdateAndDownloadWithoutASecondRoute() {
+        for (winner in WorkshopPreferredRoute.entries) {
+            SteamWorkshopDirectAccess.resetWarmup()
+            SteamWorkshopDirectAccess.markWarmupResult(API_HOST, winner)
+            SteamWorkshopDirectAccess.markWarmupResult(API_HOST, WorkshopPreferredRoute.entries.first { it != winner })
+            LocalPeer(Reply(body = DETAILS), Reply(body = DETAILS)).use { peer ->
+                val dns = LoopbackDns()
+                val client = localClient(peer, dns)
+                assertEquals("Demo", catalog(client).loadDetails(listOf("42")).getValue("42").title)
+                val resolved = runBlocking { PublishedFileResolver(client).loadDetails(2868840u, 42uL) }
+                assertEquals(314uL, resolved.hcontentFile)
+                val expected = if (winner == WorkshopPreferredRoute.ORIGINAL) API_HOST else API_RELAY
+                assertEquals(listOf(expected, expected), dns.lookups.toList())
+            }
+        }
+    }
+
+    @Test fun relayFailuresRetryTheSamePublicPostAndTeachOnlyTheDetailsRoute() {
+        for (failure in listOf(Reply(403), Reply(429), Reply(500), Reply(body = "<html>blocked</html>"),
+            Reply(body = DETAILS.dropLast(2)), Reply(body = "{}"), Reply(body = """{"response":{"publishedfiledetails":[]}}"""))) {
+            SteamWorkshopDirectAccess.resetWarmup()
+            LocalPeer(failure, Reply(body = DETAILS), Reply(body = DETAILS), Reply(body = DIRECTORY)).use { peer ->
+                val dns = LoopbackDns()
+                val client = localClient(peer, dns)
+                assertEquals("Demo", catalog(client).loadDetails(listOf("42")).getValue("42").title)
+                val first = peer.nextRequest()
+                val backup = peer.nextRequest()
+                assertTrue(first.line.startsWith("POST /ISteamRemoteStorage/GetPublishedFileDetails/"))
+                assertEquals(first.line, backup.line)
+                assertEquals(first.body, backup.body)
+                // A late warmup for this network cannot erase real evidence for this endpoint.
+                SteamWorkshopDirectAccess.markWarmupResult(API_HOST, WorkshopPreferredRoute.COMPATIBILITY)
+                runBlocking {
+                    assertEquals(314uL, PublishedFileResolver(client).loadDetails(2868840u, 42uL).hcontentFile)
+                    assertEquals("cm.example:443", SteamDirectoryClient(client).loadServers().single().endpoint)
+                }
+                assertEquals(listOf(API_RELAY, API_HOST, API_HOST, API_RELAY), dns.lookups.toList())
+            }
+        }
+    }
+
+    @Test fun aLateResultFromThePreviousNetworkCannotReplaceTheNewRoute() {
+        LocalPeer(Reply(body = DETAILS), Reply(body = DETAILS)).use { peer ->
+            val dns = LoopbackDns()
+            val arrived = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val client = client(dns) {
+                callTimeout(4, TimeUnit.SECONDS)
+                addNetworkInterceptor { chain ->
+                    val response = chain.proceed(chain.request())
+                    arrived.countDown()
+                    await(release, "Previous network response was not released")
+                    response
+                }
+            }
+            val request = detailsRequest().newBuilder()
+                .url("http://$API_HOST:${peer.port}/ISteamRemoteStorage/GetPublishedFileDetails/v1/").build()
+            SteamWorkshopDirectAccess.markWarmupResult(API_HOST, WorkshopPreferredRoute.ORIGINAL)
+            val previous = worker().submit(Callable { client.newCall(request).execute().use { it.body.string() } })
+            try {
+                await(arrived, "The original route did not receive its response")
+                SteamWorkshopDirectAccess.resetWarmup()
+                SteamWorkshopDirectAccess.markWarmupResult(API_HOST, WorkshopPreferredRoute.COMPATIBILITY)
+            } finally {
+                release.countDown()
+            }
+            assertEquals(DETAILS, previous.get(WAIT_SECONDS, TimeUnit.SECONDS))
+            client.newCall(request).execute().use { assertEquals(DETAILS, it.body.string()) }
+            assertEquals(listOf(API_HOST, API_RELAY), dns.lookups.toList())
+        }
+    }
+
+    @Test fun anErrorPageFallsBackButARealEmptyCommunityPageIsFinal() {
+        val emptyPage = """<div class="workshopBrowsePagingInfo">0</div>"""
+        LocalPeer(Reply(body = "<html>Service unavailable</html>"), Reply(body = emptyPage), Reply(body = emptyPage)).use { peer ->
+            val dns = LoopbackDns()
+            val catalog = catalog(localClient(peer, dns))
+            assertEquals(0, catalog.search("", 1, 30).total)
+            assertEquals(0, catalog.search("", 1, 30).total)
+            assertEquals(listOf(FORWARD_HOST, COMMUNITY_HOST, COMMUNITY_HOST), dns.lookups.toList())
+        }
+    }
+
+    @Test fun slowOriginBodyLeavesTimeForCompatibilityAndTheNextUpdateUsesItFirst() {
+        val stalled = Reply(body = "{", declaredLength = 512, waitForDisconnect = true)
+        LocalPeer(stalled, Reply(body = DETAILS), Reply(body = DETAILS)).use { peer ->
+            SteamWorkshopDirectAccess.markWarmupResult(API_HOST, WorkshopPreferredRoute.ORIGINAL)
+            val dns = LoopbackDns()
+            val client = localClient(peer, dns)
+            val call = client.newCall(detailsRequest())
+            call.timeout().timeout(1800, TimeUnit.MILLISECONDS)
+            call.execute().use { assertEquals(DETAILS, it.body.string()) }
+            await(stalled.disconnected, "The stalled original body must close before retry")
+            assertEquals("Demo", catalog(client).loadDetails(listOf("42")).getValue("42").title)
+            assertEquals(listOf(API_HOST, API_RELAY, API_RELAY), dns.lookups.toList())
+        }
+    }
+
+    @Test fun silentRelayLeavesTimeForSteamAndParentCancellationNeverRetriesMetadata() {
+        val stalled = Reply(holdHeaders = true, waitForDisconnect = true)
+        val cancelled = Reply(holdHeaders = true, waitForDisconnect = true)
+        LocalPeer(stalled, Reply(body = DETAILS), cancelled).use { peer ->
+            val dns = LoopbackDns()
+            val client = localClient(peer, dns)
+            val call = client.newCall(detailsRequest())
+            call.timeout().timeout(1800, TimeUnit.MILLISECONDS)
+            call.execute().use { assertEquals(DETAILS, it.body.string()) }
+            await(stalled.disconnected, "Timed-out relay must release its socket")
+            peer.nextRequest()
+            peer.nextRequest()
+            val parent = client.newCall(detailsRequest())
+            val result = executeFailure(worker(), parent)
+            peer.nextRequest()
+            parent.cancel()
+            assertTrue(result.get(WAIT_SECONDS, TimeUnit.SECONDS).error is IOException)
+            await(cancelled.disconnected, "Parent must cancel the original child as well")
+            assertEquals(listOf(API_RELAY, API_HOST, API_HOST), dns.lookups.toList())
+        }
+    }
+
+    @Test fun validSteamDenialsAndProtectedRequestsAreNeverRetriedOnAnotherRoute() {
+        val denied = """{"response":{"publishedfiledetails":[{"publishedfileid":"42","result":9}]}}"""
+        LocalPeer(Reply(body = denied), *Array(6) { Reply(403) }).use { peer ->
+            val dns = LoopbackDns()
+            val client = localClient(peer, dns)
+            client.newCall(detailsRequest()).execute().use { assertEquals(denied, it.body.string()) }
+            val requests = listOf(
+                detailsRequest().newBuilder().header("Authorization", "Bearer private").build(),
+                detailsRequest().newBuilder().header("Cookie", "session=private").build(),
+                detailsRequest().newBuilder().tag(SteamContentRequest::class.java, SteamContentRequest).build(),
+                detailsRequest().newBuilder().url("https://$API_HOST/other/").build(),
+            )
+            for (request in requests) client.newCall(request).execute().use { assertEquals(403, it.code) }
+            SteamWorkshopDirectAccess.markWarmupResult(API_HOST, WorkshopPreferredRoute.ORIGINAL)
+            client.newCall(detailsRequest()).execute().use { assertEquals(403, it.code) }
+            SteamWorkshopDirectAccess.resetWarmup()
+            SteamWorkshopPreferences.setDirectAccessEnabled(RuntimeEnvironment.getApplication(), false)
+            client.newCall(detailsRequest()).execute().use { assertEquals(403, it.code) }
+            assertEquals(listOf(API_RELAY) + List(6) { API_HOST }, dns.lookups.toList())
+        }
+    }
+
+    @Test fun badMetadataStopsAfterTwoAttemptsAndDoesNotLeakResponseOrQueryIntoDiagnostics() {
+        val blocked = "<html>private-body-marker</html>"
+        LocalPeer(Reply(body = blocked), Reply(body = blocked)).use { peer ->
+            val dns = LoopbackDns()
+            val client = localClient(peer, dns)
+            val request = detailsRequest()
+            val url = request.url.newBuilder().addQueryParameter("search", "private-query-marker").build()
+            val error = assertThrows(IOException::class.java) {
+                client.newCall(request.newBuilder().url(url).build()).execute().close()
+            }
+            assertFalse(error.message.orEmpty().contains("private-"))
+            assertEquals(listOf(API_RELAY, API_HOST), dns.lookups.toList())
+            val diagnostics = ShadowLog.getLogsForTag("STS2WorkshopDirect").map { it.msg }
+            assertTrue(diagnostics.any { it.contains("stage=DETAILS") && it.contains("invalid_response") && it.contains("fallback=true") })
+            assertFalse(diagnostics.any { it.contains("private-") })
+        }
+    }
+
+    @Test fun blockedCommunityPagesAndBrokenContentDirectoryUseTheirOwnFallbacks() {
+        val page = """<html><script>var publishedfileid = '42';</script><div class="workshopItemTitle">Demo</div><div id="rightContents"></div></html>"""
+        val directory = """{"response":{"servers":[{"type":"CDN","source_id":1,"host":"cdn.example","vhost":"cdn.example"}]}}"""
+        LocalPeer(Reply(body = "<html>blocked</html>"), Reply(body = page),
+            Reply(body = """{"response":{"servers":[]}}"""), Reply(body = directory)).use { peer ->
+            val dns = LoopbackDns()
+            val client = localClient(peer, dns)
+            val request = Request.Builder().url("https://$COMMUNITY_HOST/sharedfiles/filedetails/?id=42").build()
+            client.newCall(request).execute().use { assertEquals(page, it.body.string()) }
+            val servers = runBlocking { SteamDirectoryClient(client).loadContentServers() }
+            assertEquals("cdn.example", servers.single().host)
+            assertEquals(listOf(FORWARD_HOST, COMMUNITY_HOST, API_RELAY, API_HOST), dns.lookups.toList())
+        }
     }
 
     @Test fun parentCancelClosesNestedSocketAndDoesNotEnterFallback() {
@@ -347,10 +550,30 @@ class SteamWorkshopDirectAccessTest {
         }
     }
 
-    private fun client(dns: Dns, configure: OkHttpClient.Builder.() -> Unit = {}): OkHttpClient {
+    private fun detailsRequest(): Request = Request.Builder()
+        .url("https://$API_HOST/ISteamRemoteStorage/GetPublishedFileDetails/v1/")
+        .post(FormBody.Builder().add("itemcount", "1").add("publishedfileids[0]", "42").build())
+        .build()
+
+    private fun catalog(client: OkHttpClient) = SteamWorkshopCatalog(RuntimeEnvironment.getApplication(),
+        { emptyMap() }) { _, _ -> client }
+
+    // Keep the production logical hosts, methods, bodies, timeouts and redirects on real sockets.
+    private fun localClient(peer: LocalPeer, dns: Dns, mode: WorkshopHttpRouteMode = WorkshopHttpRouteMode.DEFAULT) =
+        client(dns, mode) {
+            callTimeout(4, TimeUnit.SECONDS)
+            addInterceptor { chain ->
+                val request = chain.request()
+                val url = request.url.newBuilder().scheme("http").port(peer.port).build()
+                chain.proceed(request.newBuilder().url(url).build())
+            }
+        }
+
+    private fun client(dns: Dns, mode: WorkshopHttpRouteMode = WorkshopHttpRouteMode.DEFAULT,
+        configure: OkHttpClient.Builder.() -> Unit = {}): OkHttpClient {
         val context = RuntimeEnvironment.getApplication()
         SteamWorkshopPreferences.setDirectAccessEnabled(context, true)
-        return SteamWorkshopDirectAccess.buildClient(context, WorkshopHttpRouteMode.DEFAULT) {
+        return SteamWorkshopDirectAccess.buildClient(context, mode) {
             proxy(Proxy.NO_PROXY)
             dns(dns)
             retryOnConnectionFailure(false)
@@ -381,7 +604,7 @@ class SteamWorkshopDirectAccessTest {
         val lookups = CopyOnWriteArrayList<String>()
 
         override fun lookup(hostname: String): List<InetAddress> {
-            check(hostname == LOGICAL_HOST || hostname == FORWARD_HOST) { "Unexpected test DNS host: $hostname" }
+            check(hostname in setOf(LOGICAL_HOST, FORWARD_HOST, API_HOST, API_RELAY, COMMUNITY_HOST)) { "Unexpected test DNS host: $hostname" }
             lookups.add(hostname)
             return listOf(LOOPBACK)
         }
@@ -526,6 +749,11 @@ class SteamWorkshopDirectAccessTest {
 
     companion object {
         private const val WAIT_SECONDS = 5L
+        private const val API_HOST = "api.steampowered.com"
+        private const val API_RELAY = "steamstore.rmbgame.net"
+        private const val COMMUNITY_HOST = "steamcommunity.com"
+        private const val DETAILS = """{"response":{"publishedfiledetails":[{"result":1,"publishedfileid":"42","title":"Demo","hcontent_file":"314"}]}}"""
+        private const val DIRECTORY = """{"response":{"serverlist":[{"type":"websockets","endpoint":"cm.example:443"}]}}"""
         private const val LOGICAL_HOST = "images.steamusercontent.com"
         private const val FORWARD_HOST = "steamcommunity.rmbgame.net"
         private val LOOPBACK = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))

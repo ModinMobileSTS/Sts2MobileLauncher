@@ -49,7 +49,8 @@ class SteamWorkshopDownloader(private val context: Context) {
     private val metadataClient by lazy {
         SteamWorkshopDirectAccess.buildClient(context.applicationContext) {
             connectTimeout(4, TimeUnit.SECONDS)
-            callTimeout(12, TimeUnit.SECONDS)
+            // Keep 12 seconds for the preferred Steam route plus 6 for failover.
+            callTimeout(18, TimeUnit.SECONDS)
             protocols(listOf(Protocol.HTTP_1_1))
         }.also {
             // OkHttp otherwise caps asynchronous chunk requests to one host at five.
